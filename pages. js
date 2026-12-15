@@ -1,0 +1,30 @@
+// ORGANISATION DE DÉMONSTRATION
+if (UM.isSuper()) {
+  c.append(
+    h('div', { class: 'card warn' },
+      h('h3', null, 'Organisation de démonstration'),
+      h('p', null,
+        'Cette fonction crée une organisation fictive pour tester U-MEAL PRO. ' +
+        'Pour enregistrer une véritable ONG, ouvrez le menu Organisations.'
+      ),
+      btn(
+        'Créer une organisation fictive de test',
+        run(async () => {
+          const confirmation = await UM.confirm(
+            'Voulez-vous vraiment créer une organisation fictive de démonstration ?'
+          );
+
+          if (!confirmation) return;
+
+          const organisation = await UM.createDemoOrg();
+
+          await UM.switchOrg(organisation.id);
+
+          UM.toast('Organisation de démonstration créée avec succès.');
+
+          refresh();
+        })
+      )
+    )
+  );
+}
