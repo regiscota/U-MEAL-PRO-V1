@@ -1,0 +1,472 @@
+/* =====================================================
+   U-MEAL PRO
+   APPLICATION PRINCIPALE
+   Version 2.1
+   ===================================================== */
+
+(function () {
+  'use strict';
+
+  const UM = window.UM;
+
+  if (!UM) {
+    throw new Error('Le fichier core.js doit être chargé.');
+  }
+
+  let currentPage = 'accueil';
+
+  const app = document.getElementById('app');
+
+  if (!app) {
+    throw new Error('Zone principale #app introuvable.');
+  }
+
+  const h = UM.h;
+
+  /* =====================================================
+     OUTILS
+     ===================================================== */
+
+  function clearApp() {
+    app.replaceChildren();
+  }
+
+  function showError(error) {
+    console.error('U-MEAL PRO :', error);
+    UM.toast(error.message || 'Une erreur est survenue.', 'error');
+  }
+
+  function safeRun(callback) {
+    return async function (event) {
+      if (event) event.preventDefault();
+
+      try {
+        await callback(event);
+      } catch (error) {
+        showError(error);
+      }
+    };
+  }
+
+  function field(label, name, type = 'text') {
+    return h('div', { className: 'form-field' },
+      h('label', { htmlFor: name }, label),
+      h('input', {
+        id: name,
+        name,
+        type,
+        required: true,
+        autocomplete: type === 'password' ? 'current-password' : 'off'
+      })
+    );
+  }
+
+  /* =====================================================
+     PREMIER ADMINISTRATEUR
+     ===================================================== */
+
+  function renderSetup() {
+    clearApp();
+
+    const form = h('form', { className: 'login-card' },
+      h('div', { className: 'brand' },
+        h('h1', null, 'U-MEAL PRO'),
+        h('p', null, 'Configuration initiale')
+      ),
+      h('h2', null, 'Créer le Super Administrateur'),
+      h('p', null, 'Créez le premier compte administrateur de la plateforme.'),
+      field('Nom complet', 'name'),
+      field('Adresse e-mail', 'email', 'email'),
+      field('Mot de passe (10 caractères minimum)', 'password', 'password'),
+      field('Confirmer le mot de passe', 'confirmPassword', 'password'),
+      h('button', {
+        type: 'submit',
+        className: 'btn primary'
+      }, 'Créer le compte')
+    );
+
+    form.addEventListener('submit', safeRun(async () => {
+      const data = Object.fromEntries(new FormData(form));
+
+      if (data.password !== data.confirmPassword) {
+        throw new Error('Les deux mots de passe ne correspondent pas.');
+      }
+
+      await UM.createAdmin({
+        name: data.name,
+        email: data.email,
+        password: data.password
+      });
+
+      UM.toast('Compte administrateur créé avec succès.');
+
+      await UM.login(data.email, data.password);
+
+      renderApplication();
+    }));
+
+    app.appendChild(
+      h('div', { className: 'login-container' }, form)
+    );
+  }
+
+  /* =====================================================
+     CONNEXION
+     ===================================================== */
+
+  function renderLogin() {
+    clearApp();
+
+    const form = h('form', { className: 'login-card' },
+      h('div', { className: 'brand' },
+        h('h1', null, 'U-MEAL PRO'),
+        h('p', null, 'Gestion universelle des organisations et projets')
+      ),
+      h('h2', null, 'Connexion'),
+      field('Adresse e-mail', 'email', 'email'),
+      field('Mot de passe', 'password', 'password'),
+      h('button', {
+        type: 'submit',
+        className: 'btn primary'
+      }, 'Se connecter')
+    );
+
+    form.addEventListener('submit', safeRun(async () => {
+      const data = Object.fromEntries(new FormData(form));
+
+      await UM.login(data.email, data.password);
+
+      await restoreOrganization();
+
+      renderApplication();
+    }));
+
+    app.appendChild(
+      h('div', { className: 'login-container' }, form)
+    );
+  }
+
+  /* =====================================================
+     RESTAURATION DE L'ORGANISATION ACTIVE
+     ===================================================== */
+
+  async function restoreOrganization() {
+    const user = UM.user();
+
+    if (!user) return;
+
+    if (user.orgId) {
+      const org = await UM.get('orgs', user.orgId);
+
+      if (org) {
+        UM.state.organization = org;
+      }
+
+      return;
+    }
+
+    if (UM.isSuper()) {
+      const orgId = sessionStorage.getItem('umeal_org');
+
+      if (orgId) {
+        try {
+          await UM.switchOrg(orgId);
+        } catch (error) {
+          sessionStorage.removeItem('umeal_org');
+        }
+      }
+    }
+  }
+
+  /* =====================================================
+     NAVIGATION
+     ===================================================== */
+
+  function navigate(page) {
+    if (!UM.pages || !UM.pages[page]) {
+      UM.toast('Module introuvable.', 'error');
+      return;
+    }
+
+    currentPage = page;
+    renderApplication();
+  }
+
+  UM.navigate = navigate;
+
+  UM.refresh = function () {
+    renderApplication();
+  };
+
+  /* =====================================================
+     MENU LATERAL
+     ===================================================== */
+
+  function renderSidebar() {
+    const menu = h('nav', { className: 'nav-menu' });
+
+    Object.entries(UM.pages || {}).forEach(([key, page]) => {
+      const button = h('button', {
+        type: 'button',
+        className: key === currentPage ? 'active' : '',
+        onclick: () => navigate(key)
+      }, page.title || key);
+
+      menu.appendChild(button);
+    });
+
+    return menu;
+  }
+
+  /* =====================================================
+     BARRE SUPERIEURE
+     ===================================================== */
+
+  function renderTopbar() {
+    const user = UM.user();
+    const org = UM.org();
+
+    const left = h('div', null,
+      h('strong', null, 'U-MEAL PRO'),
+      h('small', null, org ? ' · ' + org.name : ' · Administration générale')
+    );
+
+    const right = h('div', { className: 'topbar-actions' });
+
+    if (UM.isSuper()) {
+      right.appendChild(
+        h('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onclick: showOrganizations
+        }, 'Choisir une organisation')
+      );
+    }
+
+    right.appendChild(
+      h('span', { className: 'user-name' },
+        user ? user.name : ''
+      )
+    );
+
+    right.appendChild(
+      h('button', {
+        type: 'button',
+        className: 'btn secondary',
+        onclick: logout
+      }, 'Déconnexion')
+    );
+
+    return h('header', { className: 'topbar' }, left, right);
+  }
+
+  /* =====================================================
+     SELECTION D'UNE ORGANISATION
+     ===================================================== */
+
+  async function showOrganizations() {
+    if (!UM.isSuper()) return;
+
+    const organizations = await UM.all('orgs');
+
+    const content = h('div', null);
+
+    if (!organizations.length) {
+      content.appendChild(
+        h('p', null, 'Aucune organisation enregistrée.')
+      );
+    }
+
+    organizations.forEach(org => {
+      content.appendChild(
+        h('div', { className: 'card' },
+          h('strong', null, org.name),
+          h('p', null, org.acronym || ''),
+          h('button', {
+            type: 'button',
+            className: 'btn primary',
+            onclick: safeRun(async () => {
+              await UM.switchOrg(org.id);
+              modal.close();
+              navigate('accueil');
+            })
+          }, 'Sélectionner')
+        )
+      );
+    });
+
+    const modal = UM.modal(
+      'Sélectionner une organisation',
+      content
+    );
+  }
+
+  /* =====================================================
+     DECONNEXION
+     ===================================================== */
+
+  async function logout() {
+    const confirmed = await UM.confirm(
+      'Voulez-vous vraiment vous déconnecter ?'
+    );
+
+    if (!confirmed) return;
+
+    UM.logout();
+
+    sessionStorage.removeItem('umeal_org');
+
+    currentPage = 'accueil';
+
+    renderLogin();
+  }
+
+  /* =====================================================
+     AFFICHAGE DES PAGES
+     ===================================================== */
+
+  async function renderPage() {
+    const content = h('main', { className: 'content' });
+
+    const page = UM.pages[currentPage] || UM.pages.accueil;
+
+    if (!page || typeof page.render !== 'function') {
+      content.appendChild(
+        h('div', { className: 'card' },
+          'Ce module est en cours de préparation.'
+        )
+      );
+
+      return content;
+    }
+
+    try {
+      await page.render(content);
+    } catch (error) {
+      console.error(error);
+
+      content.appendChild(
+        h('div', { className: 'card' },
+          h('h3', null, 'Erreur de chargement'),
+          h('p', null, error.message || 'Impossible d’afficher ce module.')
+        )
+      );
+    }
+
+    return content;
+  }
+
+  /* =====================================================
+     APPLICATION PRINCIPALE
+     ===================================================== */
+
+  async function renderApplication() {
+    const user = UM.user();
+
+    if (!user) {
+      renderLogin();
+      return;
+    }
+
+    clearApp();
+
+    const layout = h('div', { className: 'app-layout' });
+
+    const sidebar = h('aside', { className: 'sidebar' },
+      h('div', { className: 'brand' },
+        h('h2', null, 'U-MEAL PRO'),
+        h('small', null, 'Système MEAL universel')
+      ),
+      renderSidebar()
+    );
+
+    const main = h('div', { className: 'main-area' });
+
+    main.appendChild(renderTopbar());
+
+    const loading = h('div', { className: 'content' },
+      h('p', null, 'Chargement du module...')
+    );
+
+    main.appendChild(loading);
+
+    layout.append(sidebar, main);
+
+    app.appendChild(layout);
+
+    const pageContent = await renderPage();
+
+    loading.replaceWith(pageContent);
+  }
+
+  /* =====================================================
+     DEMARRAGE
+     ===================================================== */
+
+  async function start() {
+    try {
+      clearApp();
+
+      app.appendChild(
+        h('div', { className: 'initial-loading' },
+          h('h2', null, 'U-MEAL PRO'),
+          h('p', null, 'Initialisation de la plateforme...')
+        )
+      );
+
+      await UM.init();
+
+      const user = UM.user();
+
+      if (user) {
+        await restoreOrganization();
+        await renderApplication();
+        return;
+      }
+
+      const hasAdmin = await UM.hasAdmin();
+
+      if (!hasAdmin) {
+        renderSetup();
+      } else {
+        renderLogin();
+      }
+
+    } catch (error) {
+      console.error(error);
+
+      clearApp();
+
+      app.appendChild(
+        h('div', { className: 'card' },
+          h('h2', null, 'Erreur de démarrage'),
+          h('p', null, error.message || 'Initialisation impossible.'),
+          h('button', {
+            type: 'button',
+            className: 'btn primary',
+            onclick: () => location.reload()
+          }, 'Réessayer')
+        )
+      );
+    }
+  }
+
+  /* =====================================================
+     SERVICE WORKER
+     ===================================================== */
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js')
+        .then(() => console.log('Service Worker enregistré.'))
+        .catch(error => console.error('Service Worker :', error));
+    });
+  }
+
+  /* =====================================================
+     LANCEMENT
+     ===================================================== */
+
+  start();
+
+})();
