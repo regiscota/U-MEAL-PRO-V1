@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#123B35">
+  <meta name="description" content="U-MEAL PRO - Gestion universelle des projets et système MEAL.">
+
+  <title>U-MEAL PRO</title>
+
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+
+<body>
+
+  <div id="app">
+    <div class="initial-loading">
+      <h2>U-MEAL PRO</h2>
+      <p>Initialisation de l'application...</p>
+    </div>
+  </div>
+
+  <script src="./seed.js"></script>
+  <script src="./core.js"></script>
+  <script src="./ui.js"></script>
+  <script src="./pages.js"></script>
+  <script src="./app.js"></script>
+
+</body>
+</html>
