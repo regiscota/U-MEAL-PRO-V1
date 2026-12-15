@@ -1,0 +1,14 @@
+if (UM.isSuper()) c.append(
+  h('div', { class: 'card warn' },
+    h('h3', null, 'Organisation de démonstration'),
+    h('p', null, 'Cette fonction crée uniquement une organisation fictive pour tester le logiciel. Pour enregistrer une véritable ONG, utilisez le menu Organisations.'),
+    btn('Créer une organisation fictive de test', run(async () => {
+      if (await UM.confirm('Créer une organisation fictive de démonstration ?')) {
+        const o = await UM.createDemoOrg();
+        await UM.switchOrg(o.id);
+        UM.toast('Organisation de démonstration créée');
+        refresh();
+      }
+    }))
+  )
+);
