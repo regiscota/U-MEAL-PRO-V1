@@ -1,0 +1,16 @@
+{
+  "name": "U-MEAL PRO – Universal MEAL & Project Manager",
+  "short_name": "U-MEAL PRO",
+  "description": "Gestion de projets, de données et de suivi-évaluation, utilisable hors connexion.",
+  "lang": "fr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#17365d",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
