@@ -1,3 +1,10 @@
+
+/* =====================================================
+   U-MEAL PRO
+   APPLICATION PRINCIPALE
+   Version 3.0 - SUPABASE AUTH
+   ===================================================== */
+
 (function () {
   'use strict';
 
@@ -13,8 +20,13 @@
   const h = UM.h;
   let currentPage = 'accueil';
 
+  /* =========================================
+     AFFICHAGE DES MESSAGES
+     ========================================= */
+
   function message(text) {
     app.innerHTML = '';
+
     app.appendChild(
       h('div', { className: 'card' },
         h('h2', null, 'U-MEAL PRO'),
@@ -23,9 +35,21 @@
     );
   }
 
-  function errorMessage(error) {
-    console.error(error);
-    message(error.message || 'Une erreur est survenue.');
+  function showLoginError(form, error) {
+    let errorBox = form.querySelector('.login-error');
+
+    if (!errorBox) {
+      errorBox = h('div', {
+        className: 'login-error card'
+      });
+
+      const button = form.querySelector('button[type="submit"]');
+
+      form.insertBefore(errorBox, button);
+    }
+
+    errorBox.textContent =
+      error.message || 'Une erreur est survenue.';
   }
 
   function makeField(label, name, type) {
@@ -35,45 +59,15 @@
         id: name,
         name: name,
         type: type || 'text',
-        required: true
+        required: true,
+        autocomplete: name === 'email' ? 'username' : 'current-password'
       })
     );
   }
 
-  function renderSetup() {
-    app.innerHTML = '';
-
-    const form = h('form', { className: 'login-card' },
-      h('h1', null, 'U-MEAL PRO'),
-      h('h2', null, 'Créer le Super Administrateur'),
-      makeField('Nom complet', 'name'),
-      makeField('Adresse e-mail', 'email', 'email'),
-      makeField('Mot de passe', 'password', 'password'),
-      h('button', {
-        type: 'submit',
-        className: 'btn primary'
-      }, 'Créer le compte')
-    );
-
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-
-      try {
-        const data = Object.fromEntries(new FormData(form));
-
-        await UM.createAdmin(data);
-        await UM.login(data.email, data.password);
-
-        renderApplication();
-      } catch (error) {
-        errorMessage(error);
-      }
-    });
-
-    app.appendChild(
-      h('div', { className: 'login-container' }, form)
-    );
-  }
+  /* =========================================
+     CONNEXION
+     ========================================= */
 
   function renderLogin() {
     app.innerHTML = '';
@@ -81,6 +75,7 @@
     const form = h('form', { className: 'login-card' },
       h('h1', null, 'U-MEAL PRO'),
       h('h2', null, 'Connexion'),
+      h('p', null, 'Connectez-vous à votre espace de travail.'),
       makeField('Adresse e-mail', 'email', 'email'),
       makeField('Mot de passe', 'password', 'password'),
       h('button', {
@@ -92,13 +87,23 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
 
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      button.textContent = 'Connexion en cours...';
+
       try {
         const data = Object.fromEntries(new FormData(form));
 
         await UM.login(data.email, data.password);
-        renderApplication();
+
+        await renderApplication();
+
       } catch (error) {
-        errorMessage(error);
+        console.error(error);
+        showLoginError(form, error);
+
+        button.disabled = false;
+        button.textContent = 'Se connecter';
       }
     });
 
@@ -106,6 +111,10 @@
       h('div', { className: 'login-container' }, form)
     );
   }
+
+  /* =========================================
+     NAVIGATION
+     ========================================= */
 
   function navigate(page) {
     if (!UM.pages || !UM.pages[page]) {
@@ -120,8 +129,12 @@
   UM.navigate = navigate;
 
   UM.refresh = function () {
-    renderApplication();
+    return renderApplication();
   };
+
+  /* =========================================
+     MENU LATERAL
+     ========================================= */
 
   function renderSidebar() {
     const menu = h('nav', { className: 'nav-menu' });
@@ -138,6 +151,10 @@
 
     return menu;
   }
+
+  /* =========================================
+     APPLICATION PRINCIPALE
+     ========================================= */
 
   async function renderApplication() {
     const user = UM.user();
@@ -166,9 +183,15 @@
       h('button', {
         type: 'button',
         className: 'btn secondary',
-        onclick: () => {
-          UM.logout();
-          renderLogin();
+        onclick: async () => {
+          try {
+            await UM.logout();
+            currentPage = 'accueil';
+            renderLogin();
+          } catch (error) {
+            console.error(error);
+            alert('Erreur pendant la déconnexion : ' + error.message);
+          }
         }
       }, 'Déconnexion')
     );
@@ -186,6 +209,7 @@
         await page.render(content);
       } catch (error) {
         console.error(error);
+
         content.appendChild(
           h('div', { className: 'card' },
             'Impossible de charger ce module : ' + error.message
@@ -201,31 +225,35 @@
     }
   }
 
+  /* =========================================
+     DEMARRAGE
+     ========================================= */
+
   async function start() {
     try {
       message('Initialisation de la plateforme...');
 
       await UM.init();
 
-      const user = UM.user();
-
-      if (user) {
+      if (UM.user()) {
         await renderApplication();
-        return;
-      }
-
-      const hasAdmin = await UM.hasAdmin();
-
-      if (!hasAdmin) {
-        renderSetup();
       } else {
         renderLogin();
       }
 
     } catch (error) {
-      errorMessage(error);
+      console.error(error);
+
+      message(
+        'Impossible de démarrer U-MEAL PRO : ' +
+        (error.message || 'Erreur inconnue.')
+      );
     }
   }
+
+  /* =========================================
+     SERVICE WORKER
+     ========================================= */
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
