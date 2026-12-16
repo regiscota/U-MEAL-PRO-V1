@@ -1,16 +1,27 @@
+
 /* =====================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 2.0
+   Version 3.0 - SUPABASE AUTH
+   Données locales conservées dans IndexedDB
    ===================================================== */
 
 (function () {
   'use strict';
 
   const SEED = window.UM_SEED;
+  const CONFIG = window.UM_CONFIG;
 
   if (!SEED) {
     throw new Error('Le fichier seed.js est absent ou non chargé.');
+  }
+
+  if (!CONFIG || !CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON_KEY) {
+    throw new Error('La configuration Supabase est absente ou incomplète.');
+  }
+
+  if (!window.supabase || !window.supabase.createClient) {
+    throw new Error('La bibliothèque Supabase n’est pas chargée.');
   }
 
   const UM = window.UM = {};
@@ -26,6 +37,7 @@
     db: null,
     user: null,
     organization: null,
+    supabase: null,
     ready: false
   };
 
@@ -58,6 +70,18 @@
   ];
 
   /* =========================================
+     CLIENT SUPABASE
+     ========================================= */
+
+  UM.supabase = function () {
+    if (!UM.state.supabase) {
+      throw new Error('Supabase n’est pas initialisé.');
+    }
+
+    return UM.state.supabase;
+  };
+
+  /* =========================================
      OUTILS
      ========================================= */
 
@@ -84,7 +108,7 @@
   };
 
   /* =========================================
-     BASE DE DONNEES
+     BASE DE DONNEES LOCALE
      ========================================= */
 
   UM.openDB = function () {
@@ -96,9 +120,7 @@
 
         STORES.forEach(name => {
           if (!db.objectStoreNames.contains(name)) {
-            db.createObjectStore(name, {
-              keyPath: 'id'
-            });
+            db.createObjectStore(name, { keyPath: 'id' });
           }
         });
       };
@@ -108,9 +130,7 @@
         resolve(request.result);
       };
 
-      request.onerror = () => {
-        reject(request.error);
-      };
+      request.onerror = () => reject(request.error);
     });
   };
 
@@ -131,7 +151,6 @@
   UM.get = function (name, id) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name).get(id);
-
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => reject(request.error);
     });
@@ -140,7 +159,6 @@
   UM.all = function (name) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name).getAll();
-
       request.onsuccess = () => resolve(request.result || []);
       request.onerror = () => reject(request.error);
     });
@@ -149,7 +167,6 @@
   UM.save = function (name, data) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name, 'readwrite').put(data);
-
       request.onsuccess = () => resolve(data);
       request.onerror = () => reject(request.error);
     });
@@ -158,115 +175,136 @@
   UM.remove = function (name, id) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name, 'readwrite').delete(id);
-
       request.onsuccess = () => resolve(true);
       request.onerror = () => reject(request.error);
     });
   };
 
   /* =========================================
-     AUTHENTIFICATION
+     PROFIL SUPABASE
      ========================================= */
 
-  UM.hasAdmin = async function () {
-    const users = await UM.all('users');
+  UM.loadProfile = async function (authUser) {
+    const client = UM.supabase();
 
-    return users.some(user => user.role === 'super_admin');
-  };
+    const { data: profile, error } = await client
+      .from('profiles')
+      .select('id, full_name, global_role, active')
+      .eq('id', authUser.id)
+      .single();
 
-  UM.createAdmin = async function (data) {
-    if (await UM.hasAdmin()) {
-      throw new Error('Le compte administrateur existe déjà.');
+    if (error) {
+      throw new Error(
+        'Impossible de charger le profil Supabase : ' + error.message
+      );
     }
 
-    if (!data.name || !data.email || !data.password) {
-      throw new Error('Tous les champs obligatoires doivent être remplis.');
-    }
-
-    if (data.password.length < 10) {
-      throw new Error('Le mot de passe doit contenir au moins 10 caractères.');
-    }
-
-    const users = await UM.all('users');
-
-    if (users.some(u => u.email.toLowerCase() === data.email.trim().toLowerCase())) {
-      throw new Error('Cette adresse e-mail est déjà utilisée.');
+    if (!profile || profile.active !== true) {
+      throw new Error('Ce compte est désactivé ou son profil est introuvable.');
     }
 
     const user = {
-      id: UM.id(),
-      name: data.name.trim(),
-      email: data.email.trim().toLowerCase(),
-      passwordHash: await UM.hash(data.password),
-      role: 'super_admin',
+      id: authUser.id,
+      name: profile.full_name || authUser.email || 'Utilisateur',
+      email: authUser.email,
+      role: profile.global_role || 'user',
       orgId: null,
-      active: true,
-      createdAt: UM.now()
+      active: profile.active,
+      permissions: {}
     };
 
-    await UM.save('users', user);
-
-    await UM.log('CREATE_SUPER_ADMIN', user.id);
+    UM.state.user = user;
 
     return user;
+  };
+
+  /* =========================================
+     AUTHENTIFICATION SUPABASE
+     ========================================= */
+
+  UM.hasAdmin = async function () {
+    // Les comptes sont désormais gérés dans Supabase.
+    // On affiche toujours l'écran de connexion.
+    return true;
+  };
+
+  UM.createAdmin = async function () {
+    throw new Error(
+      'La création du Super Administrateur se fait désormais dans Supabase.'
+    );
   };
 
   UM.login = async function (email, password) {
     if (!email || !password) {
-      throw new Error('Identifiant et mot de passe obligatoires.');
+      throw new Error('Adresse e-mail et mot de passe obligatoires.');
     }
 
-    const users = await UM.all('users');
+    const client = UM.supabase();
 
-    const user = users.find(u =>
-      u.email === email.trim().toLowerCase()
-    );
+    const { data, error } = await client.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password: password
+    });
 
-    if (!user || !user.active) {
-      throw new Error('Identifiant ou mot de passe incorrect.');
+    if (error) {
+      throw new Error('Connexion impossible : ' + error.message);
     }
 
-    const passwordHash = await UM.hash(password);
-
-    if (passwordHash !== user.passwordHash) {
-      throw new Error('Identifiant ou mot de passe incorrect.');
+    if (!data.user) {
+      throw new Error('Supabase n’a retourné aucun utilisateur.');
     }
 
-    UM.state.user = user;
+    try {
+      const user = await UM.loadProfile(data.user);
 
-    sessionStorage.setItem('umeal_user', user.id);
+      await UM.log('LOGIN', user.id);
 
-    await UM.log('LOGIN', user.id);
-
-    return user;
+      return user;
+    } catch (error) {
+      await client.auth.signOut();
+      UM.state.user = null;
+      throw error;
+    }
   };
 
-  UM.logout = function () {
+  UM.logout = async function () {
+    const client = UM.supabase();
+
     UM.state.user = null;
     UM.state.organization = null;
 
-    sessionStorage.removeItem('umeal_user');
+    sessionStorage.removeItem('umeal_org');
+
+    const { error } = await client.auth.signOut();
+
+    if (error) {
+      console.error('Erreur de déconnexion Supabase :', error.message);
+    }
   };
 
   UM.restoreSession = async function () {
-    const id = sessionStorage.getItem('umeal_user');
+    const client = UM.supabase();
 
-    if (!id) return null;
+    const { data, error } = await client.auth.getSession();
 
-    const user = await UM.get('users', id);
+    if (error) {
+      throw new Error('Impossible de restaurer la session : ' + error.message);
+    }
 
-    if (!user || !user.active) {
-      sessionStorage.removeItem('umeal_user');
+    const session = data.session;
+
+    if (!session || !session.user) {
+      UM.state.user = null;
       return null;
     }
 
-    UM.state.user = user;
-
-    if (user.orgId) {
-      UM.state.organization = await UM.get('orgs', user.orgId);
+    try {
+      return await UM.loadProfile(session.user);
+    } catch (error) {
+      await client.auth.signOut();
+      UM.state.user = null;
+      throw error;
     }
-
-    return user;
   };
 
   UM.user = function () {
@@ -292,7 +330,7 @@
   };
 
   /* =========================================
-     ORGANISATIONS
+     ORGANISATIONS - STOCKAGE LOCAL CONSERVE
      ========================================= */
 
   UM.createOrg = async function (data) {
@@ -319,7 +357,6 @@
     };
 
     await UM.save('orgs', org);
-
     await UM.log('CREATE_ORGANIZATION', org.id);
 
     return org;
@@ -331,7 +368,9 @@
 
   UM.switchOrg = async function (id) {
     if (!UM.isSuper()) {
-      throw new Error('Seul le Super Administrateur peut changer d’organisation.');
+      throw new Error(
+        'Seul le Super Administrateur peut changer d’organisation.'
+      );
     }
 
     const org = await UM.get('orgs', id);
@@ -341,7 +380,6 @@
     }
 
     UM.state.organization = org;
-
     sessionStorage.setItem('umeal_org', id);
 
     return org;
@@ -352,10 +390,12 @@
   };
 
   /* =========================================
-     JOURNAL D'ACTIVITES
+     JOURNAL D'ACTIVITES LOCAL
      ========================================= */
 
   UM.log = async function (action, target) {
+    if (!UM.state.db) return null;
+
     return UM.save('logs', {
       id: UM.id(),
       action,
@@ -366,7 +406,7 @@
   };
 
   /* =========================================
-     EXPORTATION DES DONNEES
+     EXPORTATION DES DONNEES LOCALES
      ========================================= */
 
   UM.exportData = async function () {
@@ -385,7 +425,7 @@
   };
 
   /* =========================================
-     RESTAURATION DES DONNEES
+     RESTAURATION DES DONNEES LOCALES
      ========================================= */
 
   UM.importData = async function (backup) {
@@ -402,7 +442,6 @@
 
       for (const row of rows) {
         if (!row.id) continue;
-
         await UM.save(name, row);
       }
     }
@@ -411,12 +450,16 @@
   };
 
   /* =========================================
-     INITIALISATION
+     INITIALISATION GENERALE
      ========================================= */
 
   UM.init = async function () {
-    await UM.openDB();
+    UM.state.supabase = window.supabase.createClient(
+      CONFIG.SUPABASE_URL,
+      CONFIG.SUPABASE_ANON_KEY
+    );
 
+    await UM.openDB();
     await UM.restoreSession();
 
     UM.state.ready = true;
