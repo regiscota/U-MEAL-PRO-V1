@@ -249,475 +249,157 @@
      CHARGEMENT DU PROFIL ET DES ORGANISATIONS
      ========================================= */
 
-  UM.loadProfile = async function (authUser) {
-    if (!authUser || !authUser.id) {
-      throw new Error('Utilisateur Supabase invalide.');
+UM.loadProfile = async function (authUser) {
+  if (!authUser || !authUser.id) {
+    throw new Error('Utilisateur Supabase invalide.');
+  }
+
+  const client = UM.supabase();
+
+  UM.state.loadingProfile = true;
+  UM.state.lastError = null;
+
+  try {
+    // 1. Charger le profil
+    const { data: profile, error: profileError } = await client
+      .from('profiles')
+      .select('id, full_name, global_role, active')
+      .eq('id', authUser.id)
+      .single();
+
+    if (profileError) {
+      throw new Error('Chargement du profil impossible : ' + profileError.message);
     }
 
-    const client = UM.supabase();
+    if (!profile || profile.active !== true) {
+      throw new Error('Profil introuvable ou compte désactivé.');
+    }
 
-    UM.state.loadingProfile = true;
-    UM.state.lastError = null;
+    const isSuperAdmin = profile.global_role === 'super_admin';
 
-    try {
-      // 1. Vérifier le profil
-      const { data: profile, error: profileError } = await client
-        .from('profiles')
-        .select('id, full_name, global_role, active')
-        .eq('id', authUser.id)
-        .single();
+    // 2. Charger les appartenances actives
+    const { data: memberships, error: membershipError } = await client
+      .from('organization_members')
+      .select('organization_id, role, active')
+      .eq('user_id', authUser.id)
+      .eq('active', true);
 
-      if (profileError) {
-        throw new Error(
-          'Chargement du profil impossible : ' + profileError.message
-        );
-      }
+    if (membershipError) {
+      throw new Error('Chargement des appartenances impossible : ' + membershipError.message);
+    }
 
-      if (!profile || profile.active !== true) {
-        throw new Error('Profil introuvable ou compte désactivé.');
-      }
+    const activeMemberships = Array.isArray(memberships) ? memberships : [];
 
-      // 2. Récupérer les appartenances actives
-      const { data: memberships, error: membershipError } = await client
-        .from('organization_members')
-        .select('organization_id, role, active')
-        .eq('user_id', authUser.id)
+    const organizationIds = [
+      ...new Set(
+        activeMemberships
+          .map(item => item.organization_id)
+          .filter(Boolean)
+      )
+    ];
+
+    // 3. Charger les organisations
+    let organizations = [];
+
+    if (isSuperAdmin) {
+      // Le Super Administrateur voit toutes les organisations actives
+      const { data, error } = await client
+        .from('organizations')
+        .select('*')
         .eq('active', true);
 
-      if (membershipError) {
-        throw new Error(
-          'Chargement des appartenances impossible : ' +
-          membershipError.message
-        );
+      if (error) {
+        throw new Error('Chargement des organisations impossible : ' + error.message);
       }
 
-      const activeMemberships = Array.isArray(memberships)
-        ? memberships
-        : [];
+      organizations = Array.isArray(data) ? data : [];
 
-      // 3. Extraire les identifiants des organisations
-      const organizationIds = [
-        ...new Set(
-          activeMemberships
-            .map(item => item.organization_id)
-            .filter(Boolean)
-        )
-      ];
+    } else if (organizationIds.length > 0) {
+      // Les autres utilisateurs voient leurs organisations autorisées
+      const { data, error } = await client
+        .from('organizations')
+        .select('*')
+        .in('id', organizationIds)
+        .eq('active', true);
 
-      // 4. Récupérer les organisations
-      let organizations = [];
-
-      if (organizationIds.length > 0) {
-        const { data, error: organizationError } = await client
-          .from('organizations')
-          .select('*')
-          .in('id', organizationIds);
-
-        if (organizationError) {
-          throw new Error(
-            'Chargement des organisations impossible : ' +
-            organizationError.message
-          );
-        }
-
-        organizations = Array.isArray(data) ? data : [];
+      if (error) {
+        throw new Error('Chargement des organisations impossible : ' + error.message);
       }
 
-      // 5. Vérifier la cohérence des données reçues
-      const accessibleOrganizations = organizations.filter(org =>
-        organizationIds.includes(org.id) && org.active === true
-      );
+      organizations = Array.isArray(data) ? data : [];
+    }
 
-      // 6. Construire l'utilisateur
-      const user = {
-        id: authUser.id,
-        name: profile.full_name || authUser.email || 'Utilisateur',
-        email: authUser.email || null,
-        role: profile.global_role || 'user',
-        active: profile.active,
-        orgId: null,
-        organizationRole: null,
-        permissions: {}
-      };
+    // 4. Construire l'utilisateur
+    const user = {
+      id: authUser.id,
+      name: profile.full_name || authUser.email || 'Utilisateur',
+      email: authUser.email || null,
+      role: profile.global_role || 'user',
+      active: profile.active,
+      orgId: null,
+      organizationRole: null,
+      permissions: {}
+    };
 
-      // 7. Mettre à jour l'état central
-      UM.state.user = user;
-      UM.state.memberships = activeMemberships;
-      UM.state.organizations = accessibleOrganizations;
-      UM.state.organization = null;
+    // 5. Actualiser l'état central
+    UM.state.user = user;
+    UM.state.memberships = activeMemberships;
+    UM.state.organizations = organizations;
+    UM.state.organization = null;
 
-      // 8. Restaurer l'organisation précédemment choisie
-      const savedOrgId = UM.safeSessionGet('umeal_org');
+    // 6. Restaurer l'organisation précédemment sélectionnée
+    const savedOrgId = UM.safeSessionGet('umeal_org');
 
-      if (savedOrgId) {
-        const savedOrg = accessibleOrganizations.find(
-          org => org.id === savedOrgId
-        );
+    if (savedOrgId) {
+      const savedOrg = organizations.find(org => org.id === savedOrgId);
 
+      if (savedOrg) {
         const membership = activeMemberships.find(
           item => item.organization_id === savedOrgId
         );
 
-        if (savedOrg && membership) {
+        if (isSuperAdmin || membership) {
           UM.state.organization = savedOrg;
           user.orgId = savedOrg.id;
-          user.organizationRole = membership.role;
-        } else {
-          UM.safeSessionRemove('umeal_org');
+          user.organizationRole = membership?.role || null;
         }
+      } else {
+        UM.safeSessionRemove('umeal_org');
       }
-
-      // 9. Sélection automatique si une seule organisation accessible
-      if (!UM.state.organization && accessibleOrganizations.length === 1) {
-        const org = accessibleOrganizations[0];
-
-        const membership = activeMemberships.find(
-          item => item.organization_id === org.id
-        );
-
-        UM.state.organization = org;
-        user.orgId = org.id;
-        user.organizationRole = membership?.role || null;
-
-        UM.safeSessionSet('umeal_org', org.id);
-      }
-
-      console.info('U-MEAL PRO : chargement terminé.', {
-        profilCharge: Boolean(profile),
-        nombreAppartenances: activeMemberships.length,
-        nombreOrganisations: accessibleOrganizations.length,
-        role: user.role
-      });
-
-      return user;
-
-    } catch (error) {
-      UM.state.lastError = error.message;
-      UM.clearUserState();
-      throw error;
-
-    } finally {
-      UM.state.loadingProfile = false;
-    }
-  };
-
-  /* =========================================
-     AUTHENTIFICATION
-     ========================================= */
-
-  UM.hasAdmin = async function () {
-    return true;
-  };
-
-  UM.createAdmin = async function () {
-    throw new Error(
-      'La création du Super Administrateur se fait dans Supabase.'
-    );
-  };
-
-  UM.login = async function (email, password) {
-    if (!email || !password) {
-      throw new Error('Adresse e-mail et mot de passe obligatoires.');
     }
 
-    const client = UM.supabase();
+    // 7. Sélection automatique si une seule organisation existe
+    if (!UM.state.organization && organizations.length === 1) {
+      const org = organizations[0];
 
-    const { data, error } = await client.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password: password
+      const membership = activeMemberships.find(
+        item => item.organization_id === org.id
+      );
+
+      UM.state.organization = org;
+      user.orgId = org.id;
+      user.organizationRole = membership?.role || null;
+
+      UM.safeSessionSet('umeal_org', org.id);
+    }
+
+    console.info('U-MEAL PRO : profil et organisations chargés.', {
+      role: user.role,
+      superAdmin: isSuperAdmin,
+      appartenances: activeMemberships.length,
+      organisations: organizations.length
     });
 
-    if (error) {
-      throw new Error('Connexion impossible : ' + error.message);
-    }
+    return user;
 
-    if (!data.user) {
-      throw new Error('Supabase n’a retourné aucun utilisateur.');
-    }
-
-    try {
-      const user = await UM.loadProfile(data.user);
-
-      await UM.log('LOGIN', user.id);
-
-      return user;
-
-    } catch (error) {
-      await client.auth.signOut();
-      UM.clearUserState();
-      throw error;
-    }
-  };
-
-  UM.logout = async function () {
-    const client = UM.supabase();
-
-    const { error } = await client.auth.signOut();
-
-    if (error) {
-      throw new Error(
-        'La déconnexion Supabase a échoué : ' + error.message
-      );
-    }
-
+  } catch (error) {
+    UM.state.lastError = error.message;
     UM.clearUserState();
-    UM.safeSessionRemove('umeal_org');
+    throw error;
 
-    return true;
-  };
+  } finally {
+    UM.state.loadingProfile = false;
+  }
+};
 
-  UM.restoreSession = async function () {
-    const client = UM.supabase();
-
-    const { data, error } = await client.auth.getSession();
-
-    if (error) {
-      throw new Error(
-        'Restauration de session impossible : ' + error.message
-      );
-    }
-
-    const session = data.session;
-
-    if (!session || !session.user) {
-      UM.clearUserState();
-      return null;
-    }
-
-    try {
-      return await UM.loadProfile(session.user);
-
-    } catch (error) {
-      await client.auth.signOut();
-      UM.clearUserState();
-      throw error;
-    }
-  };
-
-  /* =========================================
-     UTILISATEUR ET ROLES
-     ========================================= */
-
-  UM.user = function () {
-    return UM.state.user;
-  };
-
-  UM.isSuper = function () {
-    return UM.user()?.role === 'super_admin';
-  };
-
-  UM.can = function (moduleId, permission) {
-    const user = UM.user();
-
-    if (!user) return false;
-
-    if (user.role === 'super_admin') return true;
-
-    const organizationId = UM.orgId();
-
-    if (!organizationId) return false;
-
-    const membership = UM.state.memberships.find(
-      item => item.organization_id === organizationId
-    );
-
-    if (!membership) return false;
-
-    if (membership.role === 'org_admin') return true;
-
-    const rights = user.permissions || {};
-
-    return Array.isArray(rights[moduleId])
-      ? rights[moduleId].includes(permission)
-      : false;
-  };
-
-  /* =========================================
-     ORGANISATIONS
-     ========================================= */
-
-  UM.organizations = function () {
-    return UM.state.organizations || [];
-  };
-
-  UM.org = function () {
-    return UM.state.organization;
-  };
-
-  UM.orgId = function () {
-    return UM.state.organization?.id || null;
-  };
-
-  UM.switchOrg = async function (id) {
-    const user = UM.user();
-
-    if (!user) {
-      throw new Error('Vous devez être connecté.');
-    }
-
-    const org = UM.state.organizations.find(
-      item => item.id === id
-    );
-
-    if (!org) {
-      throw new Error('Organisation introuvable ou accès non autorisé.');
-    }
-
-    const membership = UM.state.memberships.find(
-      item => item.organization_id === id
-    );
-
-    if (!UM.isSuper() && !membership) {
-      throw new Error('Accès non autorisé à cette organisation.');
-    }
-
-    UM.state.organization = org;
-    user.orgId = org.id;
-    user.organizationRole = membership?.role || null;
-
-    UM.safeSessionSet('umeal_org', id);
-
-    await UM.log('SWITCH_ORGANIZATION', id);
-
-    return org;
-  };
-
-  /* =========================================
-     CREATION LOCALE D'ORGANISATION
-     ATTENTION : PAS ENCORE CONNECTEE A SUPABASE
-     ========================================= */
-
-  UM.createOrg = async function (data) {
-    if (!UM.isSuper()) {
-      throw new Error('Autorisation insuffisante.');
-    }
-
-    if (!data || !data.name || !data.name.trim()) {
-      throw new Error('Le nom de l’organisation est obligatoire.');
-    }
-
-    const org = {
-      id: UM.id(),
-      name: data.name.trim(),
-      acronym: data.acronym || '',
-      country: data.country || '',
-      address: data.address || '',
-      domain: data.domain || '',
-      phone: data.phone || '',
-      email: data.email || '',
-      logoData: data.logoData || null,
-      active: true,
-      createdAt: UM.now()
-    };
-
-    await UM.save('orgs', org);
-    await UM.log('CREATE_ORGANIZATION', org.id);
-
-    return org;
-  };
-
-  /* =========================================
-     JOURNAL D'ACTIVITES LOCAL
-     ========================================= */
-
-  UM.log = async function (action, target) {
-    if (!UM.state.db) return null;
-
-    return UM.save('logs', {
-      id: UM.id(),
-      action: action,
-      target: target || null,
-      userId: UM.user()?.id || null,
-      organizationId: UM.orgId(),
-      date: UM.now()
-    });
-  };
-
-  /* =========================================
-     EXPORTATION DES DONNEES LOCALES
-     ========================================= */
-
-  UM.exportData = async function () {
-    const result = {};
-
-    for (const name of STORES) {
-      result[name] = await UM.all(name);
-    }
-
-    return {
-      application: UM.APP.name,
-      version: UM.APP.version,
-      exportedAt: UM.now(),
-      data: result
-    };
-  };
-
-  /* =========================================
-     RESTAURATION DES DONNEES LOCALES
-     IMPORT PAR FUSION
-     ========================================= */
-
-  UM.importData = async function (backup) {
-    if (!UM.isSuper()) {
-      throw new Error('Autorisation insuffisante.');
-    }
-
-    if (
-      !backup ||
-      typeof backup !== 'object' ||
-      !backup.data ||
-      typeof backup.data !== 'object'
-    ) {
-      throw new Error('Fichier de sauvegarde invalide.');
-    }
-
-    for (const name of STORES) {
-      const rows = backup.data[name];
-
-      if (rows === undefined) continue;
-
-      if (!Array.isArray(rows)) {
-        throw new Error('Données invalides dans le magasin : ' + name);
-      }
-
-      for (const row of rows) {
-        if (!row || !row.id) continue;
-        await UM.save(name, row);
-      }
-    }
-
-    await UM.log(
-      'RESTORE_LOCAL_BACKUP',
-      backup.exportedAt || null
-    );
-
-    return true;
-  };
-
-  /* =========================================
-     INITIALISATION GENERALE
-     ========================================= */
-
-  UM.init = async function () {
-    if (UM.state.ready) return true;
-
-    UM.state.supabase = window.supabase.createClient(
-      CONFIG.SUPABASE_URL,
-      CONFIG.SUPABASE_ANON_KEY
-    );
-
-    await UM.openDB();
-
-    try {
-      await UM.restoreSession();
-    } catch (error) {
-      console.error('Restauration de session :', error.message);
-      UM.state.lastError = error.message;
-    }
-
-    UM.state.ready = true;
-
-    return true;
-  };
-
-})();
+ 
