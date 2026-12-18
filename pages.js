@@ -2,8 +2,9 @@
 /* =====================================================
    U-MEAL PRO
    PAGES ET MODULES
-   Version 3.0
-   Compatible avec core.js 6.0 et ui.js 3.0
+   Version 4.0
+   Compatible avec core.js 7.0 et ui.js 3.0
+   SUPABASE + INDEXEDDB
    ===================================================== */
 
 (function () {
@@ -22,7 +23,6 @@
   const run = window.run;
 
   UM.pages = {};
-
   const P = UM.pages;
 
   // ==================================================
@@ -79,6 +79,31 @@
     }
   }
 
+  function safeText(value) {
+    if (value === null || value === undefined || value === '') {
+      return '—';
+    }
+    return String(value);
+  }
+
+  function numberOrNull(value) {
+    if (value === '' || value === null || value === undefined) {
+      return null;
+    }
+
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+      throw new Error('Veuillez saisir une valeur numérique valide.');
+    }
+
+    return number;
+  }
+
+  function dateOrNull(value) {
+    return value ? String(value) : null;
+  }
+
   function belongsToOrg(row, orgId) {
     return row && (
       row.orgId === orgId ||
@@ -93,7 +118,9 @@
 
     const rows = await UM.all(store);
 
-    return rows.filter(row => belongsToOrg(row, orgId));
+    return (rows || []).filter(row =>
+      belongsToOrg(row, orgId)
+    );
   }
 
   async function orgProjects() {
@@ -112,27 +139,84 @@
     return getOrgRecords('indicators');
   }
 
-  function recordMetadata(data) {
-    return {
-      ...data,
-      id: UM.id(),
-      orgId: currentOrgId(),
-      createdAt: UM.now(),
-      updatedAt: UM.now()
-    };
+  function userId() {
+    const user = UM.user();
+    return user ? user.id : null;
   }
 
-  async function saveOrgRecord(store, data, action, reference) {
+  function isOrgAdmin() {
+    return typeof UM.isOrgAdmin === 'function' &&
+      UM.isOrgAdmin();
+  }
+
+  function canCreateMemberRecord() {
+    return typeof UM.can === 'function' &&
+      UM.can('create');
+  }
+
+  function canEditBeneficiary(row) {
+    return isOrgAdmin() ||
+      (row.created_by && row.created_by === userId());
+  }
+
+  function requireAdmin(message) {
+    if (!isOrgAdmin()) {
+      throw new Error(
+        message || 'Cette opération est réservée à l’administrateur de l’organisation.'
+      );
+    }
+  }
+
+  function requireMemberCreation() {
+    if (!canCreateMemberRecord()) {
+      throw new Error(
+        'Vous ne disposez pas des droits nécessaires pour créer cet enregistrement.'
+      );
+    }
+  }
+
+  /*
+   * Sauvegarde des quatre modules cloud.
+   * Pour une création : un nouvel identifiant est attribué.
+   * Pour une modification : l'identifiant existant est conservé.
+   * Le moteur core.js 7.0 assure la conversion vers Supabase.
+   */
+
+  async function saveCloudRecord(store, data, existingId) {
     const orgId = currentOrgId();
 
     if (!orgId) {
       throw new Error('Aucune organisation active.');
     }
 
-    await UM.save(store, recordMetadata(data));
+    const record = {
+      ...data,
+      id: existingId || data.id || UM.id(),
+      orgId: orgId
+    };
+
+    await UM.save(store, record);
 
     if (typeof UM.log === 'function') {
-      await UM.log(action, reference || '');
+      await UM.log(
+        existingId ? 'UPDATE_' + store.toUpperCase() :
+          'CREATE_' + store.toUpperCase(),
+        record.id
+      );
+    }
+
+    return record;
+  }
+
+  async function deleteCloudRecord(store, row) {
+    if (!row || !row.id) {
+      throw new Error('Enregistrement introuvable.');
+    }
+
+    await UM.remove(store, row.id);
+
+    if (typeof UM.log === 'function') {
+      await UM.log('DELETE_' + store.toUpperCase(), row.id);
     }
   }
 
@@ -140,12 +224,31 @@
     UM.formModal(title, fields, callback);
   }
 
-  function safeText(value) {
-    if (value === null || value === undefined || value === '') {
-      return '—';
-    }
+  function actionButton(label, callback, variant) {
+    return btn(
+      label,
+      run(async function () {
+        try {
+          await callback();
+        } catch (error) {
+          UM.toast(error.message || 'Une erreur est survenue.');
+        }
+      }),
+      variant || 'secondary'
+    );
+  }
 
-    return String(value);
+  function confirmDelete(message) {
+    return window.confirm(
+      message || 'Confirmez-vous la suppression de cet enregistrement ?'
+    );
+  }
+
+  function selectOptions(values) {
+    return values.map(item => ({
+      value: item.value,
+      label: item.label
+    }));
   }
 
   // ==================================================
@@ -183,7 +286,7 @@
       );
 
       if (UM.isSuper()) {
-        const organizations = await UM.organizations();
+        const organizations = UM.organizations() || [];
 
         c.append(
           h('div', { className: 'cards' },
@@ -193,7 +296,6 @@
               'Organisations accessibles'
             )
           ),
-
           h('div', { className: 'card' },
             h('h3', null, 'Administration générale'),
             h('p', null,
@@ -227,7 +329,6 @@
             h('b', null, safeText(org.name)),
             h('p', null, safeText(org.acronym))
           ),
-
           h('div', { className: 'cards' },
             stat('Projets', projects.length),
             stat('Bénéficiaires', beneficiaries.length),
@@ -247,8 +348,7 @@
         h('div', { className: 'card' },
           h('h3', null, 'U-MEAL PRO'),
           h('p', null,
-            'Plateforme universelle de gestion des organisations, ' +
-            'programmes, projets, suivi-évaluation, redevabilité et apprentissage.'
+            'Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.'
           ),
           h('small', null, 'Version ' + UM.VERSION)
         )
@@ -280,14 +380,14 @@
         return;
       }
 
-      const rows = await UM.organizations();
+      const rows = UM.organizations() || [];
       const activeOrg = currentOrg();
 
       c.append(
         h('div', { className: 'card' },
           h('h3', null, 'Gestion des organisations'),
           h('p', null,
-            'La création de nouvelles organisations sera activée après validation de la configuration Supabase.'
+            'La création des organisations sera activée dans le module d’administration.'
           )
         )
       );
@@ -308,19 +408,18 @@
             {
               label: 'Sélection',
               render: row => {
-                const selected = activeOrg && activeOrg.id === row.id;
+                const selected = activeOrg &&
+                  activeOrg.id === row.id;
 
                 return selected
                   ? UM.badge('Organisation active', 'ok')
-                  : btn(
+                  : actionButton(
                       'Sélectionner',
-                      run(async () => {
+                      async () => {
                         await UM.switchOrg(row.id);
-
                         UM.toast('Organisation sélectionnée.');
                         refreshPage();
-                      }),
-                      'secondary'
+                      }
                     );
               }
             }
@@ -336,6 +435,65 @@
   // 4. PROJETS
   // ==================================================
 
+  function projectFields(row) {
+    row = row || {};
+
+    return [
+      {
+        name: 'name',
+        label: 'Nom du projet',
+        required: true,
+        value: row.name || ''
+      },
+      {
+        name: 'code',
+        label: 'Code du projet',
+        required: true,
+        value: row.code || ''
+      },
+      {
+        name: 'sector',
+        label: 'Secteur',
+        value: row.sector || ''
+      },
+      {
+        name: 'description',
+        label: 'Description',
+        type: 'textarea',
+        value: row.description || ''
+      },
+      {
+        name: 'objective',
+        label: 'Objectif général',
+        type: 'textarea',
+        value: row.objective || ''
+      },
+      {
+        name: 'startDate',
+        label: 'Date de début',
+        type: 'date',
+        value: row.startDate || row.start_date || ''
+      },
+      {
+        name: 'endDate',
+        label: 'Date de fin',
+        type: 'date',
+        value: row.endDate || row.end_date || ''
+      },
+      {
+        name: 'budgetAmount',
+        label: 'Budget prévisionnel',
+        type: 'number',
+        value: row.budgetAmount ?? row.budget_amount ?? ''
+      },
+      {
+        name: 'currency',
+        label: 'Devise',
+        value: row.currency || 'XAF'
+      }
+    ];
+  }
+
   P.projets = {
     title: 'Projets',
 
@@ -343,7 +501,7 @@
       c.append(
         heading(
           'Gestion des projets',
-          'Création et consultation des projets de votre organisation.'
+          'Création, consultation et administration des projets de votre organisation.'
         )
       );
 
@@ -354,68 +512,147 @@
 
       const rows = await orgProjects();
 
-      c.append(
-        btn('+ Nouveau projet', () => {
-          showForm(
-            'Créer un projet',
-            [
-              { name: 'name', label: 'Nom du projet', required: true },
-              { name: 'code', label: 'Code du projet', required: true },
-              { name: 'donor', label: 'Bailleur de fonds' },
-              { name: 'sector', label: 'Secteur' },
-              { name: 'startDate', label: 'Date de début', type: 'date' },
-              { name: 'endDate', label: 'Date de fin', type: 'date' },
-              { name: 'budget', label: 'Budget prévisionnel', type: 'number' },
-              {
-                name: 'objective',
-                label: 'Objectif général',
-                type: 'textarea'
-              }
-            ],
-            async data => {
-              if (data.endDate && data.startDate &&
-                  data.endDate < data.startDate) {
-                throw new Error(
-                  'La date de fin doit être postérieure à la date de début.'
-                );
-              }
+      if (isOrgAdmin()) {
+        c.append(
+          btn('+ Nouveau projet', () => {
+            showForm(
+              'Créer un projet',
+              projectFields(),
+              async data => {
+                requireAdmin();
 
-              const existing = await orgProjects();
+                if (data.endDate && data.startDate &&
+                    data.endDate < data.startDate) {
+                  throw new Error(
+                    'La date de fin doit être postérieure à la date de début.'
+                  );
+                }
 
-              if (existing.some(row => row.code === data.code)) {
-                throw new Error(
-                  'Ce code projet existe déjà dans cette organisation.'
-                );
-              }
+                const existing = await orgProjects();
 
-              await saveOrgRecord(
-                'projects',
-                {
-                  ...data,
+                if (existing.some(row =>
+                  String(row.code || '').trim().toLowerCase() ===
+                  String(data.code || '').trim().toLowerCase()
+                )) {
+                  throw new Error(
+                    'Ce code projet existe déjà dans cette organisation.'
+                  );
+                }
+
+                await saveCloudRecord('projects', {
+                  name: String(data.name).trim(),
+                  code: String(data.code).trim(),
+                  sector: data.sector || null,
+                  description: data.description || null,
+                  objective: data.objective || null,
+                  startDate: dateOrNull(data.startDate),
+                  endDate: dateOrNull(data.endDate),
+                  budgetAmount: numberOrNull(data.budgetAmount),
+                  currency: data.currency || 'XAF',
                   status: 'draft'
-                },
-                'CREATE_PROJECT',
-                data.code
-              );
+                });
 
-              UM.toast('Projet enregistré.');
-              refreshPage();
-            }
-          );
-        }, 'primary')
-      );
+                UM.toast('Projet enregistré dans Supabase.');
+                refreshPage();
+              }
+            );
+          }, 'primary')
+        );
+      } else {
+        c.append(
+          emptyMessage(
+            'La création et la modification des projets sont réservées à l’administrateur de l’organisation.'
+          )
+        );
+      }
 
       c.append(
         UM.table(
           [
             { label: 'Code', key: 'code' },
             { label: 'Projet', key: 'name' },
-            { label: 'Bailleur', key: 'donor' },
             { label: 'Secteur', key: 'sector' },
-            { label: 'Début', key: 'startDate' },
-            { label: 'Fin', key: 'endDate' },
-            { label: 'Budget', key: 'budget' },
-            { label: 'Statut', key: 'status' }
+            {
+              label: 'Début',
+              render: row => safeText(row.startDate || row.start_date)
+            },
+            {
+              label: 'Fin',
+              render: row => safeText(row.endDate || row.end_date)
+            },
+            {
+              label: 'Budget',
+              render: row => {
+                const value = row.budgetAmount ?? row.budget_amount;
+                return value === null || value === undefined
+                  ? '—'
+                  : Number(value).toLocaleString('fr-FR') +
+                    ' ' + safeText(row.currency || 'XAF');
+              }
+            },
+            { label: 'Statut', key: 'status' },
+            {
+              label: 'Actions',
+              render: row => isOrgAdmin()
+                ? h('div', { className: 'actions' },
+                    actionButton('Modifier', async () => {
+                      showForm(
+                        'Modifier le projet',
+                        projectFields(row),
+                        async data => {
+                          requireAdmin();
+
+                          if (data.endDate && data.startDate &&
+                              data.endDate < data.startDate) {
+                            throw new Error(
+                              'La date de fin doit être postérieure à la date de début.'
+                            );
+                          }
+
+                          const existing = await orgProjects();
+
+                          if (existing.some(item =>
+                            item.id !== row.id &&
+                            String(item.code || '').trim().toLowerCase() ===
+                            String(data.code || '').trim().toLowerCase()
+                          )) {
+                            throw new Error(
+                              'Ce code projet est déjà utilisé.'
+                            );
+                          }
+
+                          await saveCloudRecord('projects', {
+                            name: String(data.name).trim(),
+                            code: String(data.code).trim(),
+                            sector: data.sector || null,
+                            description: data.description || null,
+                            objective: data.objective || null,
+                            startDate: dateOrNull(data.startDate),
+                            endDate: dateOrNull(data.endDate),
+                            budgetAmount: numberOrNull(data.budgetAmount),
+                            currency: data.currency || 'XAF',
+                            status: row.status || 'draft'
+                          }, row.id);
+
+                          UM.toast('Projet modifié.');
+                          refreshPage();
+                        }
+                      );
+                    }),
+                    actionButton('Supprimer', async () => {
+                      requireAdmin();
+
+                      if (!confirmDelete(
+                        'Supprimer définitivement ce projet ?'
+                      )) return;
+
+                      await deleteCloudRecord('projects', row);
+                      UM.toast('Projet supprimé.');
+                      refreshPage();
+                    }, 'danger')
+                  )
+                : '—'
+            }
           ],
           rows,
           { search: true }
@@ -428,6 +665,72 @@
   // 5. BENEFICIAIRES
   // ==================================================
 
+  function beneficiaryFields(row) {
+    row = row || {};
+
+    return [
+      {
+        name: 'code',
+        label: 'Code bénéficiaire',
+        required: true,
+        value: row.code || row.beneficiary_code || ''
+      },
+      {
+        name: 'name',
+        label: 'Nom complet',
+        required: true,
+        value: row.name || row.full_name || ''
+      },
+      {
+        name: 'sex',
+        label: 'Sexe',
+        type: 'select',
+        options: selectOptions([
+          { value: 'female', label: 'Femme' },
+          { value: 'male', label: 'Homme' },
+          { value: 'other', label: 'Autre' },
+          { value: 'not_specified', label: 'Non précisé' }
+        ]),
+        value: row.sex || 'not_specified'
+      },
+      {
+        name: 'age',
+        label: 'Âge',
+        type: 'number',
+        value: row.age ?? row.age_years ?? ''
+      },
+      {
+        name: 'phone',
+        label: 'Téléphone',
+        value: row.phone || ''
+      },
+      {
+        name: 'locality',
+        label: 'Localité',
+        value: row.locality || ''
+      },
+      {
+        name: 'category',
+        label: 'Catégorie',
+        value: row.category || ''
+      },
+      {
+        name: 'consentRecorded',
+        label: 'Consentement enregistré',
+        type: 'select',
+        options: selectOptions([
+          { value: 'false', label: 'Non' },
+          { value: 'true', label: 'Oui' }
+        ]),
+        value: String(
+          row.consentRecorded ??
+          row.consent_recorded ??
+          false
+        )
+      }
+    ];
+  }
+
   P.beneficiaires = {
     title: 'Bénéficiaires',
 
@@ -435,7 +738,7 @@
       c.append(
         heading(
           'Gestion des bénéficiaires',
-          'Enregistrement et consultation des personnes et ménages bénéficiaires.'
+          'Enregistrement et consultation des personnes, ménages et communautés bénéficiaires.'
         )
       );
 
@@ -446,80 +749,158 @@
 
       const rows = await orgBeneficiaries();
 
-      c.append(
-        btn('+ Nouveau bénéficiaire', () => {
-          showForm(
-            'Enregistrer un bénéficiaire',
-            [
-              {
-                name: 'code',
-                label: 'Code bénéficiaire',
-                required: true
-              },
-              {
-                name: 'name',
-                label: 'Nom complet',
-                required: true
-              },
-              {
-                name: 'sex',
-                label: 'Sexe',
-                type: 'select',
-                options: ['Femme', 'Homme', 'Autre']
-              },
-              {
-                name: 'age',
-                label: 'Âge',
-                type: 'number'
-              },
-              { name: 'phone', label: 'Téléphone' },
-              { name: 'locality', label: 'Localité' },
-              { name: 'category', label: 'Catégorie' }
-            ],
-            async data => {
-              const age = Number(data.age);
+      if (canCreateMemberRecord()) {
+        c.append(
+          btn('+ Nouveau bénéficiaire', () => {
+            showForm(
+              'Enregistrer un bénéficiaire',
+              beneficiaryFields(),
+              async data => {
+                requireMemberCreation();
 
-              if (data.age !== '' &&
-                  data.age !== undefined &&
-                  (!Number.isFinite(age) || age < 0 || age > 120)) {
-                throw new Error('Veuillez saisir un âge valide.');
+                const age = numberOrNull(data.age);
+
+                if (age !== null &&
+                    (!Number.isInteger(age) || age < 0 || age > 120)) {
+                  throw new Error('Veuillez saisir un âge entier entre 0 et 120.');
+                }
+
+                const existing = await orgBeneficiaries();
+
+                if (existing.some(row =>
+                  String(row.code || row.beneficiary_code || '').trim() ===
+                  String(data.code || '').trim()
+                )) {
+                  throw new Error(
+                    'Ce code bénéficiaire existe déjà dans cette organisation.'
+                  );
+                }
+
+                await saveCloudRecord('beneficiaries', {
+                  code: String(data.code).trim(),
+                  name: String(data.name).trim(),
+                  sex: data.sex || 'not_specified',
+                  age: age,
+                  phone: data.phone || null,
+                  locality: data.locality || null,
+                  category: data.category || null,
+                  beneficiaryType: 'individual',
+                  consentRecorded: data.consentRecorded === 'true',
+                  dataConfidential: true,
+                  status: 'active'
+                });
+
+                UM.toast('Bénéficiaire enregistré dans Supabase.');
+                refreshPage();
               }
-
-              const existing = await orgBeneficiaries();
-
-              if (existing.some(row => row.code === data.code)) {
-                throw new Error(
-                  'Ce code bénéficiaire existe déjà dans cette organisation.'
-                );
-              }
-
-              await saveOrgRecord(
-                'beneficiaries',
-                {
-                  ...data,
-                  age: data.age === '' ? null : age
-                },
-                'CREATE_BENEFICIARY',
-                data.code
-              );
-
-              UM.toast('Bénéficiaire enregistré.');
-              refreshPage();
-            }
-          );
-        }, 'primary')
-      );
+            );
+          }, 'primary')
+        );
+      } else {
+        c.append(
+          emptyMessage(
+            'Votre rôle ne permet pas de créer des bénéficiaires.'
+          )
+        );
+      }
 
       c.append(
         UM.table(
           [
-            { label: 'Code', key: 'code' },
-            { label: 'Nom', key: 'name' },
+            {
+              label: 'Code',
+              render: row => safeText(row.code || row.beneficiary_code)
+            },
+            {
+              label: 'Nom',
+              render: row => safeText(row.name || row.full_name)
+            },
             { label: 'Sexe', key: 'sex' },
-            { label: 'Âge', key: 'age' },
+            {
+              label: 'Âge',
+              render: row => safeText(row.age ?? row.age_years)
+            },
             { label: 'Téléphone', key: 'phone' },
             { label: 'Localité', key: 'locality' },
-            { label: 'Catégorie', key: 'category' }
+            { label: 'Catégorie', key: 'category' },
+            {
+              label: 'Consentement',
+              render: row => (
+                row.consentRecorded ?? row.consent_recorded
+              ) ? 'Oui' : 'Non'
+            },
+            {
+              label: 'Actions',
+              render: row => canEditBeneficiary(row)
+                ? h('div', { className: 'actions' },
+                    actionButton('Modifier', async () => {
+                      showForm(
+                        'Modifier un bénéficiaire',
+                        beneficiaryFields(row),
+                        async data => {
+                          if (!canEditBeneficiary(row)) {
+                            throw new Error(
+                              'Vous ne pouvez pas modifier cet enregistrement.'
+                            );
+                          }
+
+                          const age = numberOrNull(data.age);
+
+                          if (age !== null &&
+                              (!Number.isInteger(age) || age < 0 || age > 120)) {
+                            throw new Error(
+                              'Veuillez saisir un âge entier entre 0 et 120.'
+                            );
+                          }
+
+                          const existing = await orgBeneficiaries();
+
+                          if (existing.some(item =>
+                            item.id !== row.id &&
+                            String(item.code || item.beneficiary_code || '').trim() ===
+                            String(data.code || '').trim()
+                          )) {
+                            throw new Error(
+                              'Ce code bénéficiaire est déjà utilisé.'
+                            );
+                          }
+
+                          await saveCloudRecord('beneficiaries', {
+                            code: String(data.code).trim(),
+                            name: String(data.name).trim(),
+                            sex: data.sex || 'not_specified',
+                            age: age,
+                            phone: data.phone || null,
+                            locality: data.locality || null,
+                            category: data.category || null,
+                            beneficiaryType: row.beneficiaryType ||
+                              row.beneficiary_type || 'individual',
+                            consentRecorded: data.consentRecorded === 'true',
+                            dataConfidential: true,
+                            status: row.status || 'active'
+                          }, row.id);
+
+                          UM.toast('Bénéficiaire modifié.');
+                          refreshPage();
+                        }
+                      );
+                    }),
+                    isOrgAdmin()
+                      ? actionButton('Supprimer', async () => {
+                          requireAdmin();
+
+                          if (!confirmDelete(
+                            'Supprimer définitivement ce bénéficiaire ?'
+                          )) return;
+
+                          await deleteCloudRecord('beneficiaries', row);
+                          UM.toast('Bénéficiaire supprimé.');
+                          refreshPage();
+                        }, 'danger')
+                      : null
+                  )
+                : '—'
+            }
           ],
           rows,
           { search: true }
@@ -531,6 +912,75 @@
   // ==================================================
   // 6. ACTIVITES
   // ==================================================
+
+  function activityFields(row, projects) {
+    row = row || {};
+
+    return [
+      {
+        name: 'name',
+        label: 'Intitulé de l’activité',
+        required: true,
+        value: row.name || row.title || ''
+      },
+      {
+        name: 'projectId',
+        label: 'Projet',
+        type: 'select',
+        required: true,
+        options: projects.map(project => ({
+          value: project.id,
+          label: project.name
+        })),
+        value: row.projectId || row.project_id || ''
+      },
+      {
+        name: 'activityType',
+        label: 'Type d’activité',
+        value: row.activityType || row.activity_type || ''
+      },
+      {
+        name: 'startDate',
+        label: 'Date de début',
+        type: 'date',
+        value: row.startDate || row.start_date || ''
+      },
+      {
+        name: 'endDate',
+        label: 'Date de fin',
+        type: 'date',
+        value: row.endDate || row.end_date || ''
+      },
+      {
+        name: 'locality',
+        label: 'Localité',
+        value: row.locality || ''
+      },
+      {
+        name: 'responsible',
+        label: 'Responsable',
+        value: row.responsible || ''
+      },
+      {
+        name: 'description',
+        label: 'Description',
+        type: 'textarea',
+        value: row.description || ''
+      },
+      {
+        name: 'expectedOutput',
+        label: 'Résultat attendu',
+        type: 'textarea',
+        value: row.expectedOutput || row.expected_output || ''
+      },
+      {
+        name: 'actualOutput',
+        label: 'Résultat obtenu',
+        type: 'textarea',
+        value: row.actualOutput || row.actual_output || ''
+      }
+    ];
+  }
 
   P.activites = {
     title: 'Activités',
@@ -560,85 +1010,135 @@
         return;
       }
 
-      c.append(
-        btn('+ Nouvelle activité', () => {
-          showForm(
-            'Enregistrer une activité',
-            [
-              {
-                name: 'name',
-                label: 'Intitulé',
-                required: true
-              },
-              {
-                name: 'projectId',
-                label: 'Projet',
-                type: 'select',
-                required: true,
-                options: projects.map(project => ({
-                  value: project.id,
-                  label: project.name
-                }))
-              },
-              {
-                name: 'date',
-                label: 'Date prévue',
-                type: 'date'
-              },
-              { name: 'location', label: 'Lieu' },
-              { name: 'responsible', label: 'Responsable' },
-              {
-                name: 'description',
-                label: 'Description',
-                type: 'textarea'
-              }
-            ],
-            async data => {
-              const projectExists = projects.some(
-                project => project.id === data.projectId
-              );
+      if (canCreateMemberRecord()) {
+        c.append(
+          btn('+ Nouvelle activité', () => {
+            showForm(
+              'Enregistrer une activité',
+              activityFields(null, projects),
+              async data => {
+                requireMemberCreation();
 
-              if (!projectExists) {
-                throw new Error(
-                  'Veuillez sélectionner un projet valide.'
-                );
-              }
+                if (!projects.some(project =>
+                  project.id === data.projectId
+                )) {
+                  throw new Error('Veuillez sélectionner un projet valide.');
+                }
 
-              await saveOrgRecord(
-                'activities',
-                {
-                  ...data,
+                if (data.startDate && data.endDate &&
+                    data.endDate < data.startDate) {
+                  throw new Error(
+                    'La date de fin doit être postérieure à la date de début.'
+                  );
+                }
+
+                await saveCloudRecord('activities', {
+                  name: String(data.name).trim(),
+                  projectId: data.projectId,
+                  activityType: data.activityType || null,
+                  startDate: dateOrNull(data.startDate),
+                  endDate: dateOrNull(data.endDate),
+                  locality: data.locality || null,
+                  responsible: data.responsible || null,
+                  description: data.description || null,
+                  expectedOutput: data.expectedOutput || null,
+                  actualOutput: data.actualOutput || null,
                   status: 'planned'
-                },
-                'CREATE_ACTIVITY',
-                data.name
-              );
+                });
 
-              UM.toast('Activité enregistrée.');
-              refreshPage();
-            }
-          );
-        }, 'primary')
-      );
+                UM.toast('Activité enregistrée dans Supabase.');
+                refreshPage();
+              }
+            );
+          }, 'primary')
+        );
+      }
 
       c.append(
         UM.table(
           [
-            { label: 'Activité', key: 'name' },
+            {
+              label: 'Activité',
+              render: row => safeText(row.name || row.title)
+            },
             {
               label: 'Projet',
               render: row => {
-                const project = projects.find(
-                  item => item.id === row.projectId
+                const project = projects.find(item =>
+                  item.id === (row.projectId || row.project_id)
                 );
 
                 return project ? project.name : 'Non défini';
               }
             },
-            { label: 'Date', key: 'date' },
-            { label: 'Lieu', key: 'location' },
+            {
+              label: 'Début',
+              render: row => safeText(row.startDate || row.start_date)
+            },
+            {
+              label: 'Fin',
+              render: row => safeText(row.endDate || row.end_date)
+            },
+            { label: 'Localité', key: 'locality' },
             { label: 'Responsable', key: 'responsible' },
-            { label: 'Statut', key: 'status' }
+            { label: 'Statut', key: 'status' },
+            {
+              label: 'Actions',
+              render: row => isOrgAdmin()
+                ? h('div', { className: 'actions' },
+                    actionButton('Modifier', async () => {
+                      showForm(
+                        'Modifier une activité',
+                        activityFields(row, projects),
+                        async data => {
+                          requireAdmin();
+
+                          if (!projects.some(project =>
+                            project.id === data.projectId
+                          )) {
+                            throw new Error('Projet invalide.');
+                          }
+
+                          if (data.startDate && data.endDate &&
+                              data.endDate < data.startDate) {
+                            throw new Error(
+                              'La date de fin doit être postérieure à la date de début.'
+                            );
+                          }
+
+                          await saveCloudRecord('activities', {
+                            name: String(data.name).trim(),
+                            projectId: data.projectId,
+                            activityType: data.activityType || null,
+                            startDate: dateOrNull(data.startDate),
+                            endDate: dateOrNull(data.endDate),
+                            locality: data.locality || null,
+                            responsible: data.responsible || null,
+                            description: data.description || null,
+                            expectedOutput: data.expectedOutput || null,
+                            actualOutput: data.actualOutput || null,
+                            status: row.status || 'planned'
+                          }, row.id);
+
+                          UM.toast('Activité modifiée.');
+                          refreshPage();
+                        }
+                      );
+                    }),
+                    actionButton('Supprimer', async () => {
+                      requireAdmin();
+
+                      if (!confirmDelete(
+                        'Supprimer définitivement cette activité ?'
+                      )) return;
+
+                      await deleteCloudRecord('activities', row);
+                      UM.toast('Activité supprimée.');
+                      refreshPage();
+                    }, 'danger')
+                  )
+                : '—'
+            }
           ],
           rows,
           { search: true }
@@ -651,6 +1151,111 @@
   // 7. INDICATEURS
   // ==================================================
 
+  const indicatorTypes = [
+    { value: 'input', label: 'Intrant' },
+    { value: 'activity', label: 'Activité' },
+    { value: 'output', label: 'Produit' },
+    { value: 'outcome', label: 'Effet' },
+    { value: 'impact', label: 'Impact' }
+  ];
+
+  const indicatorDirections = [
+    { value: 'increase', label: 'Augmentation souhaitée' },
+    { value: 'decrease', label: 'Diminution souhaitée' },
+    { value: 'maintain', label: 'Maintien souhaité' }
+  ];
+
+  function indicatorFields(row, projects) {
+    row = row || {};
+
+    return [
+      {
+        name: 'code',
+        label: 'Code indicateur',
+        required: true,
+        value: row.code || row.indicator_code || ''
+      },
+      {
+        name: 'name',
+        label: 'Libellé de l’indicateur',
+        required: true,
+        value: row.name || ''
+      },
+      {
+        name: 'projectId',
+        label: 'Projet',
+        type: 'select',
+        required: true,
+        options: projects.map(project => ({
+          value: project.id,
+          label: project.name
+        })),
+        value: row.projectId || row.project_id || ''
+      },
+      {
+        name: 'type',
+        label: 'Niveau de résultat',
+        type: 'select',
+        options: indicatorTypes,
+        value: row.type || row.indicator_type || 'output'
+      },
+      {
+        name: 'unit',
+        label: 'Unité de mesure',
+        required: true,
+        value: row.unit || ''
+      },
+      {
+        name: 'direction',
+        label: 'Sens de progression',
+        type: 'select',
+        options: indicatorDirections,
+        value: row.direction || 'increase'
+      },
+      {
+        name: 'baseline',
+        label: 'Valeur de référence',
+        type: 'number',
+        value: row.baseline ?? row.baseline_value ?? ''
+      },
+      {
+        name: 'baselineDate',
+        label: 'Date de référence',
+        type: 'date',
+        value: row.baselineDate || row.baseline_date || ''
+      },
+      {
+        name: 'target',
+        label: 'Cible',
+        type: 'number',
+        value: row.target ?? row.target_value ?? ''
+      },
+      {
+        name: 'targetDate',
+        label: 'Date cible',
+        type: 'date',
+        value: row.targetDate || row.target_date || ''
+      },
+      {
+        name: 'frequency',
+        label: 'Fréquence de mesure',
+        value: row.frequency || row.collection_frequency || ''
+      },
+      {
+        name: 'source',
+        label: 'Source des données',
+        type: 'textarea',
+        value: row.source || row.data_source || ''
+      },
+      {
+        name: 'verificationSource',
+        label: 'Source de vérification',
+        type: 'textarea',
+        value: row.verificationSource || row.verification_source || ''
+      }
+    ];
+  }
+
   P.indicateurs = {
     title: 'Indicateurs',
 
@@ -658,7 +1263,7 @@
       c.append(
         heading(
           'Indicateurs',
-          'Suivi des résultats, des cibles et des performances.'
+          'Suivi des résultats, des valeurs de référence et des cibles.'
         )
       );
 
@@ -679,82 +1284,160 @@
         return;
       }
 
-      c.append(
-        btn('+ Nouvel indicateur', () => {
-          showForm(
-            'Créer un indicateur',
-            [
-              { name: 'code', label: 'Code', required: true },
-              { name: 'name', label: 'Libellé', required: true },
-              {
-                name: 'projectId',
-                label: 'Projet',
-                type: 'select',
-                required: true,
-                options: projects.map(project => ({
-                  value: project.id,
-                  label: project.name
-                }))
-              },
-              {
-                name: 'type',
-                label: 'Niveau de résultat',
-                type: 'select',
-                options: [
-                  'Intrant',
-                  'Activité',
-                  'Produit',
-                  'Effet',
-                  'Impact'
-                ]
-              },
-              { name: 'unit', label: 'Unité de mesure' },
-              { name: 'baseline', label: 'Valeur de référence', type: 'number' },
-              { name: 'target', label: 'Cible', type: 'number' },
-              { name: 'frequency', label: 'Fréquence de mesure' },
-              {
-                name: 'source',
-                label: 'Source de vérification',
-                type: 'textarea'
+      if (canCreateMemberRecord()) {
+        c.append(
+          btn('+ Nouvel indicateur', () => {
+            showForm(
+              'Créer un indicateur',
+              indicatorFields(null, projects),
+              async data => {
+                requireMemberCreation();
+
+                if (!projects.some(project =>
+                  project.id === data.projectId
+                )) {
+                  throw new Error('Veuillez sélectionner un projet valide.');
+                }
+
+                const existing = await orgIndicators();
+
+                if (existing.some(row =>
+                  String(row.code || row.indicator_code || '').trim().toLowerCase() ===
+                  String(data.code || '').trim().toLowerCase()
+                )) {
+                  throw new Error(
+                    'Ce code indicateur existe déjà dans cette organisation.'
+                  );
+                }
+
+                await saveCloudRecord('indicators', {
+                  code: String(data.code).trim(),
+                  name: String(data.name).trim(),
+                  projectId: data.projectId,
+                  type: data.type || 'output',
+                  unit: String(data.unit).trim(),
+                  direction: data.direction || 'increase',
+                  baseline: numberOrNull(data.baseline),
+                  baselineDate: dateOrNull(data.baselineDate),
+                  target: numberOrNull(data.target),
+                  targetDate: dateOrNull(data.targetDate),
+                  frequency: data.frequency || null,
+                  source: data.source || null,
+                  verificationSource: data.verificationSource || null,
+                  disaggregationDimensions: {},
+                  status: 'active'
+                });
+
+                UM.toast('Indicateur enregistré dans Supabase.');
+                refreshPage();
               }
-            ],
-            async data => {
-              const existing = await orgIndicators();
-
-              if (existing.some(row => row.code === data.code)) {
-                throw new Error(
-                  'Ce code indicateur existe déjà dans cette organisation.'
-                );
-              }
-
-              await saveOrgRecord(
-                'indicators',
-                {
-                  ...data,
-                  currentValue: 0
-                },
-                'CREATE_INDICATOR',
-                data.code
-              );
-
-              UM.toast('Indicateur créé.');
-              refreshPage();
-            }
-          );
-        }, 'primary')
-      );
+            );
+          }, 'primary')
+        );
+      }
 
       c.append(
         UM.table(
           [
-            { label: 'Code', key: 'code' },
+            {
+              label: 'Code',
+              render: row => safeText(row.code || row.indicator_code)
+            },
             { label: 'Indicateur', key: 'name' },
-            { label: 'Type', key: 'type' },
+            {
+              label: 'Type',
+              render: row => {
+                const type = row.type || row.indicator_type;
+                const found = indicatorTypes.find(item =>
+                  item.value === type
+                );
+                return found ? found.label : safeText(type);
+              }
+            },
             { label: 'Unité', key: 'unit' },
-            { label: 'Référence', key: 'baseline' },
-            { label: 'Cible', key: 'target' },
-            { label: 'Valeur actuelle', key: 'currentValue' },
-            { label: 'Fréquence', key: 'frequency' }
+            {
+              label: 'Référence',
+              render: row => safeText(row.baseline ?? row.baseline_value)
+            },
+            {
+              label: 'Cible',
+              render: row => safeText(row.target ?? row.target_value)
+            },
+            {
+              label: 'Fréquence',
+              render: row => safeText(
+                row.frequency || row.collection_frequency
+              )
+            },
+            { label: 'Statut', key: 'status' },
+            {
+              label: 'Actions',
+              render: row => isOrgAdmin()
+                ? h('div', { className: 'actions' },
+                    actionButton('Modifier', async () => {
+                      showForm(
+                        'Modifier un indicateur',
+                        indicatorFields(row, projects),
+                        async data => {
+                          requireAdmin();
+
+                          if (!projects.some(project =>
+                            project.id === data.projectId
+                          )) {
+                            throw new Error('Projet invalide.');
+                          }
+
+                          const existing = await orgIndicators();
+
+                          if (existing.some(item =>
+                            item.id !== row.id &&
+                            String(item.code || item.indicator_code || '').trim().toLowerCase() ===
+                            String(data.code || '').trim().toLowerCase()
+                          )) {
+                            throw new Error(
+                              'Ce code indicateur est déjà utilisé.'
+                            );
+                          }
+
+                          await saveCloudRecord('indicators', {
+                            code: String(data.code).trim(),
+                            name: String(data.name).trim(),
+                            projectId: data.projectId,
+                            type: data.type || 'output',
+                            unit: String(data.unit).trim(),
+                            direction: data.direction || 'increase',
+                            baseline: numberOrNull(data.baseline),
+                            baselineDate: dateOrNull(data.baselineDate),
+                            target: numberOrNull(data.target),
+                            targetDate: dateOrNull(data.targetDate),
+                            frequency: data.frequency || null,
+                            source: data.source || null,
+                            verificationSource: data.verificationSource || null,
+                            disaggregationDimensions:
+                              row.disaggregationDimensions ||
+                              row.disaggregation_dimensions || {},
+                            status: row.status || 'active'
+                          }, row.id);
+
+                          UM.toast('Indicateur modifié.');
+                          refreshPage();
+                        }
+                      );
+                    }),
+                    actionButton('Supprimer', async () => {
+                      requireAdmin();
+
+                      if (!confirmDelete(
+                        'Supprimer définitivement cet indicateur ?'
+                      )) return;
+
+                      await deleteCloudRecord('indicators', row);
+                      UM.toast('Indicateur supprimé.');
+                      refreshPage();
+                    }, 'danger')
+                  )
+                : '—'
+            }
           ],
           rows,
           { search: true }
@@ -802,6 +1485,20 @@
         );
       }
 
+      const online = typeof UM.isOnline === 'function'
+        ? UM.isOnline()
+        : navigator.onLine;
+
+      let syncStatus = null;
+
+      if (typeof UM.getSyncStatus === 'function') {
+        try {
+          syncStatus = await UM.getSyncStatus();
+        } catch (error) {
+          syncStatus = null;
+        }
+      }
+
       c.append(
         h('div', { className: 'card' },
           h('h3', null, 'État du système'),
@@ -810,11 +1507,28 @@
             (UM.isAuthenticated() ? 'Connectée' : 'Non connectée')
           ),
           h('p', null,
-            'Base locale : IndexedDB'
+            'Connexion Internet : ' +
+            (online ? 'Disponible' : 'Indisponible')
+          ),
+          h('p', null, 'Base locale : IndexedDB'),
+          h('p', null,
+            'Base distante : Supabase'
           ),
           h('p', null,
-            'Stockage local : données enregistrées sur cet appareil.'
-          )
+            online
+              ? 'Les opérations cloud nécessitent une connexion Internet.'
+              : 'Mode hors connexion : les données cloud ne peuvent pas être modifiées.'
+          ),
+          syncStatus
+            ? h('p', null,
+                'État de synchronisation : ' +
+                safeText(
+                  typeof syncStatus === 'string'
+                    ? syncStatus
+                    : JSON.stringify(syncStatus)
+                )
+              )
+            : null
         )
       );
     }
@@ -831,15 +1545,13 @@
       c.append(
         heading(
           'Sauvegardes',
-          'Exportation et protection des données présentes sur cet appareil.'
+          'Exportation et protection des données.'
         )
       );
 
       if (!UM.isSuper()) {
         c.append(
-          emptyMessage(
-            'Accès réservé au Super Administrateur.'
-          )
+          emptyMessage('Accès réservé au Super Administrateur.')
         );
         return;
       }
@@ -848,7 +1560,7 @@
         h('div', { className: 'card' },
           h('h3', null, 'Exporter une sauvegarde'),
           h('p', null,
-            'Téléchargez une copie JSON des données locales enregistrées sur cet appareil.'
+            'Téléchargez une copie JSON des données accessibles par le moteur de sauvegarde.'
           ),
           h('p', null,
             'Cette sauvegarde ne remplace pas une sauvegarde complète de la base Supabase.'
@@ -856,29 +1568,35 @@
           btn(
             'Télécharger la sauvegarde',
             run(async () => {
-              const backup = await UM.exportData();
+              try {
+                const backup = await UM.exportData();
 
-              const blob = new Blob(
-                [JSON.stringify(backup, null, 2)],
-                { type: 'application/json' }
-              );
+                const blob = new Blob(
+                  [JSON.stringify(backup, null, 2)],
+                  { type: 'application/json' }
+                );
 
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement('a');
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
 
-              link.href = url;
-              link.download =
-                'UMEAL-PRO-SAUVEGARDE-' +
-                new Date().toISOString().slice(0, 10) +
-                '.json';
+                link.href = url;
+                link.download =
+                  'UMEAL-PRO-SAUVEGARDE-' +
+                  new Date().toISOString().slice(0, 10) +
+                  '.json';
 
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
 
-              URL.revokeObjectURL(url);
+                URL.revokeObjectURL(url);
 
-              UM.toast('Sauvegarde téléchargée.');
+                UM.toast('Sauvegarde téléchargée.');
+              } catch (error) {
+                UM.toast(
+                  error.message || 'Échec de la sauvegarde.'
+                );
+              }
             }),
             'primary'
           )
@@ -932,7 +1650,8 @@
   });
 
   console.log(
-    'U-MEAL PRO : pages version 3.0 chargées.'
+    'U-MEAL PRO : pages version 4.0 chargées.'
   );
 
 })();
+
