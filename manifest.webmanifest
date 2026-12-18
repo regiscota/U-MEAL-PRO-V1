@@ -1,3 +1,4 @@
+
 {
   "name": "U-MEAL PRO",
   "short_name": "U-MEAL",
@@ -7,8 +8,8 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#F4F7F6",
-  "theme_color": "#123B35",
+  "background_color": "#FFFFFF",
+  "theme_color": "#356B35",
   "icons": [
     {
       "src": "./icon-192.png",
