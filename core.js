@@ -549,7 +549,12 @@
 
     return org;
   };
-
+console.log('DIAGNOSTIC U-MEAL PRO', {
+  utilisateur: authUser.id,
+  profil: profile,
+  appartenances: activeMemberships,
+  organisations: organizations
+});
   /* =========================================
      CREATION LOCALE D'ORGANISATION
      CONSERVEE POUR COMPATIBILITE
