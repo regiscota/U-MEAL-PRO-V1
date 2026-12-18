@@ -1,7 +1,8 @@
+
 /* =====================================================
    U-MEAL PRO
    REFERENTIEL CENTRAL DU LOGICIEL
-   Version 2.0
+   Version 2.1
    ===================================================== */
 
 (function () {
@@ -13,10 +14,10 @@
     APP: {
       name: 'U-MEAL PRO',
       fullName: 'Universal Monitoring, Evaluation, Accountability and Learning',
-      version: '2.0.0',
+      version: '2.1.0',
       language: 'fr',
       developer: 'U-MEAL PRO Development Team',
-      description: 'Plateforme universelle de gestion des organisations et des projets.'
+      description: 'Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.'
     },
 
     // ROLES DES UTILISATEURS
@@ -52,9 +53,15 @@
         level: 70
       },
       {
+        id: 'collector',
+        name: 'Agent enquêteur / Collecteur',
+        description: 'Collecte des données sur le terrain.',
+        level: 60
+      },
+      {
         id: 'field_officer',
         name: 'Agent de terrain',
-        description: 'Collecte et suivi des activités.',
+        description: 'Suivi et accompagnement des activités.',
         level: 60
       },
       {
@@ -93,6 +100,7 @@
     ],
 
     // MODULES DU LOGICIEL
+    // Les identifiants m1 à m27 sont conservés.
     MODULES: [
       { id: 'm1', name: 'Organisations', category: 'Administration' },
       { id: 'm2', name: 'Utilisateurs et permissions', category: 'Administration' },
@@ -120,16 +128,25 @@
       { id: 'm24', name: 'Rapports', category: 'Rapports' },
       { id: 'm25', name: 'Tableaux de bord', category: 'Rapports' },
       { id: 'm26', name: 'Sauvegardes', category: 'Administration' },
-      { id: 'm27', name: 'Paramètres', category: 'Administration' }
+      { id: 'm27', name: 'Paramètres', category: 'Administration' },
+      { id: 'm28', name: 'Documents et médiathèque', category: 'Ressources' },
+      { id: 'm29', name: 'Cartographie et géolocalisation', category: 'Analyse' },
+      { id: 'm30', name: 'Archivage et preuves', category: 'Ressources' },
+      { id: 'm31', name: 'Partenaires et bailleurs', category: 'Gestion' },
+      { id: 'm32', name: 'Import Excel et CSV', category: 'MEAL' },
+      { id: 'm33', name: 'Synchronisation et mode hors ligne', category: 'Administration' },
+      { id: 'm34', name: 'Audit et traçabilité', category: 'Administration' }
     ],
 
     // TYPES DE CHAMPS PERSONNALISABLES
     FIELD_TYPES: [
       { id: 'text', name: 'Texte court' },
       { id: 'textarea', name: 'Texte long' },
-      { id: 'number', name: 'Nombre' },
+      { id: 'number', name: 'Nombre entier' },
       { id: 'decimal', name: 'Nombre décimal' },
       { id: 'date', name: 'Date' },
+      { id: 'datetime', name: 'Date et heure' },
+      { id: 'time', name: 'Heure' },
       { id: 'email', name: 'Adresse e-mail' },
       { id: 'phone', name: 'Téléphone' },
       { id: 'select', name: 'Liste déroulante' },
@@ -137,7 +154,12 @@
       { id: 'radio', name: 'Choix unique' },
       { id: 'checkbox', name: 'Case à cocher' },
       { id: 'yesno', name: 'Oui / Non' },
-      { id: 'file', name: 'Fichier' }
+      { id: 'file', name: 'Fichier' },
+      { id: 'image', name: 'Image / Photo' },
+      { id: 'geopoint', name: 'Coordonnées GPS' },
+      { id: 'geotrace', name: 'Tracé GPS' },
+      { id: 'geoshape', name: 'Zone géographique' },
+      { id: 'barcode', name: 'Code-barres / QR code' }
     ],
 
     // ETATS GENERAUX
@@ -148,7 +170,10 @@
       { id: 'completed', name: 'Terminé' },
       { id: 'suspended', name: 'Suspendu' },
       { id: 'cancelled', name: 'Annulé' },
-      { id: 'archived', name: 'Archivé' }
+      { id: 'archived', name: 'Archivé' },
+      { id: 'pending', name: 'En attente' },
+      { id: 'approved', name: 'Validé' },
+      { id: 'rejected', name: 'Rejeté' }
     ],
 
     // TYPES D'INDICATEURS
@@ -160,6 +185,24 @@
       { id: 'impact', name: 'Impact' }
     ],
 
+    // UNITES DE MESURE
+    UNITS: [
+      { id: 'number', name: 'Nombre' },
+      { id: 'person', name: 'Personne' },
+      { id: 'household', name: 'Ménage' },
+      { id: 'group', name: 'Groupement' },
+      { id: 'percentage', name: 'Pourcentage (%)' },
+      { id: 'rate', name: 'Taux' },
+      { id: 'currency', name: 'Montant financier' },
+      { id: 'kg', name: 'Kilogramme (kg)' },
+      { id: 'ton', name: 'Tonne' },
+      { id: 'liter', name: 'Litre' },
+      { id: 'day', name: 'Jour' },
+      { id: 'month', name: 'Mois' },
+      { id: 'year', name: 'Année' },
+      { id: 'other', name: 'Autre unité' }
+    ],
+
     // CRITERES D'EVALUATION
     EVALUATION_CRITERIA: [
       'Pertinence',
@@ -169,7 +212,9 @@
       'Impact',
       'Durabilité',
       'Couverture',
-      'Redevabilité'
+      'Redevabilité',
+      'Équité',
+      'Genre et inclusion'
     ],
 
     // NIVEAUX DE RISQUE
@@ -180,19 +225,31 @@
       { id: 'critical', name: 'Critique' }
     ],
 
+    // NIVEAUX DE QUALITE DES DONNEES
+    DATA_QUALITY: [
+      { id: 'excellent', name: 'Excellent' },
+      { id: 'good', name: 'Bon' },
+      { id: 'average', name: 'Moyen' },
+      { id: 'poor', name: 'Faible' },
+      { id: 'pending', name: 'À vérifier' }
+    ],
+
     // PHASES DE DEVELOPPEMENT
     PHASES: [
       [1, 'Fondation', 'Architecture et structure générale', 'en cours'],
       [2, 'Administration', 'Organisations, utilisateurs et permissions', 'prévue'],
-      [3, 'Projets', 'Création et gestion des projets', 'prévue'],
-      [4, 'Bénéficiaires', 'Gestion des personnes, ménages et groupes', 'prévue'],
-      [5, 'Collecte', 'Formulaires, importations et données', 'prévue'],
-      [6, 'Opérations', 'Activités, missions, distributions et formations', 'prévue'],
-      [7, 'MEAL', 'Indicateurs, suivi, évaluations et redevabilité', 'prévue'],
-      [8, 'Finances', 'Budgets et suivi financier', 'prévue'],
-      [9, 'Rapports', 'Tableaux de bord et rapports', 'prévue'],
-      [10, 'Sécurité', 'Tests, contrôle et validation', 'prévue'],
-      [11, 'Déploiement', 'Installation et optimisation mobile', 'prévue']
+      [3, 'Projets', 'Gestion des programmes, projets et partenaires', 'prévue'],
+      [4, 'Planification', 'Cadre logique et théorie du changement', 'prévue'],
+      [5, 'Bénéficiaires', 'Gestion des personnes, ménages et groupes', 'prévue'],
+      [6, 'Collecte', 'KoboToolbox, ODK et importations', 'prévue'],
+      [7, 'Opérations', 'Activités, missions, distributions et formations', 'prévue'],
+      [8, 'MEAL', 'Indicateurs, suivi, évaluations et redevabilité', 'prévue'],
+      [9, 'Finances', 'Budgets et suivi financier', 'prévue'],
+      [10, 'Ressources', 'Documents, médiathèque et archivage', 'prévue'],
+      [11, 'Analyse', 'Tableaux de bord, cartes et rapports', 'prévue'],
+      [12, 'Synchronisation', 'Mode hors ligne et synchronisation', 'prévue'],
+      [13, 'Sécurité', 'Rôles, RLS, audit et protection des données', 'prévue'],
+      [14, 'Déploiement', 'Tests, optimisation mobile et mise en production', 'prévue']
     ],
 
     // DROITS GENERAUX
@@ -202,6 +259,7 @@
       { id: 'edit', name: 'Modifier' },
       { id: 'delete', name: 'Supprimer' },
       { id: 'export', name: 'Exporter' },
+      { id: 'import', name: 'Importer' },
       { id: 'approve', name: 'Approuver' },
       { id: 'manage', name: 'Administrer' }
     ]
@@ -209,3 +267,4 @@
   };
 
 })();
+
