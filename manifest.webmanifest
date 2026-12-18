@@ -1,5 +1,6 @@
 
 {
+  "id": "./",
   "name": "U-MEAL PRO",
   "short_name": "U-MEAL",
   "description": "Système universel de gestion, suivi-évaluation, redevabilité et apprentissage des organisations et projets.",
@@ -10,6 +11,11 @@
   "orientation": "any",
   "background_color": "#FFFFFF",
   "theme_color": "#356B35",
+  "categories": [
+    "business",
+    "productivity",
+    "education"
+  ],
   "icons": [
     {
       "src": "./icon-192.png",
@@ -25,3 +31,4 @@
     }
   ]
 }
+
