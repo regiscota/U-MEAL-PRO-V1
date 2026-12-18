@@ -3,8 +3,9 @@
 /* =========================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 6.0
-   SUPABASE AUTH + MULTI-ORGANISATIONS + INDEXEDDB
+   Version 7.0
+   SUPABASE AUTH + MULTI-ORGANISATIONS
+   SUPABASE CRUD + INDEXEDDB CACHE
    ========================================================= */
 
 (function () {
@@ -39,7 +40,7 @@
 
   const UM = window.UM = window.UM || {};
 
-  UM.VERSION = '6.0.0';
+  UM.VERSION = '7.0.0';
   UM.SEED = SEED;
 
   UM.STORES = [
@@ -70,6 +71,13 @@
   UM.DB_NAME = 'UMEAL_PRO_DATABASE';
   UM.DB_VERSION = 1;
 
+  UM.CLOUD_STORES = [
+    'projects',
+    'beneficiaries',
+    'activities',
+    'indicators'
+  ];
+
   UM.state = {
     db: null,
     user: null,
@@ -79,8 +87,18 @@
     supabase: null,
     ready: false,
     loadingProfile: false,
-    lastError: null
+    lastError: null,
+    lastSyncError: null,
+    online: navigator.onLine
   };
+
+  window.addEventListener('online', function () {
+    UM.state.online = true;
+  });
+
+  window.addEventListener('offline', function () {
+    UM.state.online = false;
+  });
 
   /* =====================================================
      3. OUTILS GENERAUX
@@ -91,8 +109,9 @@
       return window.crypto.randomUUID();
     }
 
-    return 'um-' + Date.now().toString(36) +
-      '-' + Math.random().toString(36).slice(2, 10);
+    throw new Error(
+      'Votre navigateur ne permet pas de générer un identifiant sécurisé.'
+    );
   };
 
   UM.now = function () {
@@ -164,6 +183,20 @@
     return error.message ||
       error.error_description ||
       String(error);
+  };
+
+  UM.requireOrganization = function () {
+    if (!UM.state.user) {
+      throw new Error('Vous devez être connecté.');
+    }
+
+    if (!UM.state.organization || !UM.state.organization.id) {
+      throw new Error(
+        'Aucune organisation active. Sélectionnez une organisation.'
+      );
+    }
+
+    return UM.state.organization.id;
   };
 
   /* =====================================================
@@ -258,7 +291,7 @@
     ).objectStore(name);
   };
 
-  UM.get = function (name, id) {
+  UM.getLocal = function (name, id) {
     return new Promise(function (resolve, reject) {
       let request;
 
@@ -279,7 +312,7 @@
     });
   };
 
-  UM.all = function (name) {
+  UM.allLocal = function (name) {
     return new Promise(function (resolve, reject) {
       let request;
 
@@ -300,7 +333,7 @@
     });
   };
 
-  UM.save = function (name, record) {
+  UM.saveLocal = function (name, record) {
     return new Promise(function (resolve, reject) {
       if (!record || typeof record !== 'object') {
         reject(new Error('Enregistrement invalide.'));
@@ -313,7 +346,7 @@
         data.id = UM.id();
       }
 
-      data.updated_at = UM.now();
+      data.updated_at = data.updated_at || UM.now();
 
       let request;
 
@@ -334,7 +367,7 @@
     });
   };
 
-  UM.remove = function (name, id) {
+  UM.removeLocal = function (name, id) {
     return new Promise(function (resolve, reject) {
       let request;
 
@@ -356,7 +389,628 @@
   };
 
   /* =====================================================
-     6. NETTOYAGE DE LA SESSION UTILISATEUR
+     6. CORRESPONDANCE APPLICATION / SUPABASE
+     ===================================================== */
+
+  const CLOUD_FIELDS = {
+
+    projects: {
+      name: 'name',
+      code: 'code',
+      description: 'description',
+      sector: 'sector',
+      startDate: 'start_date',
+      endDate: 'end_date',
+      status: 'status',
+      objective: 'objective',
+      budget: 'budget_amount',
+      currency: 'currency',
+      country: 'country',
+      region: 'region',
+      prefecture: 'prefecture',
+      subPrefecture: 'sub_prefecture',
+      locality: 'locality',
+      locationDescription: 'location_description',
+      latitude: 'latitude',
+      longitude: 'longitude'
+    },
+
+    beneficiaries: {
+      code: 'beneficiary_code',
+      name: 'full_name',
+      sex: 'sex',
+      age: 'age_years',
+      category: 'category',
+      vulnerabilityCategory: 'vulnerability_category',
+      country: 'country',
+      region: 'region',
+      prefecture: 'prefecture',
+      subPrefecture: 'sub_prefecture',
+      locality: 'locality',
+      phone: 'phone',
+      status: 'status',
+      consentRecorded: 'consent_recorded',
+      dataConfidential: 'data_confidential',
+      projectId: 'project_id',
+      groupId: 'group_id',
+      beneficiaryType: 'beneficiary_type'
+    },
+
+    activities: {
+      name: 'title',
+      title: 'title',
+      description: 'description',
+      projectId: 'project_id',
+      activityCode: 'activity_code',
+      activityType: 'activity_type',
+      date: 'start_date',
+      startDate: 'start_date',
+      endDate: 'end_date',
+      status: 'status',
+      country: 'country',
+      region: 'region',
+      prefecture: 'prefecture',
+      subPrefecture: 'sub_prefecture',
+      locality: 'locality',
+      location: 'locality',
+      responsible: 'responsible',
+      expectedOutput: 'expected_output',
+      actualOutput: 'actual_output',
+      budget: 'budget_amount',
+      currency: 'currency'
+    },
+
+    indicators: {
+      code: 'indicator_code',
+      name: 'name',
+      description: 'description',
+      projectId: 'project_id',
+      type: 'indicator_type',
+      unit: 'unit',
+      calculationMethod: 'calculation_method',
+      formula: 'formula',
+      direction: 'direction',
+      baseline: 'baseline_value',
+      baselineDate: 'baseline_date',
+      target: 'target_value',
+      targetDate: 'target_date',
+      frequency: 'collection_frequency',
+      source: 'data_source',
+      verificationSource: 'verification_source',
+      disaggregationDimensions: 'disaggregation_dimensions',
+      responsible: 'responsible_name',
+      status: 'status'
+    }
+  };
+
+  const CLOUD_ALIASES = {
+
+    projects: {
+      start_date: 'startDate',
+      end_date: 'endDate',
+      budget_amount: 'budget',
+      location_description: 'locationDescription',
+      sub_prefecture: 'subPrefecture'
+    },
+
+    beneficiaries: {
+      beneficiary_code: 'code',
+      full_name: 'name',
+      age_years: 'age',
+      vulnerability_category: 'vulnerabilityCategory',
+      sub_prefecture: 'subPrefecture',
+      consent_recorded: 'consentRecorded',
+      data_confidential: 'dataConfidential',
+      project_id: 'projectId',
+      group_id: 'groupId',
+      beneficiary_type: 'beneficiaryType'
+    },
+
+    activities: {
+      title: 'name',
+      project_id: 'projectId',
+      activity_code: 'activityCode',
+      activity_type: 'activityType',
+      start_date: 'date',
+      end_date: 'endDate',
+      sub_prefecture: 'subPrefecture',
+      expected_output: 'expectedOutput',
+      actual_output: 'actualOutput',
+      budget_amount: 'budget'
+    },
+
+    indicators: {
+      indicator_code: 'code',
+      project_id: 'projectId',
+      indicator_type: 'type',
+      calculation_method: 'calculationMethod',
+      baseline_value: 'baseline',
+      baseline_date: 'baselineDate',
+      target_value: 'target',
+      target_date: 'targetDate',
+      collection_frequency: 'frequency',
+      data_source: 'source',
+      verification_source: 'verificationSource',
+      disaggregation_dimensions: 'disaggregationDimensions',
+      responsible_name: 'responsible'
+    }
+  };
+
+  UM.fromCloud = function (storeName, row) {
+    if (!row) return null;
+
+    const record = UM.clone(row);
+    const aliases = CLOUD_ALIASES[storeName] || {};
+
+    Object.keys(aliases).forEach(function (column) {
+      const alias = aliases[column];
+
+      if (row[column] !== undefined) {
+        record[alias] = row[column];
+      }
+    });
+
+    record.orgId = row.organization_id;
+    record.createdAt = row.created_at;
+    record.updatedAt = row.updated_at;
+
+    return record;
+  };
+
+  UM.toCloud = function (storeName, record) {
+    const fields = CLOUD_FIELDS[storeName];
+
+    if (!fields) {
+      throw new Error('Module non connecté à Supabase : ' + storeName);
+    }
+
+    const organizationId = UM.requireOrganization();
+    const output = {
+      organization_id: organizationId
+    };
+
+    if (record.id) {
+      output.id = record.id;
+    }
+
+    Object.keys(fields).forEach(function (appField) {
+      const column = fields[appField];
+
+      if (record[appField] !== undefined) {
+        output[column] = record[appField];
+      }
+    });
+
+    if (record.organization_id &&
+        record.organization_id !== organizationId) {
+      throw new Error(
+        'L’enregistrement appartient à une autre organisation.'
+      );
+    }
+
+    if (record.orgId && record.orgId !== organizationId) {
+      throw new Error(
+        'L’enregistrement appartient à une autre organisation.'
+      );
+    }
+
+    const userId = UM.state.user ? UM.state.user.id : null;
+
+    if (record.created_by) {
+      output.created_by = record.created_by;
+    } else if (userId) {
+      output.created_by = userId;
+    }
+
+    if (record.created_at) {
+      output.created_at = record.created_at;
+    }
+
+    output.updated_at = UM.now();
+
+    /* Valeurs conformes aux contraintes Supabase. */
+
+    if (storeName === 'projects') {
+      if (!output.name || !String(output.name).trim()) {
+        throw new Error('Le nom du projet est obligatoire.');
+      }
+
+      output.status = output.status || 'draft';
+      output.currency = output.currency || 'XAF';
+    }
+
+    if (storeName === 'beneficiaries') {
+      if (!output.beneficiary_code ||
+          !String(output.beneficiary_code).trim()) {
+        throw new Error('Le code du bénéficiaire est obligatoire.');
+      }
+
+      output.beneficiary_type =
+        output.beneficiary_type || 'individual';
+
+      output.status = output.status || 'active';
+
+      if (output.consent_recorded === undefined) {
+        output.consent_recorded = false;
+      }
+
+      if (output.data_confidential === undefined) {
+        output.data_confidential = true;
+      }
+
+      if (output.age_years !== undefined &&
+          output.age_years !== null) {
+        const age = Number(output.age_years);
+
+        if (!Number.isInteger(age) || age < 0 || age > 120) {
+          throw new Error('L’âge doit être compris entre 0 et 120 ans.');
+        }
+
+        output.age_years = age;
+      }
+
+      const allowedSex = [
+        'female',
+        'male',
+        'other',
+        'not_specified'
+      ];
+
+      if (output.sex && !allowedSex.includes(output.sex)) {
+        throw new Error(
+          'Valeur du sexe invalide. Utilisez female, male, other ou not_specified.'
+        );
+      }
+
+      const allowedTypes = [
+        'individual',
+        'household',
+        'community'
+      ];
+
+      if (!allowedTypes.includes(output.beneficiary_type)) {
+        throw new Error('Type de bénéficiaire invalide.');
+      }
+    }
+
+    if (storeName === 'activities') {
+      if (!output.title || !String(output.title).trim()) {
+        throw new Error('Le titre de l’activité est obligatoire.');
+      }
+
+      output.status = output.status || 'planned';
+
+      const allowedStatuses = [
+        'draft',
+        'planned',
+        'ongoing',
+        'completed',
+        'suspended',
+        'cancelled',
+        'archived'
+      ];
+
+      if (!allowedStatuses.includes(output.status)) {
+        throw new Error('Statut d’activité invalide.');
+      }
+
+      if (output.start_date && output.end_date &&
+          output.end_date < output.start_date) {
+        throw new Error(
+          'La date de fin ne peut pas précéder la date de début.'
+        );
+      }
+    }
+
+    if (storeName === 'indicators') {
+      if (!output.name || !String(output.name).trim()) {
+        throw new Error('Le nom de l’indicateur est obligatoire.');
+      }
+
+      if (!output.unit || !String(output.unit).trim()) {
+        throw new Error('L’unité de mesure est obligatoire.');
+      }
+
+      output.indicator_type = output.indicator_type || 'output';
+      output.direction = output.direction || 'increase';
+      output.status = output.status || 'draft';
+
+      output.disaggregation_dimensions =
+        output.disaggregation_dimensions || {};
+
+      const allowedTypes = [
+        'input',
+        'activity',
+        'output',
+        'outcome',
+        'impact'
+      ];
+
+      const allowedDirections = [
+        'increase',
+        'decrease',
+        'maintain'
+      ];
+
+      const allowedStatuses = [
+        'draft',
+        'active',
+        'completed',
+        'archived'
+      ];
+
+      if (!allowedTypes.includes(output.indicator_type)) {
+        throw new Error('Type d’indicateur invalide.');
+      }
+
+      if (!allowedDirections.includes(output.direction)) {
+        throw new Error('Direction de l’indicateur invalide.');
+      }
+
+      if (!allowedStatuses.includes(output.status)) {
+        throw new Error('Statut d’indicateur invalide.');
+      }
+    }
+
+    return output;
+  };
+
+  /* =====================================================
+     7. LECTURE DES DONNEES
+     ===================================================== */
+
+  UM.get = async function (name, id) {
+    if (UM.CLOUD_STORES.includes(name) &&
+        UM.state.user &&
+        UM.state.organization &&
+        UM.state.online) {
+
+      const client = UM.getSupabase();
+
+      const result = await client
+        .from(name)
+        .select('*')
+        .eq('id', id)
+        .eq('organization_id', UM.state.organization.id)
+        .maybeSingle();
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      if (!result.data) return null;
+
+      const record = UM.fromCloud(name, result.data);
+      await UM.saveLocal(name, record);
+
+      return record;
+    }
+
+    return UM.getLocal(name, id);
+  };
+
+  UM.all = async function (name) {
+    if (!UM.STORES.includes(name)) {
+      throw new Error('Magasin inconnu : ' + name);
+    }
+
+    if (!UM.CLOUD_STORES.includes(name)) {
+      return UM.allLocal(name);
+    }
+
+    if (!UM.state.user || !UM.state.organization) {
+      return UM.allLocal(name);
+    }
+
+    const organizationId = UM.state.organization.id;
+
+    if (!UM.state.online) {
+      const cached = await UM.allLocal(name);
+
+      return cached.filter(function (item) {
+        return item.organization_id === organizationId ||
+          item.orgId === organizationId;
+      });
+    }
+
+    try {
+      const client = UM.getSupabase();
+
+      const result = await client
+        .from(name)
+        .select('*')
+        .eq('organization_id', organizationId)
+        .order('created_at', { ascending: false });
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      const records = (result.data || []).map(function (row) {
+        return UM.fromCloud(name, row);
+      });
+
+      /*
+       * Actualisation du cache local.
+       * On ne supprime pas les anciennes données locales :
+       * elles peuvent être utiles à d'autres usages.
+       */
+
+      for (const record of records) {
+        await UM.saveLocal(name, record);
+      }
+
+      UM.state.lastSyncError = null;
+
+      return records;
+
+    } catch (error) {
+      UM.state.lastSyncError = UM.errorMessage(error);
+
+      const cached = await UM.allLocal(name);
+
+      const localRecords = cached.filter(function (item) {
+        return item.organization_id === organizationId ||
+          item.orgId === organizationId;
+      });
+
+      if (localRecords.length > 0) {
+        return localRecords;
+      }
+
+      throw error;
+    }
+  };
+
+  UM.refreshStore = async function (name) {
+    if (!UM.CLOUD_STORES.includes(name)) {
+      return UM.allLocal(name);
+    }
+
+    return UM.all(name);
+  };
+
+  /* =====================================================
+     8. ENREGISTREMENT DES DONNEES
+     ===================================================== */
+
+  UM.save = async function (name, record) {
+    if (!record || typeof record !== 'object') {
+      throw new Error('Enregistrement invalide.');
+    }
+
+    if (!UM.STORES.includes(name)) {
+      throw new Error('Magasin inconnu : ' + name);
+    }
+
+    /*
+     * Les journaux et modules non encore connectés
+     * restent enregistrés dans IndexedDB.
+     */
+
+    if (!UM.CLOUD_STORES.includes(name)) {
+      return UM.saveLocal(name, record);
+    }
+
+    if (!UM.state.user) {
+      throw new Error(
+        'Connexion requise pour enregistrer dans Supabase.'
+      );
+    }
+
+    if (!UM.state.online) {
+      throw new Error(
+        'Connexion Internet requise pour enregistrer cette donnée. ' +
+        'Aucune donnée n’a été envoyée.'
+      );
+    }
+
+    const payload = UM.toCloud(name, record);
+    const client = UM.getSupabase();
+
+    const result = await client
+      .from(name)
+      .upsert(payload, { onConflict: 'id' })
+      .select('*')
+      .single();
+
+    if (result.error) {
+      UM.state.lastError = UM.errorMessage(result.error);
+      throw result.error;
+    }
+
+    const saved = UM.fromCloud(name, result.data);
+
+    await UM.saveLocal(name, saved);
+
+    UM.state.lastError = null;
+    UM.state.lastSyncError = null;
+
+    return saved;
+  };
+
+  UM.createRecord = async function (name, record) {
+    const data = UM.clone(record || {});
+
+    data.id = data.id || UM.id();
+
+    return UM.save(name, data);
+  };
+
+  UM.updateRecord = async function (name, id, changes) {
+    if (!id) {
+      throw new Error('Identifiant de l’enregistrement manquant.');
+    }
+
+    const existing = await UM.get(name, id);
+
+    if (!existing) {
+      throw new Error('Enregistrement introuvable.');
+    }
+
+    const updated = Object.assign(
+      {},
+      existing,
+      UM.clone(changes || {}),
+      { id: id }
+    );
+
+    return UM.save(name, updated);
+  };
+
+  /* =====================================================
+     9. SUPPRESSION DES DONNEES
+     ===================================================== */
+
+  UM.remove = async function (name, id) {
+    if (!id) {
+      throw new Error('Identifiant de suppression manquant.');
+    }
+
+    if (!UM.CLOUD_STORES.includes(name)) {
+      return UM.removeLocal(name, id);
+    }
+
+    if (!UM.state.user) {
+      throw new Error('Connexion requise.');
+    }
+
+    if (!UM.state.online) {
+      throw new Error(
+        'Connexion Internet requise pour supprimer cette donnée.'
+      );
+    }
+
+    const organizationId = UM.requireOrganization();
+    const client = UM.getSupabase();
+
+    const result = await client
+      .from(name)
+      .delete()
+      .eq('id', id)
+      .eq('organization_id', organizationId)
+      .select('id');
+
+    if (result.error) {
+      UM.state.lastError = UM.errorMessage(result.error);
+      throw result.error;
+    }
+
+    if (!result.data || result.data.length === 0) {
+      throw new Error(
+        'Suppression non effectuée : donnée introuvable ou droits insuffisants.'
+      );
+    }
+
+    await UM.removeLocal(name, id);
+
+    UM.state.lastError = null;
+
+    return true;
+  };
+
+  /* =====================================================
+     10. NETTOYAGE DE LA SESSION UTILISATEUR
      ===================================================== */
 
   UM.clearUserState = function () {
@@ -364,10 +1018,11 @@
     UM.state.organization = null;
     UM.state.organizations = [];
     UM.state.memberships = [];
+    UM.state.lastSyncError = null;
   };
 
   /* =====================================================
-     7. CHARGEMENT DU PROFIL ET DES ORGANISATIONS
+     11. CHARGEMENT DU PROFIL ET DES ORGANISATIONS
      ===================================================== */
 
   UM.loadProfile = async function (authUser) {
@@ -503,7 +1158,7 @@
   };
 
   /* =====================================================
-     8. AUTHENTIFICATION
+     12. AUTHENTIFICATION
      ===================================================== */
 
   UM.login = async function (email, password) {
@@ -522,7 +1177,9 @@
       }
 
       if (!result.data || !result.data.user) {
-        throw new Error('La connexion n’a pas retourné de compte utilisateur.');
+        throw new Error(
+          'La connexion n’a pas retourné de compte utilisateur.'
+        );
       }
 
       const user = await UM.loadProfile(result.data.user);
@@ -601,7 +1258,7 @@
   };
 
   /* =====================================================
-     9. UTILISATEUR ET AUTORISATIONS
+     13. UTILISATEUR ET AUTORISATIONS
      ===================================================== */
 
   UM.user = function () {
@@ -682,7 +1339,7 @@
   };
 
   /* =====================================================
-     10. GESTION DES ORGANISATIONS
+     14. GESTION DES ORGANISATIONS
      ===================================================== */
 
   UM.organizations = function () {
@@ -727,20 +1384,14 @@
       throw new Error('Le nom de l’organisation est obligatoire.');
     }
 
-    /*
-      La création cloud nécessite de vérifier le schéma,
-      les champs obligatoires et les politiques RLS.
-      Cette fonction ne crée donc pas de fausse organisation
-      locale présentée comme une organisation Supabase.
-    */
-
     throw new Error(
-      'La création d’organisation doit être activée après validation du schéma Supabase.'
+      'La création d’organisation sera activée après validation ' +
+      'du schéma et des politiques Supabase correspondantes.'
     );
   };
 
   /* =====================================================
-     11. JOURNALISATION LOCALE
+     15. JOURNALISATION LOCALE
      ===================================================== */
 
   UM.log = async function (action, details) {
@@ -758,14 +1409,14 @@
     };
 
     try {
-      return await UM.save('logs', entry);
+      return await UM.saveLocal('logs', entry);
     } catch (error) {
       return null;
     }
   };
 
   /* =====================================================
-     12. EXPORTATION DES DONNEES LOCALES
+     16. EXPORTATION DES DONNEES
      ===================================================== */
 
   UM.exportData = async function () {
@@ -784,7 +1435,7 @@
   };
 
   /* =====================================================
-     13. IMPORTATION DES DONNEES LOCALES
+     17. IMPORTATION DES DONNEES
      ===================================================== */
 
   UM.importData = async function (data) {
@@ -810,8 +1461,14 @@
         }
 
         try {
-          await UM.save(name, record);
+          if (UM.CLOUD_STORES.includes(name)) {
+            await UM.save(name, record);
+          } else {
+            await UM.saveLocal(name, record);
+          }
+
           summary.imported++;
+
         } catch (error) {
           summary.errors.push({
             store: name,
@@ -828,7 +1485,26 @@
   };
 
   /* =====================================================
-     14. INITIALISATION DU MOTEUR
+     18. ETAT DE SYNCHRONISATION
+     ===================================================== */
+
+  UM.isOnline = function () {
+    return navigator.onLine === true;
+  };
+
+  UM.getSyncStatus = function () {
+    return {
+      online: UM.isOnline(),
+      authenticated: UM.isAuthenticated(),
+      organization: UM.state.organization
+        ? UM.state.organization.id
+        : null,
+      lastError: UM.state.lastSyncError
+    };
+  };
+
+  /* =====================================================
+     19. INITIALISATION DU MOTEUR
      ===================================================== */
 
   UM.init = async function () {
@@ -845,6 +1521,7 @@
         await UM.restoreSession();
       } catch (error) {
         UM.state.lastError = UM.errorMessage(error);
+
         console.error(
           'U-MEAL PRO : restauration de session impossible.',
           error
@@ -868,7 +1545,7 @@
   };
 
   /* =====================================================
-     15. OUTILS DE CONTROLE
+     20. OUTILS DE CONTROLE
      ===================================================== */
 
   UM.isReady = function () {
@@ -888,3 +1565,4 @@
      ===================================================== */
 
 })();
+
