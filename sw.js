@@ -1,12 +1,19 @@
 
 'use strict';
 
-/* =========================================
-   U-MEAL PRO - SERVICE WORKER
-   Version 5 - SUPABASE
-   ========================================= */
+/* =====================================================
+   U-MEAL PRO
+   SERVICE WORKER
+   Version 6.0
+   Cache, navigation et fonctionnement hors connexion
+   ===================================================== */
 
-const CACHE_NAME = 'umeal-pro-v5';
+
+/* =====================================================
+   1. CONFIGURATION
+   ===================================================== */
+
+const CACHE_NAME = 'umeal-pro-v6';
 
 const APP_FILES = [
   './',
@@ -18,89 +25,267 @@ const APP_FILES = [
   './ui.js',
   './pages.js',
   './app.js',
-  './manifest.webmanifest',
+  './manifest.webmanifest'
+];
+
+const OPTIONAL_FILES = [
   './icon-192.png',
   './icon-512.png'
 ];
 
-/* INSTALLATION */
+
+/* =====================================================
+   2. INSTALLATION
+   ===================================================== */
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_FILES))
-      .then(() => self.skipWaiting())
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+
+      // Les fichiers essentiels doivent être disponibles.
+      await cache.addAll(APP_FILES);
+
+      // Les icônes sont facultatives.
+      await Promise.all(
+        OPTIONAL_FILES.map(async file => {
+          try {
+            await cache.add(file);
+          } catch (error) {
+            console.warn(
+              'U-MEAL PRO : fichier facultatif indisponible :',
+              file
+            );
+          }
+        })
+      );
+
+      await self.skipWaiting();
+    })()
   );
 });
 
-/* ACTIVATION ET NETTOYAGE DES ANCIENS CACHES */
+
+/* =====================================================
+   3. ACTIVATION ET NETTOYAGE
+   ===================================================== */
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(key =>
-            key.startsWith('umeal-pro-') &&
-            key !== CACHE_NAME
+    (async () => {
+      const cacheNames = await caches.keys();
+
+      await Promise.all(
+        cacheNames
+          .filter(name =>
+            name.startsWith('umeal-pro-') &&
+            name !== CACHE_NAME
           )
-          .map(key => caches.delete(key))
-      ))
-      .then(() => self.clients.claim())
+          .map(name => caches.delete(name))
+      );
+
+      await self.clients.claim();
+    })()
   );
 });
 
-/* GESTION DES REQUETES */
+
+/* =====================================================
+   4. VERIFICATION DES REPONSES
+   ===================================================== */
+
+function isCacheable(response) {
+  return (
+    response &&
+    response.status === 200 &&
+    response.type === 'basic'
+  );
+}
+
+
+/* =====================================================
+   5. NAVIGATION : RESEAU PUIS CACHE
+   ===================================================== */
+
+async function handleNavigation(request) {
+  try {
+    const response = await fetch(request);
+
+    if (isCacheable(response)) {
+      const cache = await caches.open(CACHE_NAME);
+
+      await cache.put('./index.html', response.clone());
+    }
+
+    return response;
+
+  } catch (error) {
+    const cachedPage = await caches.match('./index.html');
+
+    if (cachedPage) {
+      return cachedPage;
+    }
+
+    return new Response(
+      `
+      <!DOCTYPE html>
+      <html lang="fr">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>U-MEAL PRO - Hors connexion</title>
+        <style>
+          body {
+            font-family: Arial, sans-serif;
+            background: #F3F6F5;
+            color: #263532;
+            padding: 30px;
+            text-align: center;
+          }
+          main {
+            max-width: 500px;
+            margin: 60px auto;
+            padding: 25px;
+            background: white;
+            border-radius: 12px;
+          }
+          h1 { color: #356B35; }
+          button {
+            padding: 12px 20px;
+            border: 0;
+            border-radius: 8px;
+            background: #356B35;
+            color: white;
+            cursor: pointer;
+          }
+        </style>
+      </head>
+      <body>
+        <main>
+          <h1>U-MEAL PRO</h1>
+          <h2>Connexion indisponible</h2>
+          <p>
+            La page de l'application n'est pas disponible
+            actuellement.
+          </p>
+          <p>
+            Vérifiez votre connexion Internet puis réessayez.
+          </p>
+          <button onclick="location.reload()">
+            Réessayer
+          </button>
+        </main>
+      </body>
+      </html>
+      `,
+      {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8'
+        }
+      }
+    );
+  }
+}
+
+
+/* =====================================================
+   6. RESSOURCES LOCALES : CACHE PUIS RESEAU
+   ===================================================== */
+
+async function handleLocalResource(request) {
+  const cachedResponse = await caches.match(request);
+
+  if (cachedResponse) {
+    return cachedResponse;
+  }
+
+  try {
+    const response = await fetch(request);
+
+    if (isCacheable(response)) {
+      const cache = await caches.open(CACHE_NAME);
+
+      await cache.put(request, response.clone());
+    }
+
+    return response;
+
+  } catch (error) {
+    return new Response(
+      'Ressource indisponible hors connexion.',
+      {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8'
+        }
+      }
+    );
+  }
+}
+
+
+/* =====================================================
+   7. INTERCEPTION DES REQUETES
+   ===================================================== */
 
 self.addEventListener('fetch', event => {
   const request = event.request;
 
-  if (request.method !== 'GET') return;
+  // Ne gérer que les requêtes GET.
+  if (request.method !== 'GET') {
+    return;
+  }
 
   const url = new URL(request.url);
 
-  // Les ressources externes, notamment Supabase,
-  // sont laissées au navigateur.
-  if (url.origin !== self.location.origin) return;
+  // Ne jamais intercepter les services externes.
+  // Supabase reste géré directement par le navigateur.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
-  // Navigation : privilégier le réseau.
+  // Navigation vers une page.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then(response => {
-          if (response.ok) {
-            const copy = response.clone();
-
-            caches.open(CACHE_NAME)
-              .then(cache => cache.put('./index.html', copy));
-          }
-
-          return response;
-        })
-        .catch(async () => {
-          return await caches.match('./index.html');
-        })
+      handleNavigation(request)
     );
 
     return;
   }
 
-  // Ressources locales : cache puis réseau.
+  // Ne pas mettre en cache les chemins d'API.
+  if (
+    url.pathname.includes('/rest/') ||
+    url.pathname.includes('/auth/') ||
+    url.pathname.includes('/storage/') ||
+    url.pathname.includes('/functions/')
+  ) {
+    return;
+  }
+
+  // Ne traiter que les ressources utiles de l'application.
+  const isStaticResource =
+    request.destination === 'script' ||
+    request.destination === 'style' ||
+    request.destination === 'image' ||
+    request.destination === 'font' ||
+    request.destination === 'manifest' ||
+    /\.(js|css|png|jpg|jpeg|svg|webp|ico|woff2?|ttf|webmanifest)$/i
+      .test(url.pathname);
+
+  if (!isStaticResource) {
+    return;
+  }
+
   event.respondWith(
-    caches.match(request).then(cached => {
-      if (cached) return cached;
-
-      return fetch(request).then(response => {
-        if (response.ok) {
-          const copy = response.clone();
-
-          caches.open(CACHE_NAME)
-            .then(cache => cache.put(request, copy));
-        }
-
-        return response;
-      });
-    })
+    handleLocalResource(request)
   );
 });
+
+
+/* =====================================================
+   FIN DU SERVICE WORKER
+   U-MEAL PRO VERSION 6.0
+   ===================================================== */
 
