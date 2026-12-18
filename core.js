@@ -1,8 +1,9 @@
 
+
 /* =====================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 3.0 - SUPABASE AUTH
+   Version 4.0 - SUPABASE AUTH + ORGANISATIONS
    Données locales conservées dans IndexedDB
    ===================================================== */
 
@@ -33,10 +34,16 @@
   UM.PHASES = SEED.PHASES;
   UM.PERMISSIONS = SEED.PERMISSIONS;
 
+  /* =========================================
+     ETAT GENERAL
+     ========================================= */
+
   UM.state = {
     db: null,
     user: null,
     organization: null,
+    organizations: [],
+    memberships: [],
     supabase: null,
     ready: false
   };
@@ -82,7 +89,7 @@
   };
 
   /* =========================================
-     OUTILS
+     OUTILS GENERAUX
      ========================================= */
 
   UM.id = function () {
@@ -95,11 +102,19 @@
   };
 
   UM.clone = function (value) {
-    return structuredClone(value);
+    if (typeof structuredClone === 'function') {
+      return structuredClone(value);
+    }
+
+    return JSON.parse(JSON.stringify(value));
   };
 
   UM.hash = async function (value) {
-    const data = new TextEncoder().encode(value);
+    if (!crypto || !crypto.subtle) {
+      throw new Error('Le calcul sécurisé SHA-256 est indisponible.');
+    }
+
+    const data = new TextEncoder().encode(String(value));
     const hash = await crypto.subtle.digest('SHA-256', data);
 
     return Array.from(new Uint8Array(hash))
@@ -108,11 +123,16 @@
   };
 
   /* =========================================
-     BASE DE DONNEES LOCALE
+     BASE DE DONNEES LOCALE INDEXEDDB
      ========================================= */
 
   UM.openDB = function () {
     return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('IndexedDB n’est pas disponible sur cet appareil.'));
+        return;
+      }
+
       const request = indexedDB.open(DB_NAME, DB_VERSION);
 
       request.onupgradeneeded = event => {
@@ -127,10 +147,26 @@
 
       request.onsuccess = () => {
         UM.state.db = request.result;
+
+        UM.state.db.onversionchange = () => {
+          UM.state.db.close();
+          UM.state.db = null;
+        };
+
         resolve(request.result);
       };
 
-      request.onerror = () => reject(request.error);
+      request.onerror = () => {
+        reject(request.error || new Error(
+          'Impossible d’ouvrir la base de données locale.'
+        ));
+      };
+
+      request.onblocked = () => {
+        console.warn(
+          'Ouverture IndexedDB bloquée par un autre onglet.'
+        );
+      };
     });
   };
 
@@ -151,7 +187,11 @@
   UM.get = function (name, id) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name).get(id);
-      request.onsuccess = () => resolve(request.result || null);
+
+      request.onsuccess = () => {
+        resolve(request.result || null);
+      };
+
       request.onerror = () => reject(request.error);
     });
   };
@@ -159,14 +199,26 @@
   UM.all = function (name) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name).getAll();
-      request.onsuccess = () => resolve(request.result || []);
+
+      request.onsuccess = () => {
+        resolve(request.result || []);
+      };
+
       request.onerror = () => reject(request.error);
     });
   };
 
   UM.save = function (name, data) {
     return new Promise((resolve, reject) => {
+      if (!data || typeof data !== 'object' || !data.id) {
+        reject(new Error(
+          'Enregistrement impossible : identifiant manquant.'
+        ));
+        return;
+      }
+
       const request = UM.store(name, 'readwrite').put(data);
+
       request.onsuccess = () => resolve(data);
       request.onerror = () => reject(request.error);
     });
@@ -175,45 +227,117 @@
   UM.remove = function (name, id) {
     return new Promise((resolve, reject) => {
       const request = UM.store(name, 'readwrite').delete(id);
+
       request.onsuccess = () => resolve(true);
       request.onerror = () => reject(request.error);
     });
   };
 
   /* =========================================
-     PROFIL SUPABASE
+     PROFIL ET ORGANISATIONS SUPABASE
      ========================================= */
 
   UM.loadProfile = async function (authUser) {
     const client = UM.supabase();
 
-    const { data: profile, error } = await client
+    // 1. Charger le profil
+    const { data: profile, error: profileError } = await client
       .from('profiles')
       .select('id, full_name, global_role, active')
       .eq('id', authUser.id)
       .single();
 
-    if (error) {
+    if (profileError) {
       throw new Error(
-        'Impossible de charger le profil Supabase : ' + error.message
+        'Impossible de charger le profil Supabase : ' +
+        profileError.message
       );
     }
 
     if (!profile || profile.active !== true) {
-      throw new Error('Ce compte est désactivé ou son profil est introuvable.');
+      throw new Error(
+        'Ce compte est désactivé ou son profil est introuvable.'
+      );
     }
 
+    // 2. Charger les appartenances actives
+    const { data: memberships, error: membershipError } = await client
+      .from('organization_members')
+      .select('organization_id, role, active')
+      .eq('user_id', authUser.id)
+      .eq('active', true);
+
+    if (membershipError) {
+      throw new Error(
+        'Impossible de charger les appartenances : ' +
+        membershipError.message
+      );
+    }
+
+    const activeMemberships = memberships || [];
+
+    const organizationIds = [
+      ...new Set(
+        activeMemberships.map(m => m.organization_id)
+      )
+    ];
+
+    // 3. Charger les organisations accessibles
+    let organizations = [];
+
+    if (organizationIds.length > 0) {
+      const { data, error } = await client
+        .from('organizations')
+        .select('*')
+        .in('id', organizationIds);
+
+      if (error) {
+        throw new Error(
+          'Impossible de charger les organisations : ' +
+          error.message
+        );
+      }
+
+      organizations = data || [];
+    }
+
+    // 4. Construire le profil
     const user = {
       id: authUser.id,
       name: profile.full_name || authUser.email || 'Utilisateur',
       email: authUser.email,
       role: profile.global_role || 'user',
-      orgId: null,
       active: profile.active,
+      orgId: null,
+      organizationRole: null,
       permissions: {}
     };
 
     UM.state.user = user;
+    UM.state.memberships = activeMemberships;
+    UM.state.organizations = organizations;
+    UM.state.organization = null;
+
+    // 5. Restaurer l'organisation précédemment sélectionnée
+    const savedOrgId = sessionStorage.getItem('umeal_org');
+
+    if (savedOrgId) {
+      const membership = activeMemberships.find(
+        m => m.organization_id === savedOrgId
+      );
+
+      const savedOrg = organizations.find(
+        o => o.id === savedOrgId
+      );
+
+      if (membership && savedOrg) {
+        UM.state.organization = savedOrg;
+        user.orgId = savedOrg.id;
+        user.organizationRole = membership.role;
+      } else {
+        sessionStorage.removeItem('umeal_org');
+      }
+    }
 
     return user;
   };
@@ -223,20 +347,20 @@
      ========================================= */
 
   UM.hasAdmin = async function () {
-    // Les comptes sont désormais gérés dans Supabase.
-    // On affiche toujours l'écran de connexion.
     return true;
   };
 
   UM.createAdmin = async function () {
     throw new Error(
-      'La création du Super Administrateur se fait désormais dans Supabase.'
+      'La création du Super Administrateur se fait dans Supabase.'
     );
   };
 
   UM.login = async function (email, password) {
     if (!email || !password) {
-      throw new Error('Adresse e-mail et mot de passe obligatoires.');
+      throw new Error(
+        'Adresse e-mail et mot de passe obligatoires.'
+      );
     }
 
     const client = UM.supabase();
@@ -262,7 +386,12 @@
       return user;
     } catch (error) {
       await client.auth.signOut();
+
       UM.state.user = null;
+      UM.state.organization = null;
+      UM.state.organizations = [];
+      UM.state.memberships = [];
+
       throw error;
     }
   };
@@ -272,14 +401,25 @@
 
     UM.state.user = null;
     UM.state.organization = null;
+    UM.state.organizations = [];
+    UM.state.memberships = [];
 
     sessionStorage.removeItem('umeal_org');
 
     const { error } = await client.auth.signOut();
 
     if (error) {
-      console.error('Erreur de déconnexion Supabase :', error.message);
+      console.error(
+        'Erreur de déconnexion Supabase :',
+        error.message
+      );
+
+      throw new Error(
+        'La déconnexion Supabase a échoué : ' + error.message
+      );
     }
+
+    return true;
   };
 
   UM.restoreSession = async function () {
@@ -288,13 +428,19 @@
     const { data, error } = await client.auth.getSession();
 
     if (error) {
-      throw new Error('Impossible de restaurer la session : ' + error.message);
+      throw new Error(
+        'Impossible de restaurer la session : ' + error.message
+      );
     }
 
     const session = data.session;
 
     if (!session || !session.user) {
       UM.state.user = null;
+      UM.state.organization = null;
+      UM.state.organizations = [];
+      UM.state.memberships = [];
+
       return null;
     }
 
@@ -302,7 +448,12 @@
       return await UM.loadProfile(session.user);
     } catch (error) {
       await client.auth.signOut();
+
       UM.state.user = null;
+      UM.state.organization = null;
+      UM.state.organizations = [];
+      UM.state.memberships = [];
+
       throw error;
     }
   };
@@ -315,22 +466,93 @@
     return UM.user()?.role === 'super_admin';
   };
 
-  UM.can = function (moduleId, permission) {
-    if (UM.isSuper()) return true;
+  /* =========================================
+     GESTION DES AUTORISATIONS
+     ========================================= */
 
+  UM.can = function (moduleId, permission) {
     const user = UM.user();
 
     if (!user) return false;
 
-    if (user.role === 'org_admin') return true;
+    if (user.role === 'super_admin') return true;
+
+    const organizationId = UM.orgId();
+
+    if (!organizationId) return false;
+
+    const membership = UM.state.memberships.find(
+      m => m.organization_id === organizationId
+    );
+
+    if (!membership) return false;
+
+    if (membership.role === 'org_admin') return true;
 
     const rights = user.permissions || {};
 
-    return rights[moduleId]?.includes(permission) || false;
+    return Array.isArray(rights[moduleId])
+      ? rights[moduleId].includes(permission)
+      : false;
   };
 
   /* =========================================
-     ORGANISATIONS - STOCKAGE LOCAL CONSERVE
+     ORGANISATIONS
+     ========================================= */
+
+  UM.organizations = function () {
+    return UM.state.organizations || [];
+  };
+
+  UM.org = function () {
+    return UM.state.organization;
+  };
+
+  UM.orgId = function () {
+    return UM.state.organization?.id || null;
+  };
+
+  UM.switchOrg = async function (id) {
+    const user = UM.user();
+
+    if (!user) {
+      throw new Error('Vous devez être connecté.');
+    }
+
+    const org = UM.state.organizations.find(
+      o => o.id === id
+    );
+
+    if (!org) {
+      throw new Error(
+        'Organisation introuvable ou accès non autorisé.'
+      );
+    }
+
+    const membership = UM.state.memberships.find(
+      m => m.organization_id === id
+    );
+
+    if (!UM.isSuper() && !membership) {
+      throw new Error(
+        'Vous ne disposez pas d’un accès à cette organisation.'
+      );
+    }
+
+    UM.state.organization = org;
+    user.orgId = org.id;
+    user.organizationRole = membership?.role || null;
+
+    sessionStorage.setItem('umeal_org', id);
+
+    await UM.log('SWITCH_ORGANIZATION', id);
+
+    return org;
+  };
+
+  /* =========================================
+     CREATION LOCALE D'ORGANISATION
+     CONSERVEE POUR COMPATIBILITE
      ========================================= */
 
   UM.createOrg = async function (data) {
@@ -338,8 +560,10 @@
       throw new Error('Autorisation insuffisante.');
     }
 
-    if (!data.name || !data.name.trim()) {
-      throw new Error('Le nom de l’organisation est obligatoire.');
+    if (!data || !data.name || !data.name.trim()) {
+      throw new Error(
+        'Le nom de l’organisation est obligatoire.'
+      );
     }
 
     const org = {
@@ -362,33 +586,6 @@
     return org;
   };
 
-  UM.org = function () {
-    return UM.state.organization;
-  };
-
-  UM.switchOrg = async function (id) {
-    if (!UM.isSuper()) {
-      throw new Error(
-        'Seul le Super Administrateur peut changer d’organisation.'
-      );
-    }
-
-    const org = await UM.get('orgs', id);
-
-    if (!org) {
-      throw new Error('Organisation introuvable.');
-    }
-
-    UM.state.organization = org;
-    sessionStorage.setItem('umeal_org', id);
-
-    return org;
-  };
-
-  UM.orgId = function () {
-    return UM.state.organization?.id || null;
-  };
-
   /* =========================================
      JOURNAL D'ACTIVITES LOCAL
      ========================================= */
@@ -398,9 +595,10 @@
 
     return UM.save('logs', {
       id: UM.id(),
-      action,
+      action: action,
       target: target || null,
       userId: UM.user()?.id || null,
+      organizationId: UM.orgId(),
       date: UM.now()
     });
   };
@@ -426,6 +624,7 @@
 
   /* =========================================
      RESTAURATION DES DONNEES LOCALES
+     IMPORT PAR FUSION
      ========================================= */
 
   UM.importData = async function (backup) {
@@ -433,18 +632,34 @@
       throw new Error('Autorisation insuffisante.');
     }
 
-    if (!backup || !backup.data) {
+    if (
+      !backup ||
+      typeof backup !== 'object' ||
+      !backup.data ||
+      typeof backup.data !== 'object'
+    ) {
       throw new Error('Fichier de sauvegarde invalide.');
     }
 
     for (const name of STORES) {
-      const rows = backup.data[name] || [];
+      const rows = backup.data[name];
+
+      if (rows === undefined) continue;
+
+      if (!Array.isArray(rows)) {
+        throw new Error(
+          'Données invalides dans le magasin : ' + name
+        );
+      }
 
       for (const row of rows) {
-        if (!row.id) continue;
+        if (!row || !row.id) continue;
+
         await UM.save(name, row);
       }
     }
+
+    await UM.log('RESTORE_LOCAL_BACKUP', backup.exportedAt || null);
 
     return true;
   };
@@ -454,6 +669,8 @@
      ========================================= */
 
   UM.init = async function () {
+    if (UM.state.ready) return true;
+
     UM.state.supabase = window.supabase.createClient(
       CONFIG.SUPABASE_URL,
       CONFIG.SUPABASE_ANON_KEY
