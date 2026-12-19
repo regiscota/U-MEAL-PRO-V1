@@ -1,9 +1,8 @@
 
-
 /* ============================================================
    U-MEAL PRO
    MOTEUR UNIVERSEL D'IMPORTATION
-   Version 1.1.0
+   Version 1.2.0
 
    FORMATS : CSV + TXT + JSON + XLS + XLSX
    PROFILAGE + ANOMALIES + DOUBLONS
@@ -12,6 +11,7 @@
    CONFIRMATION HUMAINE OBLIGATOIRE
    CONSERVATION DES DONNEES ORIGINALES
    TRAÇABILITE DES IMPORTATIONS
+   DETECTION DES IMPORTATIONS INCOMPLETES
 
    Compatible core.js 7.0
    Compatible ui.js 3.0
@@ -29,7 +29,7 @@
     );
   }
 
-  const MODULE_VERSION = '1.1.0';
+  const MODULE_VERSION = '1.2.0';
   const MAX_FILE_SIZE = 50 * 1024 * 1024;
   const PREVIEW_LIMIT = 15;
 
@@ -49,9 +49,6 @@
 
   /*
    * DICTIONNAIRE UNIVERSEL DES CHAMPS
-   *
-   * Ce dictionnaire fournit des propositions génériques.
-   * Il ne constitue pas une règle sectorielle obligatoire.
    */
 
   const FIELD_DICTIONARY = [
@@ -59,16 +56,18 @@
       key: 'identifier',
       label: 'Identifiant unique',
       aliases: [
-        'id', 'uuid', 'uid', 'submission id', 'instance id',
-        'identifiant', 'identifiant unique', 'code unique'
+        'id', 'uuid', 'uid', 'submission id',
+        'instance id', 'identifiant',
+        'identifiant unique', 'code unique'
       ]
     },
     {
       key: 'date',
       label: 'Date',
       aliases: [
-        'date', 'date visite', 'date collecte', 'date collecte',
-        'date enregistrement', 'date soumission', 'submission date'
+        'date', 'date visite', 'date collecte',
+        'date enregistrement', 'date soumission',
+        'submission date'
       ]
     },
     {
@@ -76,17 +75,16 @@
       label: 'Nom / Désignation',
       aliases: [
         'nom', 'name', 'full name', 'nom complet',
-        'nom beneficiaire', 'nom bénéficiaire',
-        'nom participant', 'designation', 'désignation'
+        'nom beneficiaire', 'nom participant',
+        'designation', 'désignation'
       ]
     },
     {
       key: 'code',
       label: 'Code',
       aliases: [
-        'code', 'code projet', 'project code',
-        'code groupement', 'code beneficiaire',
-        'code bénéficiaire'
+        'code', 'code groupement',
+        'code beneficiaire', 'code bénéficiaire'
       ]
     },
     {
@@ -94,7 +92,8 @@
       label: 'Organisation',
       aliases: [
         'organisation', 'organization', 'ong',
-        'organisation partenaire', 'partner organization'
+        'organisation partenaire',
+        'partner organization'
       ]
     },
     {
@@ -102,7 +101,7 @@
       label: 'Projet',
       aliases: [
         'projet', 'project', 'project name',
-        'nom projet', 'code projet'
+        'nom projet'
       ]
     },
     {
@@ -110,8 +109,8 @@
       label: 'Groupe / Groupement',
       aliases: [
         'group', 'groupement', 'nom groupement',
-        'groupe', 'association', 'cooperative',
-        'coopérative'
+        'groupe', 'association',
+        'cooperative', 'coopérative'
       ]
     },
     {
@@ -128,7 +127,7 @@
       label: 'Région',
       aliases: [
         'region', 'région', 'prefecture',
-        'préfecture', 'province', 'state'
+        'préfecture', 'province'
       ]
     },
     {
@@ -152,7 +151,7 @@
       label: 'Latitude',
       aliases: [
         'latitude', 'lat', 'gps latitude',
-        'coordonnees latitude', 'coordonnées latitude'
+        'coordonnees latitude'
       ]
     },
     {
@@ -160,8 +159,7 @@
       label: 'Longitude',
       aliases: [
         'longitude', 'long', 'lng',
-        'gps longitude', 'coordonnees longitude',
-        'coordonnées longitude'
+        'gps longitude', 'coordonnees longitude'
       ]
     },
     {
@@ -169,8 +167,8 @@
       label: 'Coordonnées GPS / Geopoint',
       aliases: [
         'geopoint', 'gps', 'point gps',
-        'coordonnees gps', 'coordonnées gps',
-        'geolocation', 'géolocalisation'
+        'coordonnees gps', 'geolocation',
+        'geolocalisation'
       ]
     },
     {
@@ -187,15 +185,15 @@
       label: 'Unité de mesure',
       aliases: [
         'unit', 'unite', 'unité',
-        'unite mesure', 'unité de mesure'
+        'unite mesure'
       ]
     },
     {
       key: 'status',
       label: 'Statut',
       aliases: [
-        'status', 'statut', 'etat', 'état',
-        'situation', 'state'
+        'status', 'statut', 'etat',
+        'état', 'situation'
       ]
     },
     {
@@ -203,7 +201,7 @@
       label: 'Sexe / Genre',
       aliases: [
         'gender', 'sexe', 'genre',
-        'sex', 'civilite', 'civilité'
+        'sex', 'civilite'
       ]
     },
     {
@@ -211,7 +209,7 @@
       label: 'Âge',
       aliases: [
         'age', 'âge', 'years old',
-        'age beneficiaire', 'âge bénéficiaire'
+        'age beneficiaire'
       ]
     },
     {
@@ -219,8 +217,7 @@
       label: 'Téléphone',
       aliases: [
         'phone', 'telephone', 'téléphone',
-        'mobile', 'contact', 'numero telephone',
-        'numéro téléphone'
+        'mobile', 'contact', 'numero telephone'
       ]
     },
     {
@@ -236,7 +233,7 @@
       label: 'Activité',
       aliases: [
         'activity', 'activite', 'activité',
-        'type activite', 'type activité'
+        'type activite'
       ]
     },
     {
@@ -244,7 +241,7 @@
       label: 'Indicateur',
       aliases: [
         'indicator', 'indicateur',
-        'indicateur meal', 'indicateur me al'
+        'indicateur meal'
       ]
     },
     {
@@ -269,7 +266,7 @@
       aliases: [
         'responsable', 'manager',
         'supervisor', 'superviseur',
-        'chef groupe', 'chef de groupe'
+        'chef groupe'
       ]
     },
     {
@@ -286,8 +283,7 @@
       label: 'Source des données',
       aliases: [
         'source', 'data source',
-        'origine', 'origine donnees',
-        'origine des données'
+        'origine', 'origine donnees'
       ]
     },
     {
@@ -296,6 +292,10 @@
       aliases: []
     }
   ];
+
+  /*
+   * OUTILS GENERAUX
+   */
 
   function createId() {
     if (
@@ -326,25 +326,6 @@
     }
   }
 
-  function getOrganization() {
-    if (typeof UM.organization === 'function') {
-      return UM.organization();
-    }
-
-    return null;
-  }
-
-  function getOrganizationId() {
-    const org = getOrganization();
-
-    if (!org) return '';
-
-    return org.id ||
-      org.orgId ||
-      org.organization_id ||
-      '';
-  }
-
   function normalizeText(value) {
     return String(value == null ? '' : value)
       .normalize('NFD')
@@ -362,8 +343,25 @@
       String(value).trim() === '';
   }
 
+  function getOrganization() {
+    return typeof UM.organization === 'function'
+      ? UM.organization()
+      : null;
+  }
+
+  function getOrganizationId() {
+    const org = getOrganization();
+
+    if (!org) return '';
+
+    return org.id ||
+      org.orgId ||
+      org.organization_id ||
+      '';
+  }
+
   /*
-   * LECTURE CSV
+   * LECTURE CSV ET TXT
    */
 
   function parseCSV(text, delimiter) {
@@ -1309,15 +1307,20 @@
         font-size:13px;
       }
 
+      .umeal-import .imp-error {
+        border-left:4px solid #713C45;
+        background:#f8eeee;
+        color:#713C45;
+        padding:12px;
+        border-radius:6px;
+        font-size:13px;
+      }
+
       .umeal-import .imp-drop {
         border:2px dashed #9ca3af;
         border-radius:10px;
         padding:24px;
         text-align:center;
-      }
-
-      .umeal-import .imp-hidden {
-        display:none;
       }
 
       .umeal-import .imp-mapping-select {
@@ -1552,9 +1555,22 @@
 
   /*
    * REINITIALISATION
+   *
+   * preserveFileInput permet de conserver le fichier
+   * lorsque l'utilisateur vient de le sélectionner.
    */
 
-  function resetAnalysis() {
+  function resetAnalysis(options) {
+    const settings = options || {};
+
+    if (state.importing) {
+      notify(
+        'Une importation est en cours. Veuillez patienter.',
+        'warning'
+      );
+      return false;
+    }
+
     state.rows = [];
     state.headers = [];
     state.analysis = null;
@@ -1600,11 +1616,20 @@
     if (preview) preview.innerHTML = '';
     if (analysis) analysis.innerHTML = '';
     if (mappings) mappings.innerHTML = '';
-    if (fileInput) fileInput.value = '';
+
+    if (
+      fileInput &&
+      !settings.preserveFileInput
+    ) {
+      fileInput.value = '';
+    }
+
     if (confirmInput) confirmInput.checked = false;
     if (mappingConfirm) mappingConfirm.checked = false;
     if (saveButton) saveButton.disabled = true;
     if (result) result.innerHTML = '';
+
+    return true;
   }
 
   /*
@@ -1651,7 +1676,9 @@
     button.textContent = 'Analyse en cours...';
 
     try {
-      resetAnalysis();
+      resetAnalysis({
+        preserveFileInput: true
+      });
 
       state.file = file;
       state.fileName = file.name;
@@ -1674,12 +1701,14 @@
 
       state.headers = result.headers;
       state.rows = result.rows;
+
       state.analysis = analyzeData(
         result.rows,
         result.headers
       );
 
       state.format = result.format;
+
       state.mappings = buildMappings(
         result.headers
       );
@@ -1704,7 +1733,9 @@
         'error'
       );
 
-      resetAnalysis();
+      resetAnalysis({
+        preserveFileInput: true
+      });
     } finally {
       button.disabled = false;
       button.textContent = 'Analyser le fichier';
@@ -1743,10 +1774,50 @@
   }
 
   /*
+   * MISE A JOUR SECURISEE DU LOT
+   */
+
+  async function updateImportBatch(importId, changes) {
+    if (typeof UM.updateRecord === 'function') {
+      return UM.updateRecord(
+        'records',
+        importId,
+        changes
+      );
+    }
+
+    if (typeof UM.get === 'function') {
+      const existing = await UM.get(
+        'records',
+        importId
+      );
+
+      if (!existing) {
+        throw new Error(
+          'Le lot d’importation est introuvable.'
+        );
+      }
+
+      return UM.save(
+        'records',
+        Object.assign({}, existing, changes)
+      );
+    }
+
+    throw new Error(
+      'Le moteur de mise à jour des enregistrements est indisponible.'
+    );
+  }
+
+  /*
    * ENREGISTREMENT DU LOT ET DES DONNEES BRUTES
    *
-   * Les données restent en attente de validation.
-   * Aucun calcul d'indicateur n'est effectué ici.
+   * Le lot commence avec importStatus = saving.
+   * Il ne devient complete qu'après la sauvegarde
+   * de toutes les lignes et la mise à jour finale.
+   *
+   * En cas d'erreur, il devient partial_error.
+   * Les données déjà enregistrées ne sont pas supprimées.
    */
 
   async function saveImportForValidation() {
@@ -1805,15 +1876,18 @@
       button.textContent = 'Enregistrement...';
     }
 
+    const importId = createId();
+    const now = new Date().toISOString();
+
+    let batchSaved = false;
+    let savedRowCount = 0;
+
     try {
       if (typeof UM.save !== 'function') {
         throw new Error(
           'Le moteur de sauvegarde local est indisponible.'
         );
       }
-
-      const importId = createId();
-      const now = new Date().toISOString();
 
       const user = typeof UM.user === 'function'
         ? UM.user()
@@ -1830,6 +1904,7 @@
 
       const batch = {
         id: importId,
+
         recordType: 'import_batch',
         module: 'universal_import',
         moduleVersion: MODULE_VERSION,
@@ -1849,12 +1924,16 @@
         fileFormat: state.format || '',
 
         importedAt: now,
+
         importedBy: user
           ? user.id || user.email || ''
           : '',
 
         rowCount: state.rows.length,
         columnCount: state.headers.length,
+
+        savedRowCount: 0,
+        expectedRowCount: state.rows.length,
 
         headers: state.headers.slice(),
 
@@ -1869,11 +1948,24 @@
         validationStatus: 'pending_review',
         validated: false,
 
+        importStatus: 'saving',
+
         originalDataPreserved: true,
         createdAt: now
       };
 
+      /*
+       * Première étape : créer le lot.
+       * Le statut "saving" empêche de considérer
+       * l'importation comme entièrement terminée.
+       */
+
       await UM.save('records', batch);
+      batchSaved = true;
+
+      /*
+       * Deuxième étape : enregistrer les lignes.
+       */
 
       for (
         let index = 0;
@@ -1915,7 +2007,34 @@
         };
 
         await UM.save('records', record);
+
+        savedRowCount++;
+
+        /*
+         * Mise à jour de progression du lot.
+         * Cette mise à jour permet de connaître
+         * le nombre de lignes effectivement conservées.
+         */
+
+        await updateImportBatch(importId, {
+          savedRowCount,
+          lastSavedAt: new Date().toISOString()
+        });
       }
+
+      /*
+       * Troisième étape : clôturer le lot.
+       * Seul ce statut permet de considérer
+       * l'importation comme entièrement enregistrée.
+       */
+
+      await updateImportBatch(importId, {
+        importStatus: 'complete',
+        savedRowCount,
+        completedAt: new Date().toISOString(),
+        validationStatus: 'pending_review',
+        validated: false
+      });
 
       const success = document.getElementById(
         'imp-result'
@@ -1925,14 +2044,15 @@
         success.innerHTML = `
           <div class="imp-success">
             <strong>
-              Importation enregistrée pour vérification.
+              Importation entièrement enregistrée.
             </strong>
 
             <br>
             Identifiant : ${escapeHTML(importId)}
 
             <br>
-            ${state.rows.length} ligne(s) conservée(s).
+            ${savedRowCount} ligne(s) conservée(s)
+            sur ${state.rows.length}.
 
             <br>
             Colonnes : ${state.headers.length}
@@ -1942,6 +2062,10 @@
             ${mappingsConfirmed
               ? 'confirmées par l’utilisateur'
               : 'en attente de vérification humaine'}
+
+            <br>
+            État de l’importation :
+            Enregistrement terminé.
 
             <br>
             Statut des données :
@@ -1955,7 +2079,7 @@
       }
 
       notify(
-        'Importation conservée pour vérification.',
+        'Importation entièrement enregistrée pour vérification.',
         'success'
       );
 
@@ -1970,8 +2094,85 @@
         error
       );
 
+      let partialStatusSaved = false;
+
+      /*
+       * Si le lot existe déjà, on tente de signaler
+       * explicitement l'enregistrement incomplet.
+       */
+
+      if (batchSaved) {
+        try {
+          await updateImportBatch(importId, {
+            importStatus: 'partial_error',
+            savedRowCount,
+            expectedRowCount: state.rows.length,
+            lastError: String(
+              error.message || 'Erreur inconnue'
+            ),
+            failedAt: new Date().toISOString(),
+            validationStatus: 'pending_review',
+            validated: false
+          });
+
+          partialStatusSaved = true;
+        } catch (statusError) {
+          console.error(
+            'Impossible de mettre à jour le statut du lot:',
+            statusError
+          );
+        }
+      }
+
+      const result = document.getElementById(
+        'imp-result'
+      );
+
+      if (result) {
+        result.innerHTML = `
+          <div class="imp-error">
+            <strong>
+              L'enregistrement n'a pas pu être terminé.
+            </strong>
+
+            <br>
+            Identifiant du lot : ${escapeHTML(importId)}
+
+            <br>
+            Lignes enregistrées avec succès :
+            ${savedRowCount} sur ${state.rows.length}.
+
+            <br>
+            État du lot :
+            ${
+              !batchSaved
+                ? 'Lot non confirmé comme enregistré'
+                : partialStatusSaved
+                  ? 'Enregistrement partiel signalé'
+                  : 'État incomplet à vérifier'
+            }
+
+            <br>
+            ${
+              partialStatusSaved
+                ? 'Le lot est marqué partial_error et ne doit pas être traité comme une importation terminée.'
+                : 'Vérifiez le lot avant toute nouvelle utilisation.'
+            }
+
+            <br>
+            Aucune suppression automatique des lignes
+            déjà enregistrées n'a été effectuée.
+
+            <br>
+            Erreur : ${escapeHTML(
+              error.message || 'Erreur inconnue'
+            )}
+          </div>
+        `;
+      }
+
       notify(
-        'Erreur pendant l’enregistrement : ' +
+        'Enregistrement incomplet : ' +
         (error.message || 'erreur inconnue.'),
         'error'
       );
@@ -2205,7 +2406,12 @@
             dans IndexedDB.
           </li>
           <li>
-            Le statut initial est « En attente de validation ».
+            Chaque lot possède un état d'enregistrement :
+            en cours, terminé ou incomplet.
+          </li>
+          <li>
+            Le statut initial des données est
+            « En attente de validation ».
           </li>
           <li>
             Aucun indicateur officiel n'est calculé à cette étape.
@@ -2243,12 +2449,14 @@
     );
 
     resetButton.addEventListener('click', () => {
-      resetAnalysis();
+      const resetDone = resetAnalysis();
 
-      notify(
-        'Analyse réinitialisée.',
-        'info'
-      );
+      if (resetDone) {
+        notify(
+          'Analyse réinitialisée.',
+          'info'
+        );
+      }
     });
 
     confirmInput.addEventListener(
@@ -2267,10 +2475,26 @@
       saveImportForValidation
     );
 
+    /*
+     * CORRECTION IMPORTANTE :
+     * la sélection du fichier ne doit plus vider
+     * le champ fileInput.
+     */
+
     fileInput.addEventListener(
       'change',
       () => {
-        resetAnalysis();
+        const selectedFile = fileInput.files[0];
+
+        resetAnalysis({
+          preserveFileInput: true
+        });
+
+        state.file = selectedFile || null;
+
+        if (selectedFile) {
+          state.fileName = selectedFile.name;
+        }
       }
     );
 
@@ -2299,3 +2523,6 @@
   );
 
 })();
+
+
+
