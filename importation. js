@@ -1,10 +1,12 @@
 
+
 /* ============================================================
    U-MEAL PRO
    MOTEUR UNIVERSEL D'IMPORTATION
-   Version 1.0
+   Version 1.1.0
    CSV + JSON + XLSX
    PROFILAGE + ANOMALIES + DOUBLONS
+   CORRESPONDANCE INTELLIGENTE DES CHAMPS
    CONSERVATION DES DONNEES ORIGINALES
    VALIDATION HUMAINE OBLIGATOIRE
    Compatible core.js 7.0
@@ -23,7 +25,7 @@
     );
   }
 
-  const MODULE_VERSION = '1.0.0';
+  const MODULE_VERSION = '1.1.0';
   const MAX_FILE_SIZE = 50 * 1024 * 1024;
   const PREVIEW_LIMIT = 15;
 
@@ -34,10 +36,205 @@
     source: '',
     projectId: '',
     fileName: '',
+    format: '',
     analysis: null,
+    mappings: {},
+    mappingReviewed: false,
     importing: false,
     xlsxLoading: false
   };
+
+  /*
+   * Dictionnaire générique de correspondance.
+   * Il sert uniquement à proposer des champs.
+   * Il ne constitue pas un schéma obligatoire.
+   */
+  const FIELD_DICTIONARY = [
+    {
+      key: 'record_id',
+      label: 'Identifiant unique',
+      aliases: [
+        'id', 'uuid', 'uid', 'record_id', 'submission_id',
+        '_id', 'identifiant', 'code_unique'
+      ]
+    },
+    {
+      key: 'date',
+      label: 'Date',
+      aliases: [
+        'date', 'jour', 'date_visite', 'visit_date',
+        'submission_date', 'date_collecte', 'created_at'
+      ]
+    },
+    {
+      key: 'name',
+      label: 'Nom / Désignation',
+      aliases: [
+        'nom', 'name', 'nom_complet', 'full_name',
+        'designation', 'intitule', 'libelle'
+      ]
+    },
+    {
+      key: 'first_name',
+      label: 'Prénom',
+      aliases: ['prenom', 'first_name', 'given_name']
+    },
+    {
+      key: 'last_name',
+      label: 'Nom de famille',
+      aliases: ['nom_famille', 'last_name', 'surname']
+    },
+    {
+      key: 'code',
+      label: 'Code',
+      aliases: ['code', 'reference', 'ref', 'code_projet']
+    },
+    {
+      key: 'organization',
+      label: 'Organisation',
+      aliases: [
+        'organisation', 'organization', 'ong',
+        'association', 'structure'
+      ]
+    },
+    {
+      key: 'project',
+      label: 'Projet',
+      aliases: [
+        'projet', 'project', 'project_name',
+        'nom_projet', 'code_projet'
+      ]
+    },
+    {
+      key: 'group',
+      label: 'Groupe / Groupement',
+      aliases: [
+        'groupe', 'group', 'groupement', 'nom_groupement',
+        'group_name', 'association_beneficiaire'
+      ]
+    },
+    {
+      key: 'beneficiary',
+      label: 'Bénéficiaire',
+      aliases: [
+        'beneficiaire', 'beneficiary', 'participant',
+        'menage', 'household'
+      ]
+    },
+    {
+      key: 'gender',
+      label: 'Sexe / Genre',
+      aliases: [
+        'sexe', 'genre', 'gender', 'sex'
+      ]
+    },
+    {
+      key: 'age',
+      label: 'Âge',
+      aliases: ['age', 'years_old', 'age_years']
+    },
+    {
+      key: 'location',
+      label: 'Localité / Lieu',
+      aliases: [
+        'localite', 'locality', 'location', 'lieu',
+        'village', 'site', 'commune'
+      ]
+    },
+    {
+      key: 'region',
+      label: 'Région',
+      aliases: ['region', 'province', 'prefecture']
+    },
+    {
+      key: 'country',
+      label: 'Pays',
+      aliases: ['pays', 'country', 'nation']
+    },
+    {
+      key: 'latitude',
+      label: 'Latitude',
+      aliases: ['latitude', 'lat', 'gps_latitude']
+    },
+    {
+      key: 'longitude',
+      label: 'Longitude',
+      aliases: ['longitude', 'lon', 'lng', 'gps_longitude']
+    },
+    {
+      key: 'quantity',
+      label: 'Quantité',
+      aliases: [
+        'quantite', 'quantity', 'nombre', 'number',
+        'effectif', 'total'
+      ]
+    },
+    {
+      key: 'unit',
+      label: 'Unité',
+      aliases: ['unite', 'unit', 'unite_mesure']
+    },
+    {
+      key: 'amount',
+      label: 'Montant',
+      aliases: [
+        'montant', 'amount', 'cout', 'cost',
+        'budget', 'depense', 'expense'
+      ]
+    },
+    {
+      key: 'status',
+      label: 'Statut',
+      aliases: ['statut', 'status', 'etat', 'state']
+    },
+    {
+      key: 'activity',
+      label: 'Activité',
+      aliases: [
+        'activite', 'activity', 'intervention',
+        'action', 'operation'
+      ]
+    },
+    {
+      key: 'indicator',
+      label: 'Indicateur',
+      aliases: ['indicateur', 'indicator', 'kpi']
+    },
+    {
+      key: 'value',
+      label: 'Valeur',
+      aliases: [
+        'valeur', 'value', 'resultat',
+        'result', 'score'
+      ]
+    },
+    {
+      key: 'email',
+      label: 'Adresse e-mail',
+      aliases: ['email', 'e_mail', 'courriel', 'mail']
+    },
+    {
+      key: 'phone',
+      label: 'Téléphone',
+      aliases: [
+        'telephone', 'phone', 'mobile',
+        'numero_telephone', 'contact'
+      ]
+    },
+    {
+      key: 'source',
+      label: 'Source',
+      aliases: ['source', 'origine', 'data_source']
+    },
+    {
+      key: 'notes',
+      label: 'Observations / Commentaires',
+      aliases: [
+        'observation', 'observations', 'commentaire',
+        'comments', 'notes', 'remarques'
+      ]
+    }
+  ];
 
   function createId() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') {
@@ -87,6 +284,14 @@
       .toLowerCase();
   }
 
+  function normalizeHeader(value) {
+    return normalizeText(value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+  }
+
   function isEmpty(value) {
     return value === null ||
       value === undefined ||
@@ -133,12 +338,17 @@
       rows.push(row);
     }
 
+    if (quoted) {
+      throw new Error(
+        'Le fichier CSV semble contenir un champ entre guillemets non terminé.'
+      );
+    }
+
     return rows;
   }
 
   function detectDelimiter(text) {
     const firstLine = text.split(/\r?\n/)[0] || '';
-
     const delimiters = [';', ',', '\t', '|'];
 
     let selected = ',';
@@ -165,6 +375,29 @@
     return selected;
   }
 
+  function makeUniqueHeaders(values) {
+    const used = new Set();
+
+    return values.map((value, index) => {
+      let name = String(value == null ? '' : value).trim();
+
+      if (!name) {
+        name = 'colonne_' + (index + 1);
+      }
+
+      const original = name;
+      let suffix = 2;
+
+      while (used.has(name)) {
+        name = original + '_' + suffix;
+        suffix++;
+      }
+
+      used.add(name);
+      return name;
+    });
+  }
+
   function convertMatrixToObjects(matrix) {
     if (!Array.isArray(matrix) || matrix.length < 2) {
       throw new Error(
@@ -172,10 +405,7 @@
       );
     }
 
-    const headers = matrix[0].map((value, index) => {
-      const name = String(value == null ? '' : value).trim();
-      return name || 'colonne_' + (index + 1);
-    });
+    const headers = makeUniqueHeaders(matrix[0]);
 
     const rows = [];
 
@@ -324,7 +554,6 @@
 
     if (extension === 'xlsx' || extension === 'xls') {
       const XLSX = await loadXLSXLibrary();
-
       const buffer = await file.arrayBuffer();
 
       const workbook = XLSX.read(buffer, {
@@ -365,7 +594,7 @@
     if (!valid.length) return 'vide';
 
     const isBoolean = valid.every(value =>
-      /^(oui|non|yes|no|true|false|1|0)$/i.test(String(value).trim())
+      /^(oui|non|yes|no|true|false)$/i.test(String(value).trim())
     );
 
     if (isBoolean) return 'oui_non';
@@ -376,7 +605,8 @@
         .replace(/\s/g, '')
         .replace(',', '.');
 
-      return normalized !== '' && Number.isFinite(Number(normalized));
+      return normalized !== '' &&
+        Number.isFinite(Number(normalized));
     });
 
     if (isNumber) return 'numérique';
@@ -442,7 +672,7 @@
       )
     );
 
-    rowKeys.forEach((key, index) => {
+    rowKeys.forEach(key => {
       duplicateKeys.set(key, (duplicateKeys.get(key) || 0) + 1);
     });
 
@@ -479,6 +709,424 @@
         : 0
     };
   }
+
+  /*
+   * CORRESPONDANCE INTELLIGENTE
+   */
+
+  function findFieldDefinition(key) {
+    return FIELD_DICTIONARY.find(field => field.key === key) || null;
+  }
+
+  function getMappingSuggestion(header) {
+    const normalized = normalizeHeader(header);
+
+    if (!normalized) {
+      return {
+        target: '',
+        confidence: 'none',
+        score: 0
+      };
+    }
+
+    let best = null;
+
+    FIELD_DICTIONARY.forEach(field => {
+      const aliases = [field.key].concat(field.aliases);
+
+      aliases.forEach(alias => {
+        const normalizedAlias = normalizeHeader(alias);
+
+        if (!normalizedAlias) return;
+
+        let score = 0;
+
+        if (normalized === normalizedAlias) {
+          score = 100;
+        } else if (
+          normalized.includes(normalizedAlias) ||
+          normalizedAlias.includes(normalized)
+        ) {
+          score = 75;
+        } else {
+          const sourceTokens = normalized.split('_').filter(Boolean);
+          const aliasTokens = normalizedAlias.split('_').filter(Boolean);
+
+          const shared = sourceTokens.filter(token =>
+            aliasTokens.includes(token)
+          );
+
+          if (shared.length > 0) {
+            score = Math.round(
+              (shared.length / Math.max(sourceTokens.length, aliasTokens.length)) * 65
+            );
+          }
+        }
+
+        if (!best || score > best.score) {
+          best = {
+            target: field.key,
+            label: field.label,
+            confidence: score >= 95
+              ? 'high'
+              : score >= 55
+                ? 'medium'
+                : 'low',
+            score
+          };
+        }
+      });
+    });
+
+    if (!best || best.score < 55) {
+      return {
+        target: '',
+        label: '',
+        confidence: 'none',
+        score: 0
+      };
+    }
+
+    return best;
+  }
+
+  function initializeMappings() {
+    state.mappings = {};
+    state.mappingReviewed = false;
+
+    state.headers.forEach(header => {
+      const suggestion = getMappingSuggestion(header);
+
+      state.mappings[header] = {
+        sourceField: header,
+        target: suggestion.target,
+        customName: '',
+        suggestedTarget: suggestion.target,
+        confidence: suggestion.confidence,
+        score: suggestion.score,
+        status: 'proposed'
+      };
+    });
+  }
+
+  function updateMapping(header, target) {
+    const mapping = state.mappings[header];
+
+    if (!mapping) return;
+
+    mapping.target = target;
+    mapping.customName = '';
+
+    if (target === '__custom__') {
+      mapping.status = 'to_configure';
+    } else if (target === '') {
+      mapping.status = 'unmapped';
+    } else {
+      mapping.status = 'selected';
+    }
+
+    state.mappingReviewed = false;
+
+    const review = document.getElementById('imp-mapping-confirm');
+
+    if (review) review.checked = false;
+
+    updateSaveButton();
+  }
+
+  function updateCustomMapping(header, customName) {
+    const mapping = state.mappings[header];
+
+    if (!mapping) return;
+
+    mapping.customName = String(customName || '').trim();
+    mapping.status = mapping.customName
+      ? 'custom_selected'
+      : 'to_configure';
+
+    state.mappingReviewed = false;
+
+    const review = document.getElementById('imp-mapping-confirm');
+
+    if (review) review.checked = false;
+
+    updateSaveButton();
+  }
+
+  function getMappingLabel(mapping) {
+    if (!mapping) return 'Non associé';
+
+    if (mapping.target === '__custom__') {
+      return mapping.customName
+        ? 'Champ personnalisé : ' + mapping.customName
+        : 'Champ personnalisé à préciser';
+    }
+
+    if (!mapping.target) return 'Non associé';
+
+    const definition = findFieldDefinition(mapping.target);
+
+    return definition ? definition.label : mapping.target;
+  }
+
+  function getMappingStatusLabel(mapping) {
+    if (!mapping) return 'Non associé';
+
+    if (mapping.status === 'proposed') return 'Proposition automatique';
+    if (mapping.status === 'selected') return 'Choix utilisateur';
+    if (mapping.status === 'custom_selected') return 'Champ personnalisé';
+    if (mapping.status === 'to_configure') return 'À préciser';
+    if (mapping.status === 'unmapped') return 'Non associé';
+
+    return 'À examiner';
+  }
+
+  function renderMapping() {
+    const container = document.getElementById('imp-mapping');
+
+    if (!container || !state.headers.length) return;
+
+    const rows = state.headers.map(header => {
+      const mapping = state.mappings[header];
+      const suggestion = mapping.suggestedTarget;
+      const confidence = mapping.confidence;
+
+      const confidenceLabel = confidence === 'high'
+        ? 'Élevée'
+        : confidence === 'medium'
+          ? 'Moyenne'
+          : confidence === 'low'
+            ? 'Faible'
+            : 'Aucune';
+
+      const confidenceClass = confidence === 'high'
+        ? 'high'
+        : confidence === 'medium'
+          ? 'medium'
+          : 'low';
+
+      const options = FIELD_DICTIONARY.map(field => `
+        <option
+          value="${escapeHTML(field.key)}"
+          ${mapping.target === field.key ? 'selected' : ''}
+        >
+          ${escapeHTML(field.label)}
+        </option>
+      `).join('');
+
+      return `
+        <tr>
+          <td>
+            <strong>${escapeHTML(header)}</strong>
+            <div class="imp-muted">
+              ${escapeHTML(
+                state.analysis.columns.find(column => column.name === header)?.type || ''
+              )}
+            </div>
+          </td>
+          <td>
+            <select
+              class="imp-map-select"
+              data-header="${escapeHTML(header)}"
+            >
+              <option value="" ${!mapping.target ? 'selected' : ''}>
+                Ne pas associer
+              </option>
+              ${options}
+              <option
+                value="__custom__"
+                ${mapping.target === '__custom__' ? 'selected' : ''}
+              >
+                Champ personnalisé
+              </option>
+            </select>
+
+            <div
+              class="imp-custom-wrap"
+              data-custom-header="${escapeHTML(header)}"
+              style="${mapping.target === '__custom__' ? '' : 'display:none'}"
+            >
+              <input
+                type="text"
+                class="imp-custom-input"
+                data-header="${escapeHTML(header)}"
+                placeholder="Nom du champ personnalisé"
+                value="${escapeHTML(mapping.customName)}"
+              />
+            </div>
+          </td>
+          <td>
+            <span class="imp-confidence ${confidenceClass}">
+              ${confidenceLabel}
+            </span>
+            <div class="imp-muted">
+              ${mapping.score ? mapping.score + '/100' : 'Pas de proposition'}
+            </div>
+          </td>
+          <td>
+            <span class="imp-muted">
+              ${escapeHTML(getMappingStatusLabel(mapping))}
+            </span>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    const proposedCount = Object.values(state.mappings).filter(
+      mapping => mapping.suggestedTarget
+    ).length;
+
+    container.innerHTML = `
+      <div class="imp-card">
+        <div class="imp-title">Correspondance intelligente des champs</div>
+
+        <p class="imp-muted">
+          U-MEAL PRO compare les noms de colonnes à un dictionnaire
+          générique et propose des correspondances. Ces propositions
+          ne sont pas des validations et peuvent être modifiées.
+        </p>
+
+        <div class="imp-grid" style="margin:14px 0">
+          <div class="imp-stat">
+            <span class="imp-muted">Colonnes analysées</span>
+            <strong>${state.headers.length}</strong>
+          </div>
+          <div class="imp-stat">
+            <span class="imp-muted">Correspondances proposées</span>
+            <strong>${proposedCount}</strong>
+          </div>
+          <div class="imp-stat">
+            <span class="imp-muted">Colonnes non associées</span>
+            <strong>${state.headers.length - proposedCount}</strong>
+          </div>
+        </div>
+
+        <div class="imp-warning" style="margin-bottom:14px">
+          Une correspondance indique seulement que deux noms semblent
+          liés. Elle ne garantit pas que les contenus ont le même sens.
+          Vérifiez chaque proposition selon votre projet et vos données.
+        </div>
+
+        <div class="imp-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Colonne originale</th>
+                <th>Champ proposé ou choisi</th>
+                <th>Confiance de la proposition</th>
+                <th>État</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+
+        <p class="imp-muted" style="margin-top:12px">
+          Les colonnes non associées restent conservées dans les données
+          originales. Un champ personnalisé est une désignation libre :
+          il ne crée pas encore une définition officielle dans le système.
+        </p>
+
+        <label style="display:flex;gap:9px;align-items:flex-start;margin-top:16px">
+          <input
+            type="checkbox"
+            id="imp-mapping-confirm"
+            style="width:18px;min-height:18px"
+          />
+          <span>
+            J'ai examiné les correspondances proposées et je confirme
+            les choix affichés, y compris les colonnes laissées sans association.
+          </span>
+        </label>
+      </div>
+    `;
+
+    container.querySelectorAll('.imp-map-select').forEach(select => {
+      select.addEventListener('change', event => {
+        const header = event.target.dataset.header;
+        const target = event.target.value;
+
+        updateMapping(header, target);
+
+        const customWrap = container.querySelector(
+          '[data-custom-header="' + CSS.escape(header) + '"]'
+        );
+
+        if (customWrap) {
+          customWrap.style.display =
+            target === '__custom__' ? '' : 'none';
+        }
+
+        if (target === '__custom__') {
+          const customInput = customWrap &&
+            customWrap.querySelector('.imp-custom-input');
+
+          if (customInput) customInput.focus();
+        }
+
+        renderMapping();
+      });
+    });
+
+    container.querySelectorAll('.imp-custom-input').forEach(input => {
+      input.addEventListener('input', event => {
+        updateCustomMapping(
+          event.target.dataset.header,
+          event.target.value
+        );
+      });
+    });
+
+    const review = container.querySelector('#imp-mapping-confirm');
+
+    review.addEventListener('change', () => {
+      const customIncomplete = Object.values(state.mappings).some(
+        mapping =>
+          mapping.target === '__custom__' &&
+          !mapping.customName.trim()
+      );
+
+      if (review.checked && customIncomplete) {
+        review.checked = false;
+
+        notify(
+          'Précisez le nom de chaque champ personnalisé avant de confirmer.',
+          'warning'
+        );
+
+        return;
+      }
+
+      state.mappingReviewed = review.checked;
+      updateSaveButton();
+    });
+  }
+
+  function getMappingsForStorage() {
+    return state.headers.map(header => {
+      const mapping = state.mappings[header] || {};
+
+      return {
+        sourceField: header,
+        targetField: mapping.target === '__custom__'
+          ? ''
+          : mapping.target || '',
+        customFieldName: mapping.target === '__custom__'
+          ? mapping.customName
+          : '',
+        displayLabel: getMappingLabel(mapping),
+        suggestedTarget: mapping.suggestedTarget || '',
+        confidence: mapping.confidence || 'none',
+        confidenceScore: mapping.score || 0,
+        decisionStatus: mapping.status || 'unmapped',
+        humanReviewed: state.mappingReviewed
+      };
+    });
+  }
+
+  /*
+   * INTERFACE
+   */
 
   function renderStyles() {
     if (document.getElementById('umeal-import-styles')) return;
@@ -537,6 +1185,11 @@
         background:var(--input-bg,#fff);
         color:var(--text-color,inherit);
       }
+      .umeal-import input[type="checkbox"] {
+        width:18px;
+        min-height:18px;
+        flex:0 0 18px;
+      }
       .umeal-import .imp-button {
         border:0;
         border-radius:8px;
@@ -576,6 +1229,7 @@
         text-align:left;
         max-width:240px;
         overflow-wrap:anywhere;
+        vertical-align:top;
       }
       .umeal-import th {
         background:#f1f5f9;
@@ -606,6 +1260,28 @@
         text-align:center;
       }
       .umeal-import .imp-hidden { display:none; }
+      .umeal-import .imp-confidence {
+        display:inline-block;
+        padding:4px 8px;
+        border-radius:6px;
+        font-weight:700;
+        font-size:11px;
+      }
+      .umeal-import .imp-confidence.high {
+        background:#edf5ed;
+        color:#285328;
+      }
+      .umeal-import .imp-confidence.medium {
+        background:#f8f3ed;
+        color:#79502F;
+      }
+      .umeal-import .imp-confidence.low {
+        background:#f1f5f9;
+        color:#475569;
+      }
+      .umeal-import .imp-custom-wrap {
+        margin-top:8px;
+      }
       @media(max-width:600px) {
         .umeal-import .imp-card { padding:13px; }
         .umeal-import .imp-actions { flex-direction:column; }
@@ -637,9 +1313,11 @@
 
     return projects.filter(project => {
       const projectOrg =
-        project.orgId || project.organization_id || project.organizationId;
+        project.orgId ||
+        project.organization_id ||
+        project.organizationId;
 
-      return !orgId || projectOrg === orgId;
+      return !orgId || !projectOrg || projectOrg === orgId;
     });
   }
 
@@ -761,19 +1439,47 @@
     renderPreview();
   }
 
+  function updateSaveButton() {
+    const saveButton = document.getElementById('imp-save');
+    const confirmInput = document.getElementById('imp-confirm');
+
+    if (!saveButton) return;
+
+    saveButton.disabled = !(
+      state.rows.length &&
+      state.analysis &&
+      state.mappingReviewed &&
+      confirmInput &&
+      confirmInput.checked &&
+      !state.importing
+    );
+  }
+
   function resetAnalysis() {
     state.rows = [];
     state.headers = [];
     state.analysis = null;
     state.file = null;
+    state.fileName = '';
+    state.format = '';
+    state.mappings = {};
+    state.mappingReviewed = false;
 
     const preview = document.getElementById('imp-preview');
     const analysis = document.getElementById('imp-analysis');
+    const mapping = document.getElementById('imp-mapping');
     const fileInput = document.getElementById('imp-file');
+    const confirmInput = document.getElementById('imp-confirm');
+    const mappingConfirm = document.getElementById('imp-mapping-confirm');
+    const saveButton = document.getElementById('imp-save');
 
     if (preview) preview.innerHTML = '';
     if (analysis) analysis.innerHTML = '';
+    if (mapping) mapping.innerHTML = '';
     if (fileInput) fileInput.value = '';
+    if (confirmInput) confirmInput.checked = false;
+    if (mappingConfirm) mappingConfirm.checked = false;
+    if (saveButton) saveButton.disabled = true;
   }
 
   async function analyzeSelectedFile() {
@@ -811,12 +1517,19 @@
         throw new Error('Le fichier ne contient aucune donnée.');
       }
 
+      if (!result.headers.length) {
+        throw new Error('Aucune colonne exploitable détectée.');
+      }
+
       state.headers = result.headers;
       state.rows = result.rows;
       state.analysis = analyzeData(result.rows, result.headers);
       state.format = result.format;
 
+      initializeMappings();
+
       renderAnalysis();
+      renderMapping();
 
       notify(
         'Analyse terminée : ' +
@@ -852,9 +1565,31 @@
     const sourceInput = document.getElementById('imp-source');
     const confirmInput = document.getElementById('imp-confirm');
 
+    if (!state.mappingReviewed) {
+      notify(
+        'Veuillez examiner et confirmer les correspondances des champs.',
+        'warning'
+      );
+      return;
+    }
+
     if (!confirmInput || !confirmInput.checked) {
       notify(
-        'Veuillez confirmer que vous souhaitez enregistrer ces données pour vérification.',
+        'Veuillez confirmer l’enregistrement des données pour vérification.',
+        'warning'
+      );
+      return;
+    }
+
+    const customIncomplete = Object.values(state.mappings).some(
+      mapping =>
+        mapping.target === '__custom__' &&
+        !mapping.customName.trim()
+    );
+
+    if (customIncomplete) {
+      notify(
+        'Certains champs personnalisés ne sont pas encore renseignés.',
         'warning'
       );
       return;
@@ -863,21 +1598,27 @@
     const button = document.getElementById('imp-save');
 
     state.importing = true;
+    updateSaveButton();
 
     if (button) {
       button.disabled = true;
       button.textContent = 'Enregistrement...';
     }
 
+    let importId = '';
+    let savedRows = 0;
+    let batchSaved = false;
+
     try {
       if (typeof UM.save !== 'function') {
         throw new Error('Le moteur de sauvegarde local est indisponible.');
       }
 
-      const importId = createId();
-      const now = new Date().toISOString();
+      importId = createId();
 
+      const now = new Date().toISOString();
       const user = typeof UM.user === 'function' ? UM.user() : null;
+      const mappings = getMappingsForStorage();
 
       const batch = {
         id: importId,
@@ -893,15 +1634,20 @@
         importedAt: now,
         importedBy: user ? user.id || user.email || '' : '',
         rowCount: state.rows.length,
+        savedRowCount: 0,
         columnCount: state.headers.length,
         headers: state.headers.slice(),
         analysis: state.analysis,
-        validationStatus: 'pending_review',
+        fieldMappings: mappings,
+        mappingStatus: 'human_confirmed',
+        mappingReviewedAt: now,
+        validationStatus: 'saving',
         validated: false,
         createdAt: now
       };
 
       await UM.save('records', batch);
+      batchSaved = true;
 
       for (let index = 0; index < state.rows.length; index++) {
         const raw = state.rows[index];
@@ -910,6 +1656,7 @@
           id: createId(),
           recordType: 'imported_record',
           module: 'universal_import',
+          moduleVersion: MODULE_VERSION,
           orgId,
           organization_id: orgId,
           projectId: projectInput ? projectInput.value : '',
@@ -926,7 +1673,14 @@
         };
 
         await UM.save('records', record);
+        savedRows++;
       }
+
+      batch.savedRowCount = savedRows;
+      batch.validationStatus = 'pending_review';
+      batch.completedAt = new Date().toISOString();
+
+      await UM.save('records', batch);
 
       const success = document.getElementById('imp-result');
 
@@ -935,7 +1689,8 @@
           <div class="imp-success">
             <strong>Importation enregistrée pour vérification.</strong>
             <br>Identifiant : ${escapeHTML(importId)}
-            <br>${state.rows.length} ligne(s) conservée(s).
+            <br>${savedRows} ligne(s) conservée(s).
+            <br>${mappings.length} correspondance(s) examinée(s).
             <br>Statut : En attente de validation humaine.
             <br>Les données ne sont pas encore intégrées aux indicateurs.
           </div>
@@ -945,21 +1700,60 @@
       notify('Importation conservée pour vérification.', 'success');
 
       confirmInput.checked = false;
+      state.mappingReviewed = false;
+
+      const mappingConfirm = document.getElementById('imp-mapping-confirm');
+
+      if (mappingConfirm) mappingConfirm.checked = false;
+
+      updateSaveButton();
     } catch (error) {
       console.error('U-MEAL PRO sauvegarde importation:', error);
 
-      notify(
-        'Erreur pendant l’enregistrement : ' +
-        (error.message || 'erreur inconnue.'),
-        'error'
-      );
+      if (batchSaved && importId) {
+        try {
+          await UM.save('records', {
+            id: importId,
+            recordType: 'import_batch',
+            module: 'universal_import',
+            orgId,
+            organization_id: orgId,
+            validationStatus: 'partial_error',
+            savedRowCount: savedRows,
+            expectedRowCount: state.rows.length,
+            lastError: String(error.message || 'Erreur inconnue'),
+            updatedAt: new Date().toISOString()
+          });
+        } catch (updateError) {
+          console.error(
+            'U-MEAL PRO : impossible de mettre à jour le statut du lot.',
+            updateError
+          );
+        }
+      }
+
+      if (savedRows > 0) {
+        notify(
+          'Enregistrement incomplet : ' + savedRows +
+          ' ligne(s) sur ' + state.rows.length +
+          ' ont été conservées. Le lot est signalé comme incomplet.',
+          'error'
+        );
+      } else {
+        notify(
+          'Erreur pendant l’enregistrement : ' +
+          (error.message || 'erreur inconnue.'),
+          'error'
+        );
+      }
     } finally {
       state.importing = false;
 
       if (button) {
-        button.disabled = false;
         button.textContent = 'Enregistrer pour validation';
       }
+
+      updateSaveButton();
     }
   }
 
@@ -976,8 +1770,9 @@
         <div class="imp-title">Moteur universel d'importation</div>
         <p class="imp-muted">
           Importez des données issues de KoboToolbox, ODK, Excel,
-          CSV ou JSON. U-MEAL PRO analyse leur structure et propose
-          un premier diagnostic sans modifier les données originales.
+          CSV ou JSON. U-MEAL PRO analyse leur structure, examine
+          leur qualité et propose des correspondances de champs,
+          sans modifier les données originales.
         </p>
       </div>
 
@@ -1035,14 +1830,15 @@
 
       <div id="imp-analysis"></div>
       <div id="imp-preview"></div>
+      <div id="imp-mapping"></div>
 
       <div class="imp-card">
-        <div class="imp-title">3. Vérification humaine</div>
+        <div class="imp-title">4. Vérification humaine des données</div>
 
         <div class="imp-warning">
-          L'analyse automatique ne constitue pas une validation.
-          Examinez les colonnes, les valeurs manquantes et les doublons
-          avant de conserver les données.
+          L'analyse automatique et les propositions de correspondance
+          ne constituent pas une validation des données. Examinez
+          les résultats avant de les conserver.
         </div>
 
         <p style="margin-top:14px">
@@ -1074,10 +1870,12 @@
       </div>
 
       <div class="imp-card">
-        <div class="imp-title">4. Protection et traçabilité</div>
+        <div class="imp-title">5. Protection et traçabilité</div>
         <ul class="imp-muted">
           <li>Les données sources sont conservées sans correction automatique.</li>
-          <li>Chaque ligne est associée à son importation.</li>
+          <li>Les noms originaux des colonnes sont conservés.</li>
+          <li>Les correspondances proposées et les décisions humaines sont enregistrées.</li>
+          <li>Chaque ligne est associée à son lot d'importation.</li>
           <li>Les données sont enregistrées localement dans IndexedDB.</li>
           <li>Le statut initial est « En attente de validation ».</li>
           <li>Aucun indicateur officiel n'est calculé à cette étape.</li>
@@ -1104,11 +1902,7 @@
       notify('Analyse réinitialisée.', 'info');
     });
 
-    confirmInput.addEventListener('change', () => {
-      saveButton.disabled = !confirmInput.checked ||
-        !state.rows.length ||
-        state.importing;
-    });
+    confirmInput.addEventListener('change', updateSaveButton);
 
     saveButton.addEventListener('click', saveImportForValidation);
 
@@ -1118,8 +1912,6 @@
       const result = document.getElementById('imp-result');
 
       if (result) result.innerHTML = '';
-
-      saveButton.disabled = true;
     });
 
     return container;
@@ -1131,7 +1923,15 @@
     version: MODULE_VERSION,
     analyze: analyzeData,
     readFile,
-    reset: resetAnalysis
+    reset: resetAnalysis,
+    suggestMapping: getMappingSuggestion,
+    getFieldDictionary: function () {
+      return FIELD_DICTIONARY.map(field => ({
+        key: field.key,
+        label: field.label,
+        aliases: field.aliases.slice()
+      }));
+    }
   };
 
   console.info(
