@@ -3,7 +3,7 @@
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.4
+   Version 5.5
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
@@ -12,7 +12,7 @@
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
    RENDU SYNCHRONE ET ASYNCHRONE
    IDENTITE VISUELLE PWA
-   ICONE AGRANDIE SUR L'ECRAN DE CONNEXION
+   EMBLEME MEAL DANS L'IDENTITE PRINCIPALE
    ===================================================== */
 
 (function () {
@@ -311,8 +311,9 @@
 
     clearApp();
 
-    // Icône officielle U-MEAL PRO.
-    // Dimensions agrandies : 112 x 112 pixels.
+    // Icône de connexion conservée.
+    // Le nouvel emblème MEAL sera utilisé
+    // dans l'identité principale de l'application.
 
     const loginIcon = h(
       'img',
@@ -326,9 +327,6 @@
         decoding: 'async'
       }
     );
-
-    // Si l'image ne peut pas être chargée,
-    // elle est masquée sans bloquer la connexion.
 
     addEvent(loginIcon, 'error', function () {
       console.error(
@@ -345,7 +343,6 @@
         autocomplete: 'on'
       },
 
-      // Icône agrandie au-dessus du formulaire.
       loginIcon,
 
       h('h1', null, 'U-MEAL PRO'),
@@ -915,19 +912,20 @@
     );
 
     // ----------------------------------------------
-    // IDENTITE VISUELLE U-MEAL PRO
-    // L'icone applicative est distincte du logo AP2MD.
+    // IDENTITE VISUELLE PRINCIPALE U-MEAL PRO
+    // NOUVEL EMBLEME MEAL EN HAUT A GAUCHE
     // ----------------------------------------------
 
     const brandImage = h(
       'img',
       {
         className: 'brand-symbol-image',
-        src: './icon-192.png',
-        alt: 'Icône de U-MEAL PRO',
-        width: 48,
-        height: 48,
-        loading: 'eager'
+        src: './icon-512.png',
+        alt: 'Emblème Suivi-Évaluation, Redevabilité et Apprentissage de U-MEAL PRO',
+        width: 64,
+        height: 64,
+        loading: 'eager',
+        decoding: 'async'
       }
     );
 
@@ -974,7 +972,7 @@
         h(
           'small',
           null,
-          'Version 5.4'
+          'Version 5.5'
         )
       )
     );
@@ -1008,14 +1006,14 @@
     app.appendChild(layout);
 
     // ----------------------------------------------
-    // VERIFICATION DU CHARGEMENT DE L'ICONE
+    // VERIFICATION DU CHARGEMENT DE L'EMBLEME
     // ----------------------------------------------
 
     brandImage.addEventListener(
       'error',
       function () {
         console.error(
-          'U-MEAL PRO : icône introuvable : ./icon-192.png'
+          'U-MEAL PRO : emblème introuvable : ./icon-512.png'
         );
 
         brandSymbol.classList.add(
@@ -1052,8 +1050,6 @@
       return;
     }
 
-    // AFFICHAGE TEMPORAIRE PENDANT LE CHARGEMENT
-
     content.appendChild(
       h(
         'div',
@@ -1072,20 +1068,6 @@
     );
 
     try {
-      /*
-       * COMPATIBILITE DES MOTEURS :
-       *
-       * 1. Anciennes pages :
-       *    Elles remplissent directement content.
-       *
-       * 2. Pages autonomes synchrones :
-       *    Elles retournent un élément HTML.
-       *
-       * 3. Pages autonomes asynchrones :
-       *    Elles retournent une Promise contenant
-       *    un élément HTML.
-       */
-
       const result = await renderPage(content);
 
       if (renderId !== rendering) {
@@ -1238,8 +1220,7 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.4 chargée.'
+    'U-MEAL PRO : application principale version 5.5 chargée.'
   );
 
 })();
-
