@@ -3,7 +3,7 @@
 /* =====================================================
    U-MEAL PRO
    SERVICE WORKER
-   Version 8.0
+   Version 9.0
    Cache intelligent, mises à jour et mode hors connexion
    ===================================================== */
 
@@ -12,7 +12,7 @@
    1. CONFIGURATION
    ===================================================== */
 
-const CACHE_NAME = 'umeal-pro-v8';
+const CACHE_NAME = 'umeal-pro-v9';
 
 const APP_FILES = [
   './',
@@ -24,6 +24,7 @@ const APP_FILES = [
   './ui.js',
   './pages.js',
   './dashboard.js',
+  './cartography.js',
   './app.js',
   './manifest.webmanifest'
 ];
@@ -135,7 +136,7 @@ self.addEventListener('activate', event => {
       await self.clients.claim();
 
       console.info(
-        'U-MEAL PRO : service worker v8.0 activé.'
+        'U-MEAL PRO : service worker v9.0 activé.'
       );
     })()
   );
@@ -399,5 +400,5 @@ self.addEventListener('fetch', event => {
 
 /* =====================================================
    FIN DU SERVICE WORKER
-   U-MEAL PRO VERSION 8.0
+   U-MEAL PRO VERSION 9.0
    ===================================================== */
