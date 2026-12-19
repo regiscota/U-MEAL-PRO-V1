@@ -1,14 +1,16 @@
 
+
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.1
+   Version 5.2
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
    Compatible importation.js 1.1+
    Compatible qualite.js 1.0+
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
+   RENDU SYNCHRONE ET ASYNCHRONE
    ===================================================== */
 
 (function () {
@@ -160,16 +162,6 @@
   // ==================================================
   // 2. REGISTRE DES PAGES
   // ==================================================
-
-  /*
-   * Certaines pages sont des objets :
-   * UM.pages.projets = { title, render }
-   *
-   * Certains moteurs sont des fonctions :
-   * UM.pages.importation = renderImportationPage
-   *
-   * Cette version accepte les deux formats.
-   */
 
   const pageLabels = {
     accueil: 'Accueil',
@@ -921,7 +913,7 @@
         h(
           'small',
           null,
-          'Version 5.1'
+          'Version 5.2'
         )
       )
     );
@@ -954,13 +946,12 @@
 
     app.appendChild(layout);
 
-    // Vérification de la page demandée.
-
     if (!isPageAvailable(currentPage)) {
       currentPage = 'accueil';
     }
 
     const page = UM.pages[currentPage];
+
     const pageTitle = getPageTitle(
       currentPage,
       page
@@ -1001,25 +992,45 @@
 
     try {
       /*
-       * Compatibilité :
-       * - anciennes pages : page.render(content)
-       * - moteurs autonomes : page(content)
+       * COMPATIBILITE DES MOTEURS :
+       *
+       * 1. Anciennes pages :
+       *    Elles remplissent directement content.
+       *
+       * 2. Pages autonomes synchrones :
+       *    Elles retournent un élément HTML.
+       *
+       * 3. Pages autonomes asynchrones :
+       *    Elles retournent une Promise contenant
+       *    un élément HTML.
+       *
+       * Le moteur qualité appartient au troisième cas.
        */
 
-      const result = renderPage(content);
+      const result = await renderPage(content);
 
-      if (
-        result &&
-        typeof result.then === 'function'
-      ) {
-        await result;
-      }
-
-      // Empêche un ancien rendu de perturber
+      // Empêcher un ancien chargement de remplacer
       // une navigation plus récente.
 
       if (renderId !== rendering) {
         return;
+      }
+
+      /*
+       * CORRECTION PRINCIPALE :
+       * Si le moteur retourne un élément HTML,
+       * celui-ci remplace le message de chargement.
+       *
+       * Si le moteur a déjà rempli content lui-même,
+       * aucun remplacement supplémentaire n'est fait.
+       */
+
+      if (
+        result &&
+        result !== content &&
+        typeof result.nodeType === 'number'
+      ) {
+        content.replaceChildren(result);
       }
 
       closeMobileMenu();
@@ -1160,7 +1171,7 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.1 chargée.'
+    'U-MEAL PRO : application principale version 5.2 chargée.'
   );
 
 })();
