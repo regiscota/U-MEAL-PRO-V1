@@ -1,9 +1,10 @@
 
 
+
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.5
+   Version 5.6
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
@@ -12,7 +13,7 @@
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
    RENDU SYNCHRONE ET ASYNCHRONE
    IDENTITE VISUELLE PWA
-   EMBLEME MEAL DANS L'IDENTITE PRINCIPALE
+   EMBLEME MEAL AGRANDI
    ===================================================== */
 
 (function () {
@@ -311,9 +312,8 @@
 
     clearApp();
 
-    // Icône de connexion conservée.
-    // Le nouvel emblème MEAL sera utilisé
-    // dans l'identité principale de l'application.
+    // Icône officielle U-MEAL PRO agrandie.
+    // Dimensions : 160 x 160 pixels.
 
     const loginIcon = h(
       'img',
@@ -321,12 +321,22 @@
         className: 'login-brand-icon',
         src: './icon-192.png',
         alt: 'Icône officielle de U-MEAL PRO',
-        width: 112,
-        height: 112,
+        width: 160,
+        height: 160,
         loading: 'eager',
         decoding: 'async'
       }
     );
+
+    // Dimensions explicites pour éviter
+    // une réduction par les anciennes règles CSS.
+
+    loginIcon.style.width = '160px';
+    loginIcon.style.height = '160px';
+    loginIcon.style.maxWidth = '100%';
+    loginIcon.style.objectFit = 'contain';
+    loginIcon.style.display = 'block';
+    loginIcon.style.margin = '0 auto 16px';
 
     addEvent(loginIcon, 'error', function () {
       console.error(
@@ -913,7 +923,7 @@
 
     // ----------------------------------------------
     // IDENTITE VISUELLE PRINCIPALE U-MEAL PRO
-    // NOUVEL EMBLEME MEAL EN HAUT A GAUCHE
+    // EMBLEME MEAL AGRANDI : 80 X 80 PIXELS
     // ----------------------------------------------
 
     const brandImage = h(
@@ -922,12 +932,23 @@
         className: 'brand-symbol-image',
         src: './icon-512.png',
         alt: 'Emblème Suivi-Évaluation, Redevabilité et Apprentissage de U-MEAL PRO',
-        width: 64,
-        height: 64,
+        width: 80,
+        height: 80,
         loading: 'eager',
         decoding: 'async'
       }
     );
+
+    // Dimensions explicites pour garantir
+    // un affichage agrandi de l'emblème.
+
+    brandImage.style.width = '80px';
+    brandImage.style.height = '80px';
+    brandImage.style.minWidth = '80px';
+    brandImage.style.minHeight = '80px';
+    brandImage.style.maxWidth = '80px';
+    brandImage.style.objectFit = 'contain';
+    brandImage.style.flexShrink = '0';
 
     const brandSymbol = h(
       'div',
@@ -972,7 +993,7 @@
         h(
           'small',
           null,
-          'Version 5.5'
+          'Version 5.6'
         )
       )
     );
@@ -1220,7 +1241,7 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.5 chargée.'
+    'U-MEAL PRO : application principale version 5.6 chargée.'
   );
 
 })();
