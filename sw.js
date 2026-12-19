@@ -5,9 +5,10 @@
 /* =====================================================
    U-MEAL PRO
    SERVICE WORKER
-   Version 11.0
+   Version 12.0
    Cache intelligent, mises à jour et mode hors connexion
-   Intégration importation universelle et contrôle qualité
+   Importation universelle et contrôle qualité
+   Compatible GitHub Pages et sous-dossiers
    ===================================================== */
 
 
@@ -15,7 +16,16 @@
    1. CONFIGURATION
    ===================================================== */
 
-const CACHE_NAME = 'umeal-pro-v11';
+const CACHE_NAME = 'umeal-pro-v12';
+
+// Adresse de base réelle de l'application.
+// Compatible avec GitHub Pages et ses sous-dossiers.
+const APP_BASE_URL = self.registration.scope;
+
+const INDEX_URL = new URL(
+  'index.html',
+  APP_BASE_URL
+).href;
 
 const APP_FILES = [
   './',
@@ -44,6 +54,11 @@ const OPTIONAL_FILES = [
    2. OUTILS
    ===================================================== */
 
+function getAppUrl(file) {
+  return new URL(file, APP_BASE_URL).href;
+}
+
+
 function isCacheable(response) {
   return (
     response &&
@@ -54,22 +69,34 @@ function isCacheable(response) {
 
 
 async function cacheResource(cache, file) {
+  const resourceUrl = getAppUrl(file);
+
   try {
-    const response = await fetch(file, {
+    const response = await fetch(resourceUrl, {
       cache: 'no-cache'
     });
 
     if (isCacheable(response)) {
-      await cache.put(file, response.clone());
+      await cache.put(
+        resourceUrl,
+        response.clone()
+      );
+
       return true;
     }
+
+    console.warn(
+      'U-MEAL PRO : ressource non mise en cache :',
+      resourceUrl,
+      response.status
+    );
 
     return false;
 
   } catch (error) {
     console.warn(
       'U-MEAL PRO : ressource non disponible :',
-      file
+      resourceUrl
     );
 
     return false;
@@ -106,14 +133,14 @@ self.addEventListener('install', event => {
         );
       }
 
-      // Les icônes restent facultatives.
+      // Les icônes sont mises en cache séparément.
       await Promise.all(
         OPTIONAL_FILES.map(file =>
           cacheResource(cache, file)
         )
       );
 
-      // Active rapidement la nouvelle version.
+      // Activation rapide de la nouvelle version.
       await self.skipWaiting();
     })()
   );
@@ -129,19 +156,23 @@ self.addEventListener('activate', event => {
     (async () => {
       const cacheNames = await caches.keys();
 
+      // Supprime uniquement les anciens caches U-MEAL PRO.
+      // Aucune suppression des données IndexedDB ou Supabase.
       await Promise.all(
         cacheNames
           .filter(name =>
             name.startsWith('umeal-pro-') &&
             name !== CACHE_NAME
           )
-          .map(name => caches.delete(name))
+          .map(name =>
+            caches.delete(name)
+          )
       );
 
       await self.clients.claim();
 
       console.info(
-        'U-MEAL PRO : service worker v11.0 activé.'
+        'U-MEAL PRO : service worker v12.0 activé.'
       );
     })()
   );
@@ -237,7 +268,11 @@ async function handleNavigation(request) {
     if (isCacheable(response)) {
       const cache = await caches.open(CACHE_NAME);
 
-      await cache.put('./index.html', response.clone());
+      // Conserve la page d'accueil comme solution hors ligne.
+      await cache.put(
+        INDEX_URL,
+        response.clone()
+      );
     }
 
     return response;
@@ -245,7 +280,7 @@ async function handleNavigation(request) {
   } catch (error) {
     const cache = await caches.open(CACHE_NAME);
 
-    const cachedPage = await cache.match('./index.html');
+    const cachedPage = await cache.match(INDEX_URL);
 
     if (cachedPage) {
       return cachedPage;
@@ -269,7 +304,10 @@ async function handleNetworkFirst(request) {
     });
 
     if (isCacheable(response)) {
-      await cache.put(request, response.clone());
+      await cache.put(
+        request,
+        response.clone()
+      );
     }
 
     return response;
@@ -301,7 +339,15 @@ async function handleNetworkFirst(request) {
 async function handleCacheFirst(request) {
   const cache = await caches.open(CACHE_NAME);
 
-  const cachedResponse = await cache.match(request);
+  // Recherche normale puis sans paramètres d'URL.
+  let cachedResponse = await cache.match(request);
+
+  if (!cachedResponse) {
+    cachedResponse = await cache.match(
+      request,
+      { ignoreSearch: true }
+    );
+  }
 
   if (cachedResponse) {
     return cachedResponse;
@@ -311,7 +357,10 @@ async function handleCacheFirst(request) {
     const response = await fetch(request);
 
     if (isCacheable(response)) {
-      await cache.put(request, response.clone());
+      await cache.put(
+        request,
+        response.clone()
+      );
     }
 
     return response;
@@ -369,23 +418,24 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Ressources statiques.
+  // JavaScript et CSS.
   const isScriptOrStyle =
     request.destination === 'script' ||
     request.destination === 'style' ||
     /\.(js|css)$/i.test(url.pathname);
 
+  // Images et icônes.
   const isImage =
     request.destination === 'image' ||
     /\.(png|jpg|jpeg|svg|webp|ico)$/i.test(url.pathname);
 
+  // Polices et manifeste.
   const isOtherStatic =
     request.destination === 'font' ||
     request.destination === 'manifest' ||
     /\.(woff2?|ttf|webmanifest)$/i.test(url.pathname);
 
-  // JavaScript et CSS : priorité au réseau.
-  // Cela permet de récupérer les dernières versions.
+  // JavaScript, CSS et manifeste : priorité au réseau.
   if (isScriptOrStyle || isOtherStatic) {
     event.respondWith(
       handleNetworkFirst(request)
@@ -405,6 +455,7 @@ self.addEventListener('fetch', event => {
 
 /* =====================================================
    FIN DU SERVICE WORKER
-   U-MEAL PRO VERSION 11.0
+   U-MEAL PRO VERSION 12.0
    ===================================================== */
+
 
