@@ -1,16 +1,21 @@
 
 
+
 /* =========================================================
    U-MEAL PRO
    TABLEAU DE BORD PROFESSIONNEL MEAL
-   Version 1.2
-   Compatible avec core.js 7.0
-   Compatible avec pages.js 5.0
+   Version 1.3
+   Compatible avec core.js 7.1
+   Compatible avec pages.js 5.1
 
-   CORRECTION :
-   - Suppression de l'emblème dans le tableau de bord
-   - Identité visuelle conservée dans app.js
-   - Conservation des graphiques et fonctions existantes
+   CORRECTIONS :
+   - Filtrage correct des projets par leur propre ID
+   - Filtrage des données liées au projet sélectionné
+   - Actualisation des filtres sans recharger les données
+   - Comptages présentés comme des enregistrements
+   - Gestion plus claire des données indisponibles
+   - Conservation des raccourcis de navigation
+   - Conservation du tableau de bord sans emblème
    - Adaptation ordinateur et téléphone
    ========================================================= */
 
@@ -47,12 +52,16 @@
     indicators: []
   };
 
+  let dashboardLoadErrors = [];
+
   let activeFilters = {
     project: 'all',
     region: 'all',
     from: '',
     to: ''
   };
+
+  let renderToken = 0;
 
   /* =====================================================
      1. OUTILS GENERAUX
@@ -66,9 +75,18 @@
         node.className = value;
       } else if (key === 'textContent') {
         node.textContent = value;
-      } else if (key.startsWith('on') && typeof value === 'function') {
-        node.addEventListener(key.slice(2).toLowerCase(), value);
-      } else if (value !== null && value !== undefined) {
+      } else if (
+        key.startsWith('on') &&
+        typeof value === 'function'
+      ) {
+        node.addEventListener(
+          key.slice(2).toLowerCase(),
+          value
+        );
+      } else if (
+        value !== null &&
+        value !== undefined
+      ) {
         node.setAttribute(key, String(value));
       }
     });
@@ -76,8 +94,13 @@
     (children || []).forEach(child => {
       if (child instanceof Node) {
         node.appendChild(child);
-      } else if (child !== null && child !== undefined) {
-        node.appendChild(document.createTextNode(String(child)));
+      } else if (
+        child !== null &&
+        child !== undefined
+      ) {
+        node.appendChild(
+          document.createTextNode(String(child))
+        );
       }
     });
 
@@ -85,7 +108,11 @@
   }
 
   function text(value, fallback) {
-    if (value === null || value === undefined || value === '') {
+    if (
+      value === null ||
+      value === undefined ||
+      value === ''
+    ) {
       return fallback || 'Non renseigné';
     }
 
@@ -93,7 +120,9 @@
   }
 
   function number(value) {
-    return new Intl.NumberFormat('fr-FR').format(value || 0);
+    return new Intl.NumberFormat('fr-FR').format(
+      Number(value) || 0
+    );
   }
 
   function dateValue(row) {
@@ -107,24 +136,42 @@
   }
 
   function rowOrganizationId(row) {
-    return row.organization_id || row.orgId || null;
+    return (
+      row.organization_id ||
+      row.organizationId ||
+      row.orgId ||
+      null
+    );
   }
 
   function rowProjectId(row) {
-    return row.project_id || row.projectId || null;
+    return (
+      row.project_id ||
+      row.projectId ||
+      null
+    );
   }
 
   function rowRegion(row) {
-    return row.region || row.prefecture || row.locality || '';
+    return (
+      row.region ||
+      row.prefecture ||
+      row.locality ||
+      row.localite ||
+      ''
+    );
   }
 
   function belongsToOrganization(row, organizationId) {
-    return !organizationId ||
-      rowOrganizationId(row) === organizationId;
+    return (
+      rowOrganizationId(row) === organizationId
+    );
   }
 
   function formatDate(value) {
-    if (!value) return 'Date non renseignée';
+    if (!value) {
+      return 'Date non renseignée';
+    }
 
     const date = new Date(value);
 
@@ -138,10 +185,22 @@
   function uniqueValues(values) {
     return [...new Set(
       values
-        .filter(Boolean)
+        .filter(value =>
+          value !== null &&
+          value !== undefined &&
+          value !== ''
+        )
         .map(value => String(value).trim())
         .filter(Boolean)
     )].sort((a, b) => a.localeCompare(b, 'fr'));
+  }
+
+  function normalizeLabel(value) {
+    return String(value || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
   }
 
   /* =====================================================
@@ -149,7 +208,9 @@
      ===================================================== */
 
   function addStyles() {
-    if (document.getElementById(STYLE_ID)) return;
+    if (document.getElementById(STYLE_ID)) {
+      return;
+    }
 
     const style = document.createElement('style');
     style.id = STYLE_ID;
@@ -187,7 +248,8 @@
 
       .um-dash-filters {
         display: grid;
-        grid-template-columns: repeat(4, minmax(140px, 1fr)) auto;
+        grid-template-columns:
+          repeat(4, minmax(140px, 1fr)) auto;
         gap: 12px;
         background: ${COLORS.white};
         border: 1px solid ${COLORS.border};
@@ -231,6 +293,10 @@
         cursor: pointer;
         font-size: 12px;
         font-weight: 700;
+      }
+
+      .um-dash-reset:hover {
+        background: #285428;
       }
 
       .um-dash-kpis {
@@ -292,6 +358,11 @@
         border-radius: 13px;
         padding: 18px;
         min-width: 0;
+        margin-bottom: 18px;
+      }
+
+      .um-dash-grid .um-dash-panel {
+        margin-bottom: 0;
       }
 
       .um-dash-panel h3 {
@@ -341,6 +412,7 @@
         height: 9px;
         border-radius: 50%;
         display: inline-block;
+        flex-shrink: 0;
       }
 
       .um-dash-table-wrap {
@@ -365,16 +437,6 @@
         color: ${COLORS.muted};
         font-size: 10px;
         text-transform: uppercase;
-      }
-
-      .um-dash-badge {
-        display: inline-block;
-        border-radius: 20px;
-        padding: 5px 8px;
-        font-size: 10px;
-        font-weight: 700;
-        background: #EDF2ED;
-        color: ${COLORS.green};
       }
 
       .um-dash-shortcuts {
@@ -414,6 +476,10 @@
         font-size: 11px;
         line-height: 1.7;
         margin-bottom: 18px;
+      }
+
+      .um-dash-notice p {
+        margin: 6px 0 0;
       }
 
       .um-dash-coverage {
@@ -473,6 +539,10 @@
         .um-dash-kpi-value {
           font-size: 24px;
         }
+
+        .um-dash-filters {
+          grid-template-columns: 1fr;
+        }
       }
     `;
 
@@ -502,7 +572,10 @@
   }
 
   async function loadDashboardData() {
-    const organization = UM.organization();
+    const organization =
+      typeof UM.organization === 'function'
+        ? UM.organization()
+        : null;
 
     if (!organization || !organization.id) {
       throw new Error(
@@ -512,13 +585,6 @@
 
     const organizationId = organization.id;
 
-    const results = await Promise.all([
-      loadStore('projects', organizationId),
-      loadStore('beneficiaries', organizationId),
-      loadStore('activities', organizationId),
-      loadStore('indicators', organizationId)
-    ]);
-
     const stores = [
       'projects',
       'beneficiaries',
@@ -526,11 +592,17 @@
       'indicators'
     ];
 
-    const errors = [];
+    const results = await Promise.all(
+      stores.map(store =>
+        loadStore(store, organizationId)
+      )
+    );
+
+    dashboardLoadErrors = [];
 
     stores.forEach((store, index) => {
       if (results[index] === null) {
-        errors.push(store);
+        dashboardLoadErrors.push(store);
       }
     });
 
@@ -541,82 +613,118 @@
       indicators: results[3] || []
     };
 
-    return {
-      organization,
-      errors
-    };
+    return organization;
   }
 
   /* =====================================================
      4. FILTRAGE DES DONNEES
      ===================================================== */
 
-  function matchesFilters(row, options) {
-    const projectId = rowProjectId(row);
-    const region = rowRegion(row);
-
-    if (
-      activeFilters.project !== 'all' &&
-      projectId !== activeFilters.project
-    ) {
-      return false;
-    }
-
-    if (
-      activeFilters.region !== 'all' &&
-      region !== activeFilters.region
-    ) {
-      return false;
-    }
-
-    if (activeFilters.from || activeFilters.to) {
-      const rawDate = dateValue(row);
-
-      if (!rawDate) return false;
-
-      const date = new Date(rawDate);
-
-      if (Number.isNaN(date.getTime())) return false;
-
-      if (
-        activeFilters.from &&
-        date < new Date(activeFilters.from + 'T00:00:00')
-      ) {
-        return false;
-      }
-
-      if (
-        activeFilters.to &&
-        date > new Date(activeFilters.to + 'T23:59:59')
-      ) {
-        return false;
-      }
-    }
-
-    if (options && options.ignoreProject) {
+  function isInsideDateRange(row) {
+    if (!activeFilters.from && !activeFilters.to) {
       return true;
+    }
+
+    const rawDate = dateValue(row);
+
+    if (!rawDate) {
+      return false;
+    }
+
+    const date = new Date(rawDate);
+
+    if (Number.isNaN(date.getTime())) {
+      return false;
+    }
+
+    if (activeFilters.from) {
+      const start = new Date(
+        activeFilters.from + 'T00:00:00'
+      );
+
+      if (date < start) {
+        return false;
+      }
+    }
+
+    if (activeFilters.to) {
+      const end = new Date(
+        activeFilters.to + 'T23:59:59.999'
+      );
+
+      if (date > end) {
+        return false;
+      }
     }
 
     return true;
   }
 
+  function matchesCommonFilters(row) {
+    if (
+      activeFilters.region !== 'all' &&
+      String(rowRegion(row)) !== String(activeFilters.region)
+    ) {
+      return false;
+    }
+
+    if (!isInsideDateRange(row)) {
+      return false;
+    }
+
+    return true;
+  }
+
+  function matchesProjectFilter(row) {
+    if (activeFilters.project === 'all') {
+      return true;
+    }
+
+    return String(rowProjectId(row)) ===
+      String(activeFilters.project);
+  }
+
   function filteredData() {
+    /*
+     * CORRECTION IMPORTANTE :
+     * Pour les projets, on compare leur propre ID.
+     * Pour les autres tables, on compare project_id.
+     */
+
+    const projects = dashboardData.projects.filter(project => {
+      if (
+        activeFilters.project !== 'all' &&
+        String(project.id) !== String(activeFilters.project)
+      ) {
+        return false;
+      }
+
+      return matchesCommonFilters(project);
+    });
+
+    const beneficiaries =
+      dashboardData.beneficiaries.filter(row =>
+        matchesProjectFilter(row) &&
+        matchesCommonFilters(row)
+      );
+
+    const activities =
+      dashboardData.activities.filter(row =>
+        matchesProjectFilter(row) &&
+        matchesCommonFilters(row)
+      );
+
+    const indicators =
+      dashboardData.indicators.filter(row =>
+        matchesProjectFilter(row) &&
+        matchesCommonFilters(row)
+      );
+
     return {
-      projects: dashboardData.projects.filter(row =>
-        matchesFilters(row)
-      ),
-
-      beneficiaries: dashboardData.beneficiaries.filter(row =>
-        matchesFilters(row)
-      ),
-
-      activities: dashboardData.activities.filter(row =>
-        matchesFilters(row)
-      ),
-
-      indicators: dashboardData.indicators.filter(row =>
-        matchesFilters(row)
-      )
+      projects,
+      beneficiaries,
+      activities,
+      indicators
     };
   }
 
@@ -628,7 +736,10 @@
     return element(
       'section',
       { className: 'um-dash-panel' },
-      [element('h3', {}, [title]), content]
+      [
+        element('h3', {}, [title]),
+        content
+      ]
     );
   }
 
@@ -641,26 +752,30 @@
   }
 
   function makeKpi(label, value, note, color, symbol) {
-    const box = element(
+    return element(
       'article',
       {
         className: 'um-dash-kpi',
         style: '--kpi-color:' + color
       },
       [
-        element('div', { className: 'um-dash-kpi-label' }, [
-          symbol + ' ' + label
-        ]),
-        element('strong', { className: 'um-dash-kpi-value' }, [
-          number(value)
-        ]),
-        element('div', { className: 'um-dash-kpi-note' }, [
-          note
-        ])
+        element(
+          'div',
+          { className: 'um-dash-kpi-label' },
+          [symbol + ' ' + label]
+        ),
+        element(
+          'strong',
+          { className: 'um-dash-kpi-value' },
+          [number(value)]
+        ),
+        element(
+          'div',
+          { className: 'um-dash-kpi-note' },
+          [note]
+        )
       ]
     );
-
-    return box;
   }
 
   function countBy(rows, key) {
@@ -673,30 +788,55 @@
     });
 
     return Object.entries(counts)
-      .map(([label, value]) => ({ label, value }))
+      .map(([label, value]) => ({
+        label,
+        value
+      }))
       .sort((a, b) => b.value - a.value);
   }
 
+  /* =====================================================
+     6. GRAPHIQUE EN BARRES
+     ===================================================== */
+
   function createBarChart(items, color) {
     if (!items.length) {
-      return emptyChart('Aucune donnée disponible pour ce graphique.');
+      return emptyChart(
+        'Aucune donnée disponible pour ce graphique.'
+      );
     }
+
+    const visibleItems = items.slice(0, 9);
 
     const width = 600;
     const rowHeight = 43;
-    const height = Math.max(100, items.length * rowHeight + 15);
-    const max = Math.max(1, ...items.map(item => item.value));
+    const height = Math.max(
+      100,
+      visibleItems.length * rowHeight + 15
+    );
+
+    const max = Math.max(
+      1,
+      ...visibleItems.map(item => item.value)
+    );
 
     const svg = document.createElementNS(
       'http://www.w3.org/2000/svg',
       'svg'
     );
 
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'Graphique en barres');
+    svg.setAttribute(
+      'viewBox',
+      `0 0 ${width} ${height}`
+    );
 
-    items.slice(0, 9).forEach((item, index) => {
+    svg.setAttribute('role', 'img');
+    svg.setAttribute(
+      'aria-label',
+      'Graphique en barres'
+    );
+
+    visibleItems.forEach((item, index) => {
       const y = index * rowHeight + 9;
       const barWidth = (item.value / max) * 365;
 
@@ -709,6 +849,7 @@
       label.setAttribute('y', String(y + 16));
       label.setAttribute('font-size', '12');
       label.setAttribute('fill', COLORS.text);
+
       label.textContent =
         item.label.length > 23
           ? item.label.slice(0, 20) + '...'
@@ -731,7 +872,11 @@
         'text'
       );
 
-      value.setAttribute('x', String(205 + barWidth));
+      value.setAttribute(
+        'x',
+        String(Math.min(570, 205 + barWidth))
+      );
+
       value.setAttribute('y', String(y + 16));
       value.setAttribute('font-size', '12');
       value.setAttribute('font-weight', '700');
@@ -748,14 +893,25 @@
     );
   }
 
+  /* =====================================================
+     7. GRAPHIQUE CIRCULAIRE
+     ===================================================== */
+
   function createDonutChart(items) {
-    const valid = items.filter(item => item.value > 0);
+    const valid = items.filter(
+      item => item.value > 0
+    );
 
     if (!valid.length) {
-      return emptyChart('Aucune donnée disponible pour ce graphique.');
+      return emptyChart(
+        'Aucune donnée disponible pour ce graphique.'
+      );
     }
 
-    const total = valid.reduce((sum, item) => sum + item.value, 0);
+    const total = valid.reduce(
+      (sum, item) => sum + item.value,
+      0
+    );
 
     const palette = [
       COLORS.green,
@@ -772,7 +928,10 @@
 
     svg.setAttribute('viewBox', '0 0 220 180');
     svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'Graphique circulaire');
+    svg.setAttribute(
+      'aria-label',
+      'Graphique circulaire'
+    );
 
     let offset = 0;
 
@@ -790,25 +949,31 @@
       circle.setAttribute('cy', '85');
       circle.setAttribute('r', '57');
       circle.setAttribute('fill', 'none');
+
       circle.setAttribute(
         'stroke',
         palette[index % palette.length]
       );
+
       circle.setAttribute('stroke-width', '22');
+
       circle.setAttribute(
         'stroke-dasharray',
         `${dash} ${circumference - dash}`
       );
+
       circle.setAttribute(
         'stroke-dashoffset',
         String(-offset)
       );
+
       circle.setAttribute(
         'transform',
         'rotate(-90 90 85)'
       );
 
       svg.appendChild(circle);
+
       offset += dash;
     });
 
@@ -847,7 +1012,9 @@
                   palette[index % palette.length]
               }
             ),
-            text(item.label) + ' : ' + number(item.value)
+            text(item.label) +
+              ' : ' +
+              number(item.value)
           ]
         )
       );
@@ -861,7 +1028,7 @@
   }
 
   /* =====================================================
-     6. FILTRES
+     8. FILTRES
      ===================================================== */
 
   function makeSelect(label, name, values, selected) {
@@ -877,42 +1044,54 @@
         [item.label]
       );
 
-      if (item.value === selected) {
+      if (
+        String(item.value) === String(selected)
+      ) {
         option.selected = true;
       }
 
       select.appendChild(option);
     });
 
-    const wrapper = element(
-      'div',
-      { className: 'um-dash-field' },
-      [
-        element('label', {}, [label]),
-        select
-      ]
-    );
-
-    return { wrapper, input: select };
+    return {
+      wrapper: element(
+        'div',
+        { className: 'um-dash-field' },
+        [
+          element('label', {}, [label]),
+          select
+        ]
+      ),
+      input: select
+    };
   }
 
-  function renderFilters(data, refresh) {
+  function renderFilters(refresh) {
     const projectOptions = [
-      { value: 'all', label: 'Tous les projets' },
+      {
+        value: 'all',
+        label: 'Tous les projets'
+      },
       ...dashboardData.projects.map(project => ({
         value: project.id,
-        label: text(project.name || project.code)
+        label: text(
+          project.name || project.code,
+          'Projet sans nom'
+        )
       }))
     ];
 
     const regions = uniqueValues([
-      ...data.beneficiaries.map(rowRegion),
-      ...data.activities.map(rowRegion),
-      ...data.projects.map(rowRegion)
+      ...dashboardData.beneficiaries.map(rowRegion),
+      ...dashboardData.activities.map(rowRegion),
+      ...dashboardData.projects.map(rowRegion)
     ]);
 
     const regionOptions = [
-      { value: 'all', label: 'Toutes les zones' },
+      {
+        value: 'all',
+        label: 'Toutes les zones'
+      },
       ...regions.map(region => ({
         value: region,
         label: region
@@ -990,7 +1169,12 @@
       ['Réinitialiser']
     );
 
-    [project.input, region.input, from, to].forEach(input => {
+    [
+      project.input,
+      region.input,
+      from,
+      to
+    ].forEach(input => {
       input.addEventListener('change', () => {
         activeFilters.project = project.input.value;
         activeFilters.region = region.input.value;
@@ -1015,7 +1199,7 @@
   }
 
   /* =====================================================
-     7. TABLEAUX ET COUVERTURE
+     9. TABLEAUX ET COUVERTURE
      ===================================================== */
 
   function makeTable(headers, rows) {
@@ -1039,9 +1223,12 @@
 
     if (!rows.length) {
       const row = element('tr');
+
       const cell = element(
         'td',
-        { colspan: String(headers.length) },
+        {
+          colspan: String(headers.length)
+        },
         ['Aucun enregistrement disponible.']
       );
 
@@ -1103,7 +1290,7 @@
   }
 
   /* =====================================================
-     8. RACCOURCIS
+     10. RACCOURCIS DE NAVIGATION
      ===================================================== */
 
   function makeShortcuts() {
@@ -1137,7 +1324,10 @@
                 typeof UM.navigate === 'function'
               ) {
                 UM.navigate(page);
-              } else if (typeof UM.toast === 'function') {
+
+              } else if (
+                typeof UM.toast === 'function'
+              ) {
                 UM.toast(
                   'Ce module n’est pas encore disponible.',
                   'warning'
@@ -1157,11 +1347,13 @@
   }
 
   /* =====================================================
-     9. RENDU DU TABLEAU DE BORD
+     11. CONSTRUCTION DU TABLEAU DE BORD
      ===================================================== */
 
-  async function renderDashboard(container) {
+  async function renderDashboard(container, useCache) {
     addStyles();
+
+    const currentToken = ++renderToken;
 
     container.replaceChildren();
 
@@ -1172,8 +1364,6 @@
 
     container.appendChild(root);
 
-    // En-tête simple : aucun emblème dans le tableau de bord.
-
     root.appendChild(
       element(
         'div',
@@ -1183,7 +1373,11 @@
             'div',
             {},
             [
-              element('h2', {}, ['Tableau de bord MEAL']),
+              element(
+                'h2',
+                {},
+                ['Tableau de bord MEAL']
+              ),
               element(
                 'p',
                 {},
@@ -1201,18 +1395,43 @@
       element(
         'div',
         { className: 'um-dash-empty' },
-        ['Chargement des données de votre organisation...']
+        [
+          useCache
+            ? 'Actualisation des résultats...'
+            : 'Chargement des données de votre organisation...'
+        ]
       )
     );
 
     try {
-      const result = await loadDashboardData();
+      let organization;
+
+      if (useCache) {
+        organization =
+          typeof UM.organization === 'function'
+            ? UM.organization()
+            : null;
+
+        if (!organization || !organization.id) {
+          throw new Error(
+            'Aucune organisation active.'
+          );
+        }
+
+      } else {
+        organization = await loadDashboardData();
+      }
+
+      if (
+        currentToken !== renderToken ||
+        !root.isConnected
+      ) {
+        return;
+      }
+
+      const data = filteredData();
 
       root.replaceChildren();
-
-      const organization = result.organization;
-
-      // En-tête définitif sans emblème.
 
       root.appendChild(
         element(
@@ -1223,7 +1442,11 @@
               'div',
               {},
               [
-                element('h2', {}, ['Tableau de bord MEAL']),
+                element(
+                  'h2',
+                  {},
+                  ['Tableau de bord MEAL']
+                ),
                 element(
                   'p',
                   {},
@@ -1243,19 +1466,20 @@
         { className: 'um-dash-notice' },
         [
           'Les chiffres affichés correspondent aux enregistrements accessibles. ',
-          'Ils ne constituent pas encore des résultats de performance validés.'
+          'Ils ne représentent pas nécessairement des bénéficiaires uniques ',
+          'ou des résultats de performance validés.'
         ]
       );
 
-      if (result.errors.length) {
+      if (dashboardLoadErrors.length) {
         notice.appendChild(
           element(
             'p',
             {},
             [
               'Attention : lecture indisponible pour : ',
-              result.errors.join(', '),
-              '. Les compteurs correspondants peuvent être incomplets.'
+              dashboardLoadErrors.join(', '),
+              '. Les résultats correspondants peuvent être incomplets.'
             ]
           )
         );
@@ -1263,15 +1487,22 @@
 
       root.appendChild(notice);
 
-      const data = filteredData();
+      /*
+       * Les filtres réutilisent les données déjà chargées.
+       * Ils ne relancent donc pas les quatre lectures UM.all().
+       */
 
       const refresh = () => {
-        renderDashboard(container);
+        renderDashboard(container, true);
       };
 
       root.appendChild(
-        renderFilters(data, refresh)
+        renderFilters(refresh)
       );
+
+      const filtered = filteredData();
+
+      /* KPI */
 
       root.appendChild(
         element(
@@ -1280,35 +1511,37 @@
           [
             makeKpi(
               'Projets',
-              data.projects.length,
-              'Enregistrements accessibles',
+              filtered.projects.length,
+              'Projets correspondant aux filtres',
               COLORS.green,
               '▰'
             ),
             makeKpi(
               'Bénéficiaires',
-              data.beneficiaries.length,
-              'Enregistrements accessibles',
+              filtered.beneficiaries.length,
+              'Enregistrements de bénéficiaires',
               COLORS.brown,
               '♙'
             ),
             makeKpi(
               'Activités',
-              data.activities.length,
-              'Enregistrements accessibles',
+              filtered.activities.length,
+              'Enregistrements d’activités',
               COLORS.burgundy,
               '▦'
             ),
             makeKpi(
               'Indicateurs',
-              data.indicators.length,
-              'Indicateurs enregistrés',
+              filtered.indicators.length,
+              'Enregistrements d’indicateurs',
               COLORS.blue,
               '▥'
             )
           ]
         )
       );
+
+      /* GRAPHIQUES */
 
       root.appendChild(
         element(
@@ -1318,32 +1551,37 @@
             panel(
               'Projets par statut',
               createDonutChart(
-                countBy(data.projects, 'status')
+                countBy(filtered.projects, 'status')
               )
             ),
+
             panel(
               'Bénéficiaires par sexe',
               createDonutChart(
-                countBy(data.beneficiaries, 'sex')
+                countBy(filtered.beneficiaries, 'sex')
               )
             ),
+
             panel(
               'Activités par statut',
               createBarChart(
-                countBy(data.activities, 'status'),
+                countBy(filtered.activities, 'status'),
                 COLORS.burgundy
               )
             ),
+
             panel(
               'Indicateurs par type',
               createBarChart(
-                countBy(data.indicators, 'indicator_type'),
+                countBy(filtered.indicators, 'indicator_type'),
                 COLORS.blue
               )
             )
           ]
         )
       );
+
+      /* COUVERTURE ET PROJETS */
 
       root.appendChild(
         element(
@@ -1352,13 +1590,14 @@
           [
             panel(
               'Couverture géographique renseignée',
-              makeCoverage(data)
+              makeCoverage(filtered)
             ),
+
             panel(
               'Projets de l’organisation',
               makeTable(
                 ['Projet', 'Code', 'Statut'],
-                data.projects.slice(0, 8).map(project => [
+                filtered.projects.slice(0, 8).map(project => [
                   text(project.name),
                   text(project.code),
                   text(project.status)
@@ -1369,11 +1608,17 @@
         )
       );
 
-      const recentActivities = [...data.activities]
-        .sort((a, b) =>
-          new Date(dateValue(b) || 0) -
-          new Date(dateValue(a) || 0)
-        )
+      /* ACTIVITES RECENTES */
+
+      const recentActivities = [
+        ...filtered.activities
+      ]
+        .sort((a, b) => {
+          const dateA = new Date(dateValue(a) || 0).getTime();
+          const dateB = new Date(dateValue(b) || 0).getTime();
+
+          return dateB - dateA;
+        })
         .slice(0, 8);
 
       root.appendChild(
@@ -1391,16 +1636,24 @@
         )
       );
 
+      /* RACCOURCIS */
+
       root.appendChild(
         element(
           'section',
           { className: 'um-dash-panel' },
           [
-            element('h3', {}, ['Accès rapide aux modules']),
+            element(
+              'h3',
+              {},
+              ['Accès rapide aux modules']
+            ),
             makeShortcuts()
           ]
         )
       );
+
+      /* PIED DE PAGE */
 
       root.appendChild(
         element(
@@ -1408,9 +1661,7 @@
           { className: 'um-dash-footer' },
           [
             'U-MEAL PRO — Système MEAL universel | ',
-            'Version ',
-            text(UM.VERSION, '7.0.0'),
-            ' | Données de l’organisation active'
+            'Données de l’organisation active'
           ]
         )
       );
@@ -1421,21 +1672,38 @@
         error
       );
 
+      if (currentToken !== renderToken) {
+        return;
+      }
+
       root.replaceChildren(
         element(
           'div',
           { className: 'um-dash-empty' },
           [
-            element('h3', {}, ['Tableau de bord indisponible']),
-            element('p', {}, [
-              text(error.message, 'Impossible de charger les données.')
-            ]),
+            element(
+              'h3',
+              {},
+              ['Tableau de bord indisponible']
+            ),
+            element(
+              'p',
+              {},
+              [
+                text(
+                  error.message,
+                  'Impossible de charger les données.'
+                )
+              ]
+            ),
             element(
               'button',
               {
                 type: 'button',
                 className: 'um-dash-reset',
-                onclick: () => renderDashboard(container)
+                onclick: () => {
+                  renderDashboard(container, false);
+                }
               },
               ['Réessayer']
             )
@@ -1446,19 +1714,19 @@
   }
 
   /* =====================================================
-     10. REMPLACEMENT DE LA PAGE ACCUEIL
+     12. REMPLACEMENT DE LA PAGE ACCUEIL
      ===================================================== */
 
   UM.pages.accueil = {
     title: 'Accueil',
 
     async render(container) {
-      await renderDashboard(container);
+      await renderDashboard(container, false);
     }
   };
 
   console.info(
-    'U-MEAL PRO : tableau de bord MEAL version 1.2 chargé.'
+    'U-MEAL PRO : tableau de bord MEAL version 1.3 chargé.'
   );
 
 })();
