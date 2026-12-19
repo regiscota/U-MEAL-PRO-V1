@@ -1,11 +1,14 @@
 
 
+
 /* =========================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 7.0
+   Version 7.1
    SUPABASE AUTH + MULTI-ORGANISATIONS
    SUPABASE CRUD + INDEXEDDB CACHE
+   ISOLATION DES DONNEES PAR ORGANISATION
+   PROTECTION DES DONNEES HISTORIQUES NON IDENTIFIEES
    ========================================================= */
 
 (function () {
@@ -40,7 +43,7 @@
 
   const UM = window.UM = window.UM || {};
 
-  UM.VERSION = '7.0.0';
+  UM.VERSION = '7.1.0';
   UM.SEED = SEED;
 
   UM.STORES = [
@@ -76,6 +79,33 @@
     'beneficiaries',
     'activities',
     'indicators'
+  ];
+
+  /*
+   * Magasins contenant des données propres à une ONG.
+   * Les données sans organisation restent non attribuées.
+   */
+
+  UM.ORG_SCOPED_STORES = [
+    'projects',
+    'beneficiaries',
+    'groups',
+    'activities',
+    'indicators',
+    'records',
+    'fields',
+    'modules',
+    'missions',
+    'distributions',
+    'trainings',
+    'budgets',
+    'expenses',
+    'complaints',
+    'evaluations',
+    'risks',
+    'reports',
+    'settings',
+    'logs'
   ];
 
   UM.state = {
@@ -197,6 +227,94 @@
     }
 
     return UM.state.organization.id;
+  };
+
+  UM.isOrgScoped = function (name) {
+    return UM.ORG_SCOPED_STORES.includes(name);
+  };
+
+  /*
+   * Détermine l'organisation enregistrée sur un élément.
+   * Les anciennes données sans identifiant restent non attribuées.
+   */
+
+  UM.getRecordOrganization = function (record) {
+    if (!record || typeof record !== 'object') return null;
+
+    return record.organization_id ||
+      record.orgId ||
+      record.organizationId ||
+      null;
+  };
+
+  /*
+   * Vérifie qu'une donnée appartient à l'organisation active.
+   */
+
+  UM.assertRecordOrganization = function (record, organizationId) {
+    if (!record || typeof record !== 'object') {
+      throw new Error('Enregistrement invalide.');
+    }
+
+    const recordOrganization = UM.getRecordOrganization(record);
+
+    if (!recordOrganization) {
+      throw new Error(
+        'Cette donnée ne possède pas d’organisation identifiable. ' +
+        'Elle est conservée séparément et doit être vérifiée avant utilisation.'
+      );
+    }
+
+    if (recordOrganization !== organizationId) {
+      throw new Error(
+        'Accès refusé : cette donnée appartient à une autre organisation.'
+      );
+    }
+
+    return true;
+  };
+
+  /*
+   * Associe une nouvelle donnée à l'organisation active.
+   * N'attribue jamais automatiquement une ancienne donnée non identifiée.
+   */
+
+  UM.prepareLocalRecord = function (name, record) {
+    const data = UM.clone(record || {});
+
+    if (!UM.isOrgScoped(name)) {
+      return data;
+    }
+
+    const organizationId = UM.requireOrganization();
+    const existingOrganization = UM.getRecordOrganization(data);
+
+    if (existingOrganization &&
+        existingOrganization !== organizationId) {
+      throw new Error(
+        'Enregistrement refusé : organisation différente de l’organisation active.'
+      );
+    }
+
+    data.orgId = organizationId;
+    data.organization_id = organizationId;
+
+    return data;
+  };
+
+  /*
+   * Filtrage strict des données locales.
+   * Les données historiques non identifiées sont exclues.
+   */
+
+  UM.filterOrganizationRecords = function (records, organizationId) {
+    if (!Array.isArray(records)) return [];
+
+    if (!organizationId) return [];
+
+    return records.filter(function (record) {
+      return UM.getRecordOrganization(record) === organizationId;
+    });
   };
 
   /* =====================================================
@@ -565,6 +683,7 @@
     }
 
     const organizationId = UM.requireOrganization();
+
     const output = {
       organization_id: organizationId
     };
@@ -607,8 +726,6 @@
     }
 
     output.updated_at = UM.now();
-
-    /* Valeurs conformes aux contraintes Supabase. */
 
     if (storeName === 'projects') {
       if (!output.name || !String(output.name).trim()) {
@@ -760,6 +877,49 @@
      ===================================================== */
 
   UM.get = async function (name, id) {
+    if (!UM.STORES.includes(name)) {
+      throw new Error('Magasin inconnu : ' + name);
+    }
+
+    if (UM.isOrgScoped(name)) {
+      const organizationId = UM.requireOrganization();
+
+      if (UM.CLOUD_STORES.includes(name) &&
+          UM.state.online) {
+
+        const client = UM.getSupabase();
+
+        const result = await client
+          .from(name)
+          .select('*')
+          .eq('id', id)
+          .eq('organization_id', organizationId)
+          .maybeSingle();
+
+        if (result.error) {
+          throw result.error;
+        }
+
+        if (!result.data) return null;
+
+        const record = UM.fromCloud(name, result.data);
+
+        await UM.saveLocal(name, record);
+
+        return record;
+      }
+
+      const localRecord = await UM.getLocal(name, id);
+
+      if (!localRecord) return null;
+
+      if (UM.getRecordOrganization(localRecord) !== organizationId) {
+        return null;
+      }
+
+      return localRecord;
+    }
+
     if (UM.CLOUD_STORES.includes(name) &&
         UM.state.user &&
         UM.state.organization &&
@@ -794,77 +954,129 @@
       throw new Error('Magasin inconnu : ' + name);
     }
 
-    if (!UM.CLOUD_STORES.includes(name)) {
-      return UM.allLocal(name);
-    }
+    /*
+     * Les magasins organisationnels nécessitent
+     * toujours une organisation active.
+     */
 
-    if (!UM.state.user || !UM.state.organization) {
-      return UM.allLocal(name);
-    }
+    if (UM.isOrgScoped(name)) {
+      const organizationId = UM.requireOrganization();
 
-    const organizationId = UM.state.organization.id;
+      if (!UM.state.online) {
+        const cached = await UM.allLocal(name);
 
-    if (!UM.state.online) {
-      const cached = await UM.allLocal(name);
-
-      return cached.filter(function (item) {
-        return item.organization_id === organizationId ||
-          item.orgId === organizationId;
-      });
-    }
-
-    try {
-      const client = UM.getSupabase();
-
-      const result = await client
-        .from(name)
-        .select('*')
-        .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false });
-
-      if (result.error) {
-        throw result.error;
+        return UM.filterOrganizationRecords(
+          cached,
+          organizationId
+        );
       }
 
-      const records = (result.data || []).map(function (row) {
-        return UM.fromCloud(name, row);
-      });
+      if (UM.CLOUD_STORES.includes(name)) {
+        try {
+          const client = UM.getSupabase();
 
-      /*
-       * Actualisation du cache local.
-       * On ne supprime pas les anciennes données locales :
-       * elles peuvent être utiles à d'autres usages.
-       */
+          const result = await client
+            .from(name)
+            .select('*')
+            .eq('organization_id', organizationId)
+            .order('created_at', { ascending: false });
 
-      for (const record of records) {
-        await UM.saveLocal(name, record);
+          if (result.error) {
+            throw result.error;
+          }
+
+          const records = (result.data || []).map(function (row) {
+            return UM.fromCloud(name, row);
+          });
+
+          for (const record of records) {
+            await UM.saveLocal(name, record);
+          }
+
+          UM.state.lastSyncError = null;
+
+          return records;
+
+        } catch (error) {
+          UM.state.lastSyncError = UM.errorMessage(error);
+
+          const cached = await UM.allLocal(name);
+
+          const localRecords = UM.filterOrganizationRecords(
+            cached,
+            organizationId
+          );
+
+          if (localRecords.length > 0) {
+            return localRecords;
+          }
+
+          throw error;
+        }
       }
 
-      UM.state.lastSyncError = null;
+      const localRecords = await UM.allLocal(name);
 
-      return records;
-
-    } catch (error) {
-      UM.state.lastSyncError = UM.errorMessage(error);
-
-      const cached = await UM.allLocal(name);
-
-      const localRecords = cached.filter(function (item) {
-        return item.organization_id === organizationId ||
-          item.orgId === organizationId;
-      });
-
-      if (localRecords.length > 0) {
-        return localRecords;
-      }
-
-      throw error;
+      return UM.filterOrganizationRecords(
+        localRecords,
+        organizationId
+      );
     }
+
+    /*
+     * Les magasins non organisationnels peuvent être lus
+     * sans organisation active.
+     */
+
+    if (UM.CLOUD_STORES.includes(name)) {
+      if (!UM.state.user || !UM.state.organization) {
+        return [];
+      }
+
+      if (!UM.state.online) {
+        const cached = await UM.allLocal(name);
+
+        return UM.filterOrganizationRecords(
+          cached,
+          UM.state.organization.id
+        );
+      }
+
+      try {
+        const client = UM.getSupabase();
+
+        const result = await client
+          .from(name)
+          .select('*')
+          .eq('organization_id', UM.state.organization.id)
+          .order('created_at', { ascending: false });
+
+        if (result.error) {
+          throw result.error;
+        }
+
+        const records = (result.data || []).map(function (row) {
+          return UM.fromCloud(name, row);
+        });
+
+        for (const record of records) {
+          await UM.saveLocal(name, record);
+        }
+
+        return records;
+
+      } catch (error) {
+        UM.state.lastSyncError = UM.errorMessage(error);
+        throw error;
+      }
+    }
+
+    return UM.allLocal(name);
   };
 
   UM.refreshStore = async function (name) {
     if (!UM.CLOUD_STORES.includes(name)) {
-      return UM.allLocal(name);
+      return UM.all(name);
     }
 
     return UM.all(name);
@@ -884,11 +1096,38 @@
     }
 
     /*
-     * Les journaux et modules non encore connectés
-     * restent enregistrés dans IndexedDB.
+     * Les modules locaux organisationnels sont protégés.
      */
 
     if (!UM.CLOUD_STORES.includes(name)) {
+      if (UM.isOrgScoped(name)) {
+        const data = UM.prepareLocalRecord(name, record);
+
+        if (data.id) {
+          const existing = await UM.getLocal(name, data.id);
+
+          if (existing) {
+            const existingOrganization =
+              UM.getRecordOrganization(existing);
+
+            if (!existingOrganization) {
+              throw new Error(
+                'Modification refusée : cette ancienne donnée ' +
+                'n’a pas d’organisation identifiable.'
+              );
+            }
+
+            if (existingOrganization !== UM.requireOrganization()) {
+              throw new Error(
+                'Modification refusée : cette donnée appartient à une autre organisation.'
+              );
+            }
+          }
+        }
+
+        return UM.saveLocal(name, data);
+      }
+
       return UM.saveLocal(name, record);
     }
 
@@ -945,7 +1184,7 @@
     const existing = await UM.get(name, id);
 
     if (!existing) {
-      throw new Error('Enregistrement introuvable.');
+      throw new Error('Enregistrement introuvable ou inaccessible.');
     }
 
     const updated = Object.assign(
@@ -967,7 +1206,26 @@
       throw new Error('Identifiant de suppression manquant.');
     }
 
+    if (!UM.STORES.includes(name)) {
+      throw new Error('Magasin inconnu : ' + name);
+    }
+
     if (!UM.CLOUD_STORES.includes(name)) {
+      if (UM.isOrgScoped(name)) {
+        const organizationId = UM.requireOrganization();
+        const record = await UM.getLocal(name, id);
+
+        if (!record) {
+          throw new Error('Enregistrement introuvable.');
+        }
+
+        if (UM.getRecordOrganization(record) !== organizationId) {
+          throw new Error(
+            'Suppression refusée : donnée non identifiée ou appartenant à une autre organisation.'
+          );
+        }
+      }
+
       return UM.removeLocal(name, id);
     }
 
@@ -1136,6 +1394,8 @@
           'UM_ACTIVE_ORGANIZATION',
           selectedOrganization.id
         );
+      } else {
+        UM.safeSessionRemove('UM_ACTIVE_ORGANIZATION');
       }
 
       await UM.log('profile_loaded', {
@@ -1359,6 +1619,10 @@
       throw new Error('Organisation inaccessible ou introuvable.');
     }
 
+    const previousOrganization = UM.state.organization
+      ? UM.state.organization.id
+      : null;
+
     UM.state.organization = organization;
 
     UM.safeSessionSet(
@@ -1367,8 +1631,22 @@
     );
 
     await UM.log('organization_switched', {
+      previous_organization_id: previousOrganization,
       organization_id: organization.id
     });
+
+    /*
+     * Les modules peuvent écouter cet événement
+     * pour actualiser leurs interfaces.
+     */
+
+    window.dispatchEvent(new CustomEvent('um:organizationChanged', {
+      detail: {
+        previousOrganizationId: previousOrganization,
+        organizationId: organization.id,
+        organization: UM.clone(organization)
+      }
+    }));
 
     return organization;
   };
@@ -1391,7 +1669,105 @@
   };
 
   /* =====================================================
-     15. JOURNALISATION LOCALE
+     15. DONNEES HISTORIQUES NON IDENTIFIEES
+     ===================================================== */
+
+  /*
+   * Cette fonction permet de recenser les anciennes données
+   * sans organisation identifiable.
+   *
+   * Elle ne modifie, ne supprime et ne déplace aucun enregistrement.
+   */
+
+  UM.getUnassignedRecords = async function (storeName) {
+    if (!UM.STORES.includes(storeName)) {
+      throw new Error('Magasin inconnu : ' + storeName);
+    }
+
+    if (!UM.isOrgScoped(storeName)) {
+      return [];
+    }
+
+    const records = await UM.allLocal(storeName);
+
+    return records.filter(function (record) {
+      return !UM.getRecordOrganization(record);
+    });
+  };
+
+  UM.getUnassignedSummary = async function () {
+    const summary = {};
+
+    for (const name of UM.ORG_SCOPED_STORES) {
+      const records = await UM.getUnassignedRecords(name);
+
+      if (records.length > 0) {
+        summary[name] = records.length;
+      }
+    }
+
+    return summary;
+  };
+
+  /*
+   * Rattachement manuel d'une ancienne donnée.
+   * Réservé au super administrateur.
+   * Cette action doit être déclenchée explicitement.
+   */
+
+  UM.assignHistoricalRecord = async function (
+    storeName,
+    recordId,
+    organizationId
+  ) {
+    if (!UM.isSuper()) {
+      throw new Error(
+        'Seul un super administrateur peut rattacher une donnée historique.'
+      );
+    }
+
+    if (!UM.isOrgScoped(storeName)) {
+      throw new Error('Ce magasin ne nécessite pas de rattachement.');
+    }
+
+    if (!recordId || !organizationId) {
+      throw new Error('Identifiant ou organisation manquant.');
+    }
+
+    const organizationExists = UM.state.organizations.some(function (org) {
+      return org.id === organizationId;
+    });
+
+    if (!organizationExists) {
+      throw new Error('Organisation introuvable ou inaccessible.');
+    }
+
+    const record = await UM.getLocal(storeName, recordId);
+
+    if (!record) {
+      throw new Error('Donnée historique introuvable.');
+    }
+
+    if (UM.getRecordOrganization(record)) {
+      throw new Error(
+        'Cette donnée possède déjà une organisation. ' +
+        'Aucun changement automatique ne sera effectué.'
+      );
+    }
+
+    const updated = UM.clone(record);
+
+    updated.orgId = organizationId;
+    updated.organization_id = organizationId;
+    updated.historical_assignment = true;
+    updated.historical_assignment_date = UM.now();
+    updated.historical_assignment_by = UM.state.user.id;
+
+    return UM.saveLocal(storeName, updated);
+  };
+
+  /* =====================================================
+     16. JOURNALISATION LOCALE
      ===================================================== */
 
   UM.log = async function (action, details) {
@@ -1405,6 +1781,9 @@
       organization_id: UM.state.organization
         ? UM.state.organization.id
         : null,
+      orgId: UM.state.organization
+        ? UM.state.organization.id
+        : null,
       created_at: UM.now()
     };
 
@@ -1416,31 +1795,59 @@
   };
 
   /* =====================================================
-     16. EXPORTATION DES DONNEES
+     17. EXPORTATION DES DONNEES
      ===================================================== */
 
   UM.exportData = async function () {
+    const organizationId = UM.requireOrganization();
+
     const output = {
       application: 'U-MEAL PRO',
       version: UM.VERSION,
       exported_at: UM.now(),
-      stores: {}
+      organization_id: organizationId,
+      organization_name: UM.state.organization.name || '',
+      stores: {},
+      excluded_unassigned: {}
     };
 
     for (const name of UM.STORES) {
-      output.stores[name] = await UM.all(name);
+      if (UM.isOrgScoped(name)) {
+        const records = await UM.all(name);
+
+        output.stores[name] = UM.filterOrganizationRecords(
+          records,
+          organizationId
+        );
+
+        const unassigned = await UM.getUnassignedRecords(name);
+
+        output.excluded_unassigned[name] = unassigned.length;
+
+      } else {
+        output.stores[name] = [];
+      }
     }
 
     return output;
   };
 
   /* =====================================================
-     17. IMPORTATION DES DONNEES
+     18. IMPORTATION DES DONNEES
      ===================================================== */
 
   UM.importData = async function (data) {
     if (!data || typeof data !== 'object' || !data.stores) {
       throw new Error('Fichier d’importation invalide.');
+    }
+
+    const organizationId = UM.requireOrganization();
+
+    if (data.organization_id &&
+        data.organization_id !== organizationId) {
+      throw new Error(
+        'Importation refusée : le fichier appartient à une autre organisation.'
+      );
     }
 
     const summary = {
@@ -1461,6 +1868,42 @@
         }
 
         try {
+          if (UM.isOrgScoped(name)) {
+            const recordOrganization =
+              UM.getRecordOrganization(record);
+
+            /*
+             * Une donnée historique non identifiée
+             * n'est jamais rattachée automatiquement.
+             */
+
+            if (!recordOrganization) {
+              summary.skipped++;
+
+              summary.errors.push({
+                store: name,
+                id: record.id,
+                message:
+                  'Donnée non importée : organisation non identifiable.'
+              });
+
+              continue;
+            }
+
+            if (recordOrganization !== organizationId) {
+              summary.skipped++;
+
+              summary.errors.push({
+                store: name,
+                id: record.id,
+                message:
+                  'Donnée non importée : organisation différente.'
+              });
+
+              continue;
+            }
+          }
+
           if (UM.CLOUD_STORES.includes(name)) {
             await UM.save(name, record);
           } else {
@@ -1485,7 +1928,7 @@
   };
 
   /* =====================================================
-     18. ETAT DE SYNCHRONISATION
+     19. ETAT DE SYNCHRONISATION
      ===================================================== */
 
   UM.isOnline = function () {
@@ -1504,7 +1947,7 @@
   };
 
   /* =====================================================
-     19. INITIALISATION DU MOTEUR
+     20. INITIALISATION DU MOTEUR
      ===================================================== */
 
   UM.init = async function () {
@@ -1545,7 +1988,7 @@
   };
 
   /* =====================================================
-     20. OUTILS DE CONTROLE
+     21. OUTILS DE CONTROLE
      ===================================================== */
 
   UM.isReady = function () {
@@ -1561,8 +2004,30 @@
   };
 
   /* =====================================================
+     22. COMPATIBILITE ET OUTILS DE DIAGNOSTIC
+     ===================================================== */
+
+  UM.getOrganizationContext = function () {
+    return {
+      user: UM.state.user ? UM.clone(UM.state.user) : null,
+      organization: UM.state.organization
+        ? UM.clone(UM.state.organization)
+        : null,
+      organizations: UM.organizations(),
+      authenticated: UM.isAuthenticated(),
+      online: UM.isOnline()
+    };
+  };
+
+  UM.checkOrganizationAccess = function (record) {
+    if (!UM.state.organization) return false;
+
+    return UM.getRecordOrganization(record) ===
+      UM.state.organization.id;
+  };
+
+  /* =====================================================
      FIN DU MOTEUR CENTRAL
      ===================================================== */
 
 })();
-
