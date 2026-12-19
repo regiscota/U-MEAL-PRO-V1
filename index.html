@@ -10,73 +10,36 @@
     content="width=device-width, initial-scale=1.0, viewport-fit=cover"
   >
 
-  <meta
-    name="theme-color"
-    content="#356B35"
-  >
+  <meta name="theme-color" content="#356B35">
+  <meta name="description" content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.">
+  <meta name="author" content="ONG AP2MD-DOUKÉ">
+  <meta name="copyright" content="© 2026 AP2MD-DOUKÉ - Tous droits réservés.">
 
-  <meta
-    name="description"
-    content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage."
-  >
-
-  <meta
-    name="author"
-    content="ONG AP2MD-DOUKÉ"
-  >
-
-  <meta
-    name="copyright"
-    content="© 2026 AP2MD-DOUKÉ - Tous droits réservés."
-  >
-
-  <meta
-    name="apple-mobile-web-app-capable"
-    content="yes"
-  >
-
-  <meta
-    name="apple-mobile-web-app-status-bar-style"
-    content="default"
-  >
-
-  <meta
-    name="apple-mobile-web-app-title"
-    content="U-MEAL PRO"
-  >
-
-  <meta
-    name="application-name"
-    content="U-MEAL PRO"
-  >
+  <meta name="application-name" content="U-MEAL PRO">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="U-MEAL PRO">
+  <meta name="mobile-web-app-capable" content="yes">
 
   <title>U-MEAL PRO | Système MEAL universel</title>
 
-  <!-- Manifest PWA -->
-  <link
-    rel="manifest"
-    href="./manifest.webmanifest"
-  >
+  <!-- MANIFEST PWA -->
+  <link rel="manifest" href="./manifest.webmanifest">
 
-  <!-- Icônes -->
-  <link
-    rel="icon"
-    type="image/png"
-    href="./icon-192.png"
-  >
+  <!-- ICÔNES DE L'APPLICATION U-MEAL PRO -->
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
 
-  <link
-    rel="apple-touch-icon"
-    href="./icon-192.png"
-  >
+  <link rel="apple-touch-icon" href="./icon-192.png">
 
-  <!-- Feuille de style principale -->
-  <link
-    rel="stylesheet"
-    href="./style.css"
-  >
+  <!-- COULEURS DE L'APPLICATION -->
+  <meta name="msapplication-TileColor" content="#356B35">
+  <meta name="msapplication-TileImage" content="./icon-192.png">
 
-  <!-- Identité institutionnelle U-MEAL PRO -->
+  <!-- FEUILLE DE STYLE PRINCIPALE -->
+  <link rel="stylesheet" href="./style.css">
+
+  <!-- IDENTITÉ INSTITUTIONNELLE -->
   <style>
     .umeal-institutional-footer {
       width: 100%;
@@ -88,6 +51,15 @@
       border-top: 3px solid #356B35;
       color: #79502F;
       font-family: Arial, sans-serif;
+    }
+
+    .umeal-footer-logo {
+      display: block;
+      width: auto;
+      max-width: 180px;
+      max-height: 75px;
+      object-fit: contain;
+      margin: 0 auto 14px;
     }
 
     .umeal-footer-brand {
@@ -166,6 +138,11 @@
         padding: 18px 12px;
       }
 
+      .umeal-footer-logo {
+        max-width: 145px;
+        max-height: 65px;
+      }
+
       .umeal-footer-brand {
         font-size: 15px;
       }
@@ -184,7 +161,7 @@
 
 <body>
 
-  <!-- Conteneur principal de l'application -->
+  <!-- CONTENEUR PRINCIPAL -->
   <div
     id="app"
     role="main"
@@ -196,19 +173,23 @@
 
       <h2>U-MEAL PRO</h2>
 
-      <p>
-        Initialisation de la plateforme...
-      </p>
+      <p>Initialisation de la plateforme...</p>
 
     </div>
 
   </div>
 
-  <!-- =================================================
-       IDENTITÉ INSTITUTIONNELLE ET À PROPOS
-       ================================================= -->
+  <!-- IDENTITÉ INSTITUTIONNELLE -->
 
   <footer class="umeal-institutional-footer">
+
+    <img
+      src="./ap2md-logo.png"
+      alt="Logo officiel de l'ONG AP2MD-DOUKÉ"
+      class="umeal-footer-logo"
+      width="180"
+      loading="lazy"
+    >
 
     <h2 class="umeal-footer-brand">
       U-MEAL PRO – SYSTÈME MEAL UNIVERSEL
@@ -236,9 +217,7 @@
 
       <div class="umeal-about-content">
 
-        <h3>
-          Présentation de la plateforme
-        </h3>
+        <h3>Présentation de la plateforme</h3>
 
         <p>
           <strong>U-MEAL PRO</strong> est une plateforme
@@ -284,7 +263,7 @@
 
   </footer>
 
-  <!-- Message si JavaScript est désactivé -->
+  <!-- MESSAGE SI JAVASCRIPT EST DÉSACTIVÉ -->
   <noscript>
     <div style="
       max-width: 600px;
@@ -296,9 +275,7 @@
       border-radius: 12px;
     ">
 
-      <h2 style="color: #356B35;">
-        U-MEAL PRO
-      </h2>
+      <h2 style="color: #356B35;">U-MEAL PRO</h2>
 
       <p>
         JavaScript doit être activé dans votre navigateur
@@ -308,97 +285,34 @@
     </div>
   </noscript>
 
-  <!-- =================================================
-       BIBLIOTHEQUE SUPABASE
-       ================================================= -->
+  <!-- BIBLIOTHÈQUE SUPABASE -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-  <script
-    defer
-    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
-  ></script>
+  <!-- RÉFÉRENTIELS -->
+  <script defer src="./seed.js"></script>
 
-  <!-- =================================================
-       REFERENTIELS
-       ================================================= -->
+  <!-- CONFIGURATION ET MOTEUR CENTRAL -->
+  <script defer src="./config.js"></script>
+  <script defer src="./core.js"></script>
 
-  <script
-    defer
-    src="./seed.js"
-  ></script>
+  <!-- INTERFACE ET PAGES PRINCIPALES -->
+  <script defer src="./ui.js"></script>
+  <script defer src="./pages.js"></script>
 
-  <!-- =================================================
-       CONFIGURATION ET MOTEUR CENTRAL
-       ================================================= -->
+  <!-- TABLEAU DE BORD -->
+  <script defer src="./dashboard.js"></script>
 
-  <script
-    defer
-    src="./config.js"
-  ></script>
+  <!-- CARTOGRAPHIE -->
+  <script defer src="./cartography.js"></script>
 
-  <script
-    defer
-    src="./core.js"
-  ></script>
+  <!-- IMPORTATION UNIVERSELLE -->
+  <script defer src="./importation.js"></script>
 
-  <!-- =================================================
-       INTERFACE ET PAGES PRINCIPALES
-       ================================================= -->
+  <!-- CONTRÔLE QUALITÉ -->
+  <script defer src="./qualite.js"></script>
 
-  <script
-    defer
-    src="./ui.js"
-  ></script>
-
-  <script
-    defer
-    src="./pages.js"
-  ></script>
-
-  <!-- =================================================
-       TABLEAU DE BORD
-       ================================================= -->
-
-  <script
-    defer
-    src="./dashboard.js"
-  ></script>
-
-  <!-- =================================================
-       CARTOGRAPHIE
-       ================================================= -->
-
-  <script
-    defer
-    src="./cartography.js"
-  ></script>
-
-  <!-- =================================================
-       MOTEUR UNIVERSEL D'IMPORTATION
-       ================================================= -->
-
-  <script
-    defer
-    src="./importation.js"
-  ></script>
-
-  <!-- =================================================
-       MOTEUR DE CONTROLE QUALITE
-       ================================================= -->
-
-  <script
-    defer
-    src="./qualite.js"
-  ></script>
-
-  <!-- =================================================
-       APPLICATION PRINCIPALE
-       DOIT RESTER LE DERNIER SCRIPT
-       ================================================= -->
-
-  <script
-    defer
-    src="./app.js"
-  ></script>
+  <!-- APPLICATION PRINCIPALE -->
+  <script defer src="./app.js"></script>
 
 </body>
 </html>
