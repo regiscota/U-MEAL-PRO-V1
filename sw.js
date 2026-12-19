@@ -1,10 +1,12 @@
+
 'use strict';
 
 /* =====================================================
    U-MEAL PRO
    SERVICE WORKER
-   Version 9.0
+   Version 10.0
    Cache intelligent, mises à jour et mode hors connexion
+   Intégration du moteur universel d'importation
    ===================================================== */
 
 
@@ -12,7 +14,7 @@
    1. CONFIGURATION
    ===================================================== */
 
-const CACHE_NAME = 'umeal-pro-v9';
+const CACHE_NAME = 'umeal-pro-v10';
 
 const APP_FILES = [
   './',
@@ -25,6 +27,7 @@ const APP_FILES = [
   './pages.js',
   './dashboard.js',
   './cartography.js',
+  './importation.js',
   './app.js',
   './manifest.webmanifest'
 ];
@@ -136,7 +139,7 @@ self.addEventListener('activate', event => {
       await self.clients.claim();
 
       console.info(
-        'U-MEAL PRO : service worker v9.0 activé.'
+        'U-MEAL PRO : service worker v10.0 activé.'
       );
     })()
   );
@@ -400,5 +403,5 @@ self.addEventListener('fetch', event => {
 
 /* =====================================================
    FIN DU SERVICE WORKER
-   U-MEAL PRO VERSION 9.0
+   U-MEAL PRO VERSION 10.0
    ===================================================== */
