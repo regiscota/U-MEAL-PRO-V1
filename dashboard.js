@@ -1,9 +1,16 @@
+
 /* =========================================================
    U-MEAL PRO
    TABLEAU DE BORD PROFESSIONNEL MEAL
-   Version 1.0
+   Version 1.1
    Compatible avec core.js 7.0
    Compatible avec pages.js 5.0
+
+   NOUVEAUTES :
+   - Emblème MEAL en haut à droite de l'accueil
+   - Affichage pendant le chargement et après chargement
+   - Adaptation ordinateur et téléphone
+   - Conservation des fonctions existantes
    ========================================================= */
 
 (function () {
@@ -31,6 +38,8 @@
   };
 
   const STYLE_ID = 'umeal-dashboard-style-v1';
+
+  const EMBLEM_PATH = './icon-512.png';
 
   let dashboardData = {
     projects: [],
@@ -136,6 +145,10 @@
     )].sort((a, b) => a.localeCompare(b, 'fr'));
   }
 
+  /* =====================================================
+     2. IDENTITE VISUELLE DU TABLEAU DE BORD
+     ===================================================== */
+
   function addStyles() {
     if (document.getElementById(STYLE_ID)) return;
 
@@ -154,7 +167,7 @@
 
       .um-dash-header {
         display: flex;
-        align-items: flex-start;
+        align-items: center;
         justify-content: space-between;
         gap: 16px;
         flex-wrap: wrap;
@@ -173,6 +186,25 @@
         line-height: 1.6;
       }
 
+      .um-dash-header-brand {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 12px;
+        flex-shrink: 0;
+        margin-left: auto;
+      }
+
+      .um-dash-meal-emblem {
+        display: block;
+        width: 82px;
+        height: 82px;
+        max-width: 100%;
+        object-fit: contain;
+        object-position: center;
+        flex-shrink: 0;
+      }
+
       .um-dash-version {
         display: inline-block;
         background: #EAF2EA;
@@ -181,6 +213,7 @@
         padding: 7px 12px;
         font-size: 11px;
         font-weight: 700;
+        white-space: nowrap;
       }
 
       .um-dash-filters {
@@ -455,8 +488,27 @@
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
+        .um-dash-header {
+          align-items: center;
+          gap: 12px;
+        }
+
         .um-dash-header h2 {
           font-size: 21px;
+        }
+
+        .um-dash-header-brand {
+          gap: 7px;
+        }
+
+        .um-dash-meal-emblem {
+          width: 64px;
+          height: 64px;
+        }
+
+        .um-dash-version {
+          font-size: 9px;
+          padding: 6px 8px;
         }
 
         .um-dash-kpi {
@@ -467,13 +519,61 @@
           font-size: 24px;
         }
       }
+
+      @media (max-width: 380px) {
+        .um-dash-header-brand {
+          width: 100%;
+          justify-content: flex-end;
+        }
+      }
     `;
 
     document.head.appendChild(style);
   }
 
   /* =====================================================
-     2. CHARGEMENT DES DONNEES
+     3. EMBLEME MEAL DE L'ACCUEIL
+     ===================================================== */
+
+  function makeDashboardBrand() {
+    const emblem = element(
+      'img',
+      {
+        className: 'um-dash-meal-emblem',
+        src: EMBLEM_PATH,
+        alt: 'Emblème U-MEAL PRO : Suivi, Évaluation, Redevabilité et Apprentissage',
+        width: '82',
+        height: '82',
+        loading: 'eager',
+        decoding: 'async'
+      }
+    );
+
+    emblem.addEventListener('error', () => {
+      console.error(
+        'U-MEAL PRO : impossible de charger l’emblème MEAL :',
+        EMBLEM_PATH
+      );
+
+      emblem.style.display = 'none';
+    });
+
+    return element(
+      'div',
+      { className: 'um-dash-header-brand' },
+      [
+        emblem,
+        element(
+          'span',
+          { className: 'um-dash-version' },
+          ['DASHBOARD V1.1']
+        )
+      ]
+    );
+  }
+
+  /* =====================================================
+     4. CHARGEMENT DES DONNEES
      ===================================================== */
 
   async function loadStore(store, organizationId) {
@@ -541,7 +641,7 @@
   }
 
   /* =====================================================
-     3. FILTRAGE DES DONNEES
+     5. FILTRAGE DES DONNEES
      ===================================================== */
 
   function matchesFilters(row, options) {
@@ -614,7 +714,7 @@
   }
 
   /* =====================================================
-     4. ELEMENTS VISUELS
+     6. ELEMENTS VISUELS
      ===================================================== */
 
   function panel(title, content) {
@@ -854,7 +954,7 @@
   }
 
   /* =====================================================
-     5. FILTRES
+     7. FILTRES
      ===================================================== */
 
   function makeSelect(label, name, values, selected) {
@@ -1008,7 +1108,7 @@
   }
 
   /* =====================================================
-     6. TABLEAUX ET COUVERTURE
+     8. TABLEAUX ET COUVERTURE
      ===================================================== */
 
   function makeTable(headers, rows) {
@@ -1096,7 +1196,7 @@
   }
 
   /* =====================================================
-     7. RACCOURCIS
+     9. RACCOURCIS
      ===================================================== */
 
   function makeShortcuts() {
@@ -1150,7 +1250,7 @@
   }
 
   /* =====================================================
-     8. RENDU DU TABLEAU DE BORD
+     10. RENDU DU TABLEAU DE BORD
      ===================================================== */
 
   async function renderDashboard(container) {
@@ -1164,6 +1264,8 @@
     );
 
     container.appendChild(root);
+
+    /* En-tête initial avec emblème MEAL */
 
     root.appendChild(
       element(
@@ -1184,11 +1286,7 @@
               )
             ]
           ),
-          element(
-            'span',
-            { className: 'um-dash-version' },
-            ['DASHBOARD V1.0']
-          )
+          makeDashboardBrand()
         ]
       )
     );
@@ -1207,6 +1305,8 @@
       root.replaceChildren();
 
       const organization = result.organization;
+
+      /* En-tête définitif avec emblème MEAL */
 
       root.appendChild(
         element(
@@ -1228,11 +1328,7 @@
                 )
               ]
             ),
-            element(
-              'span',
-              { className: 'um-dash-version' },
-              ['DASHBOARD V1.0']
-            )
+            makeDashboardBrand()
           ]
         )
       );
@@ -1445,7 +1541,7 @@
   }
 
   /* =====================================================
-     9. REMPLACEMENT DE LA PAGE ACCUEIL
+     11. REMPLACEMENT DE LA PAGE ACCUEIL
      ===================================================== */
 
   UM.pages.accueil = {
@@ -1457,7 +1553,7 @@
   };
 
   console.info(
-    'U-MEAL PRO : tableau de bord MEAL version 1.0 chargé.'
+    'U-MEAL PRO : tableau de bord MEAL version 1.1 chargé.'
   );
 
 })();
