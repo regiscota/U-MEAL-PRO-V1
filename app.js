@@ -1,10 +1,13 @@
+
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.0
+   Version 5.1
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
+   Compatible importation.js 1.1+
+   Compatible qualite.js 1.0+
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
    ===================================================== */
 
@@ -155,7 +158,99 @@
   }
 
   // ==================================================
-  // 2. CHAMPS DE CONNEXION
+  // 2. REGISTRE DES PAGES
+  // ==================================================
+
+  /*
+   * Certaines pages sont des objets :
+   * UM.pages.projets = { title, render }
+   *
+   * Certains moteurs sont des fonctions :
+   * UM.pages.importation = renderImportationPage
+   *
+   * Cette version accepte les deux formats.
+   */
+
+  const pageLabels = {
+    accueil: 'Accueil',
+    organisations: 'Organisations',
+    projets: 'Projets',
+    beneficiaires: 'Bénéficiaires',
+    activites: 'Activités',
+    indicateurs: 'Indicateurs',
+    parametres: 'Paramètres',
+    sauvegardes: 'Sauvegardes',
+
+    groupements: 'Groupements et partenaires',
+    cadre_logique: 'Cadre logique',
+    theorie_changement: 'Théorie du changement',
+    planification: 'Planification opérationnelle',
+    collecte: 'Collecte des données',
+
+    importation: 'Importation universelle',
+    qualite: 'Contrôle qualité des données',
+
+    analyse: 'Analyse des données',
+    evaluations: 'Évaluations',
+    redevabilite: 'Redevabilité',
+    apprentissage: 'Apprentissage',
+    distributions: 'Distributions',
+    formations: 'Formations',
+    missions: 'Missions de terrain',
+    finances: 'Finances et budgets',
+    logistique: 'Logistique',
+    risques: 'Gestion des risques',
+    rapports: 'Rapports',
+    tableaux_bord: 'Tableaux de bord',
+    utilisateurs: 'Utilisateurs',
+
+    cartographie: 'Cartographie',
+    mediatheque: 'Médiathèque',
+    publications: 'Publications',
+    archivage: 'Archivage'
+  };
+
+  function getPageTitle(key, page) {
+    if (
+      page &&
+      typeof page === 'object' &&
+      page.title
+    ) {
+      return page.title;
+    }
+
+    return pageLabels[key] || key;
+  }
+
+  function getPageRenderer(page) {
+    if (typeof page === 'function') {
+      return page;
+    }
+
+    if (
+      page &&
+      typeof page === 'object' &&
+      typeof page.render === 'function'
+    ) {
+      return page.render.bind(page);
+    }
+
+    return null;
+  }
+
+  function isPageAvailable(key) {
+    return Boolean(
+      UM.pages &&
+      Object.prototype.hasOwnProperty.call(
+        UM.pages,
+        key
+      ) &&
+      getPageRenderer(UM.pages[key])
+    );
+  }
+
+  // ==================================================
+  // 3. CHAMPS DE CONNEXION
   // ==================================================
 
   function makeField(label, name, type) {
@@ -212,7 +307,7 @@
   }
 
   // ==================================================
-  // 3. ECRAN DE CONNEXION
+  // 4. ECRAN DE CONNEXION
   // ==================================================
 
   function renderLogin() {
@@ -341,19 +436,13 @@
   }
 
   // ==================================================
-  // 4. NAVIGATION
+  // 5. NAVIGATION
   // ==================================================
 
   function navigate(page) {
-    if (
-      !UM.pages ||
-      !Object.prototype.hasOwnProperty.call(
-        UM.pages,
-        page
-      )
-    ) {
+    if (!isPageAvailable(page)) {
       UM.toast(
-        'Le module demandé est indisponible.',
+        'Le module demandé est indisponible ou son fichier JavaScript n’est pas chargé.',
         'warning'
       );
 
@@ -369,7 +458,7 @@
   UM.navigate = navigate;
 
   // ==================================================
-  // 5. ACTUALISATION
+  // 6. ACTUALISATION
   // ==================================================
 
   UM.refresh = function () {
@@ -377,7 +466,7 @@
   };
 
   // ==================================================
-  // 6. MENU LATERAL
+  // 7. ICÔNES DU MENU
   // ==================================================
 
   const pageIcons = {
@@ -395,7 +484,10 @@
     theorie_changement: '◎',
     planification: '▦',
     collecte: '☷',
+
     importation: '⇧',
+    qualite: '✓',
+
     analyse: '▥',
     evaluations: '✓',
     redevabilite: '◉',
@@ -416,6 +508,10 @@
     archivage: '▣'
   };
 
+  // ==================================================
+  // 8. MENU LATERAL
+  // ==================================================
+
   function renderSidebar() {
     const menu = h(
       'nav',
@@ -428,6 +524,7 @@
     Object.entries(UM.pages || {}).forEach(
       ([key, page]) => {
         const isActive = key === currentPage;
+        const title = getPageTitle(key, page);
 
         const button = h(
           'button',
@@ -439,7 +536,7 @@
             'aria-current': isActive
               ? 'page'
               : null,
-            title: page.title || key
+            title: title
           }
         );
 
@@ -455,7 +552,7 @@
         const label = h(
           'span',
           { className: 'nav-label' },
-          page.title || key
+          title
         );
 
         button.append(icon, label);
@@ -472,7 +569,7 @@
   }
 
   // ==================================================
-  // 7. SELECTEUR D'ORGANISATION
+  // 9. SELECTEUR D'ORGANISATION
   // ==================================================
 
   function renderOrganizationSelector() {
@@ -595,7 +692,7 @@
   }
 
   // ==================================================
-  // 8. ETAT DE CONNEXION
+  // 10. ETAT DE CONNEXION
   // ==================================================
 
   function renderConnectionStatus() {
@@ -627,7 +724,7 @@
   }
 
   // ==================================================
-  // 9. BARRE SUPERIEURE
+  // 11. BARRE SUPERIEURE
   // ==================================================
 
   function renderTopbar(user) {
@@ -682,7 +779,7 @@
   }
 
   // ==================================================
-  // 10. MENU MOBILE
+  // 12. MENU MOBILE
   // ==================================================
 
   function toggleMobileMenu() {
@@ -731,7 +828,7 @@
   }
 
   // ==================================================
-  // 11. DECONNEXION
+  // 13. DECONNEXION
   // ==================================================
 
   async function logout() {
@@ -767,7 +864,7 @@
   }
 
   // ==================================================
-  // 12. APPLICATION PRINCIPALE
+  // 14. APPLICATION PRINCIPALE
   // ==================================================
 
   async function renderApplication() {
@@ -824,7 +921,7 @@
         h(
           'small',
           null,
-          'Version ' + UM.VERSION
+          'Version 5.1'
         )
       )
     );
@@ -859,24 +956,24 @@
 
     // Vérification de la page demandée.
 
-    if (
-      !UM.pages ||
-      !UM.pages[currentPage]
-    ) {
+    if (!isPageAvailable(currentPage)) {
       currentPage = 'accueil';
     }
 
     const page = UM.pages[currentPage];
+    const pageTitle = getPageTitle(
+      currentPage,
+      page
+    );
 
-    if (
-      !page ||
-      typeof page.render !== 'function'
-    ) {
+    const renderPage = getPageRenderer(page);
+
+    if (!renderPage) {
       content.appendChild(
         h(
           'div',
           { className: 'card' },
-          'Ce module est en cours de préparation.'
+          'Ce module est en cours de préparation ou son moteur n’est pas chargé.'
         )
       );
 
@@ -896,16 +993,20 @@
           'p',
           null,
           'Chargement du module ' +
-          (page.title || currentPage) +
+          pageTitle +
           '...'
         )
       )
     );
 
     try {
-      // Le rendu de la page peut être asynchrone.
+      /*
+       * Compatibilité :
+       * - anciennes pages : page.render(content)
+       * - moteurs autonomes : page(content)
+       */
 
-      const result = page.render(content);
+      const result = renderPage(content);
 
       if (
         result &&
@@ -929,7 +1030,8 @@
       }
 
       console.error(
-        'Erreur de chargement du module :',
+        'Erreur de chargement du module ' +
+        currentPage + ' :',
         error
       );
 
@@ -941,7 +1043,7 @@
   }
 
   // ==================================================
-  // 13. EVENEMENTS DE CONNEXION
+  // 15. EVENEMENTS DE CONNEXION
   // ==================================================
 
   function registerConnectionEvents() {
@@ -965,7 +1067,7 @@
   }
 
   // ==================================================
-  // 14. RACCOURCIS CLAVIER
+  // 16. RACCOURCIS CLAVIER
   // ==================================================
 
   function registerKeyboardEvents() {
@@ -980,7 +1082,7 @@
   }
 
   // ==================================================
-  // 15. DEMARRAGE
+  // 17. DEMARRAGE
   // ==================================================
 
   async function start() {
@@ -1014,7 +1116,7 @@
   }
 
   // ==================================================
-  // 16. SERVICE WORKER / PWA
+  // 18. SERVICE WORKER / PWA
   // ==================================================
 
   function registerServiceWorker() {
@@ -1044,7 +1146,7 @@
   }
 
   // ==================================================
-  // 17. INITIALISATION
+  // 19. INITIALISATION
   // ==================================================
 
   registerConnectionEvents();
@@ -1052,13 +1154,13 @@
   registerServiceWorker();
 
   // ==================================================
-  // 18. LANCEMENT
+  // 20. LANCEMENT
   // ==================================================
 
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.0 chargée.'
+    'U-MEAL PRO : application principale version 5.1 chargée.'
   );
 
 })();
