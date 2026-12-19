@@ -1,8 +1,9 @@
 
+
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.3
+   Version 5.4
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
@@ -11,6 +12,7 @@
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
    RENDU SYNCHRONE ET ASYNCHRONE
    IDENTITE VISUELLE PWA
+   ICONE AGRANDIE SUR L'ECRAN DE CONNEXION
    ===================================================== */
 
 (function () {
@@ -309,29 +311,64 @@
 
     clearApp();
 
+    // Icône officielle U-MEAL PRO.
+    // Dimensions agrandies : 112 x 112 pixels.
+
+    const loginIcon = h(
+      'img',
+      {
+        className: 'login-brand-icon',
+        src: './icon-192.png',
+        alt: 'Icône officielle de U-MEAL PRO',
+        width: 112,
+        height: 112,
+        loading: 'eager',
+        decoding: 'async'
+      }
+    );
+
+    // Si l'image ne peut pas être chargée,
+    // elle est masquée sans bloquer la connexion.
+
+    addEvent(loginIcon, 'error', function () {
+      console.error(
+        'U-MEAL PRO : icône de connexion introuvable.'
+      );
+
+      loginIcon.hidden = true;
+    });
+
     const form = h(
       'form',
       {
         className: 'login-card',
         autocomplete: 'on'
       },
+
+      // Icône agrandie au-dessus du formulaire.
+      loginIcon,
+
       h('h1', null, 'U-MEAL PRO'),
       h('h2', null, 'Connexion'),
+
       h(
         'p',
         null,
         'Connectez-vous à votre espace de travail.'
       ),
+
       makeField(
         'Adresse e-mail',
         'email',
         'email'
       ),
+
       makeField(
         'Mot de passe',
         'password',
         'password'
       ),
+
       h(
         'button',
         {
@@ -340,6 +377,7 @@
         },
         'Se connecter'
       ),
+
       h(
         'small',
         { className: 'login-footer' },
@@ -936,7 +974,7 @@
         h(
           'small',
           null,
-          'Version 5.3'
+          'Version 5.4'
         )
       )
     );
@@ -1200,9 +1238,8 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.3 chargée.'
+    'U-MEAL PRO : application principale version 5.4 chargée.'
   );
 
 })();
-
 
