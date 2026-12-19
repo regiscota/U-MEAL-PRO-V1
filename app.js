@@ -1,9 +1,8 @@
 
-
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.2
+   Version 5.3
    Compatible core.js 7.0
    Compatible ui.js 3.0
    Compatible pages.js 5.0
@@ -11,6 +10,7 @@
    Compatible qualite.js 1.0+
    SUPABASE AUTH + NAVIGATION + RESPONSIVE
    RENDU SYNCHRONE ET ASYNCHRONE
+   IDENTITE VISUELLE PWA
    ===================================================== */
 
 (function () {
@@ -876,29 +876,52 @@
       { className: 'app-layout' }
     );
 
+    // ----------------------------------------------
+    // IDENTITE VISUELLE U-MEAL PRO
+    // L'icone applicative est distincte du logo AP2MD.
+    // ----------------------------------------------
+
+    const brandImage = h(
+      'img',
+      {
+        className: 'brand-symbol-image',
+        src: './icon-192.png',
+        alt: 'Icône de U-MEAL PRO',
+        width: 48,
+        height: 48,
+        loading: 'eager'
+      }
+    );
+
+    const brandSymbol = h(
+      'div',
+      { className: 'brand-symbol' },
+      brandImage
+    );
+
+    const brandText = h(
+      'div',
+      { className: 'brand-text' },
+      h('h2', null, 'U-MEAL PRO'),
+      h(
+        'small',
+        null,
+        'Système MEAL universel'
+      )
+    );
+
+    const brand = h(
+      'div',
+      { className: 'brand' },
+      brandSymbol,
+      brandText
+    );
+
     const sidebar = h(
       'aside',
       { className: 'sidebar' },
 
-      h(
-        'div',
-        { className: 'brand' },
-        h(
-          'div',
-          { className: 'brand-symbol' },
-          'UM'
-        ),
-        h(
-          'div',
-          { className: 'brand-text' },
-          h('h2', null, 'U-MEAL PRO'),
-          h(
-            'small',
-            null,
-            'Système MEAL universel'
-          )
-        )
-      ),
+      brand,
 
       renderSidebar(),
 
@@ -913,7 +936,7 @@
         h(
           'small',
           null,
-          'Version 5.2'
+          'Version 5.3'
         )
       )
     );
@@ -946,6 +969,26 @@
 
     app.appendChild(layout);
 
+    // ----------------------------------------------
+    // VERIFICATION DU CHARGEMENT DE L'ICONE
+    // ----------------------------------------------
+
+    brandImage.addEventListener(
+      'error',
+      function () {
+        console.error(
+          'U-MEAL PRO : icône introuvable : ./icon-192.png'
+        );
+
+        brandSymbol.classList.add(
+          'brand-symbol-fallback'
+        );
+
+        brandSymbol.textContent = 'UM';
+      },
+      { once: true }
+    );
+
     if (!isPageAvailable(currentPage)) {
       currentPage = 'accueil';
     }
@@ -971,7 +1014,7 @@
       return;
     }
 
-    // Affichage temporaire pendant le chargement.
+    // AFFICHAGE TEMPORAIRE PENDANT LE CHARGEMENT
 
     content.appendChild(
       h(
@@ -1003,27 +1046,13 @@
        * 3. Pages autonomes asynchrones :
        *    Elles retournent une Promise contenant
        *    un élément HTML.
-       *
-       * Le moteur qualité appartient au troisième cas.
        */
 
       const result = await renderPage(content);
 
-      // Empêcher un ancien chargement de remplacer
-      // une navigation plus récente.
-
       if (renderId !== rendering) {
         return;
       }
-
-      /*
-       * CORRECTION PRINCIPALE :
-       * Si le moteur retourne un élément HTML,
-       * celui-ci remplace le message de chargement.
-       *
-       * Si le moteur a déjà rempli content lui-même,
-       * aucun remplacement supplémentaire n'est fait.
-       */
 
       if (
         result &&
@@ -1171,7 +1200,9 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.2 chargée.'
+    'U-MEAL PRO : application principale version 5.3 chargée.'
   );
 
 })();
+
+
