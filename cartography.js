@@ -1,12 +1,23 @@
 
+
 /* =====================================================
    U-MEAL PRO
    CARTOGRAPHIE INTERACTIVE
-   Version 2.0
+   Version 2.1
    Leaflet + OpenStreetMap
-   Marqueurs différenciés par statut
-   Filtres + fiches projets + statistiques
-   Isolation des données par organisation
+
+   AMELIORATIONS :
+   - Marqueurs différenciés par statut
+   - Reconnaissance renforcée des statuts
+   - Filtres dynamiques
+   - Fiches détaillées des projets
+   - Statistiques géographiques
+   - Validation stricte des coordonnées GPS
+   - Isolation des données par organisation
+   - Gestion sécurisée du chargement Leaflet
+   - Protection contre les changements de page
+   - Adaptation ordinateur et téléphone
+   - Aucune position fictive
    ===================================================== */
 
 (function () {
@@ -19,6 +30,8 @@
       'U-MEAL PRO : pages.js doit être chargé avant cartography.js.'
     );
   }
+
+  const VERSION = '2.1';
 
   const LEAFLET_JS =
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
@@ -42,22 +55,45 @@
     ongoing: COLORS.green,
     active: COLORS.green,
     en_cours: COLORS.green,
+    en_execution: COLORS.green,
+    execution: COLORS.green,
+    in_progress: COLORS.green,
+
     completed: COLORS.blue,
     finished: COLORS.blue,
     termine: COLORS.blue,
-    terminated: COLORS.blue,
+    terminee: COLORS.blue,
+    acheve: COLORS.blue,
+    achevee: COLORS.blue,
+    closed: COLORS.blue,
+    cloture: COLORS.blue,
+
     planned: COLORS.brown,
+    planifie: COLORS.brown,
+    planifiee: COLORS.brown,
     planned_project: COLORS.brown,
     planned_status: COLORS.brown,
+    pending: COLORS.brown,
+    en_attente: COLORS.brown,
+
     suspended: COLORS.burgundy,
+    suspendu: COLORS.burgundy,
+    suspendue: COLORS.burgundy,
+    paused: COLORS.burgundy,
+    en_pause: COLORS.burgundy,
+
     cancelled: COLORS.grey,
     canceled: COLORS.grey,
+    annule: COLORS.grey,
+    annulee: COLORS.grey,
+    abandoned: COLORS.grey,
     unknown: COLORS.grey
   };
 
   let leafletPromise = null;
   let activeMap = null;
   let activeMapToken = 0;
+  let mapSequence = 0;
 
   /* =================================================
      1. CHARGEMENT DES STYLES LEAFLET
@@ -99,40 +135,56 @@
         'script[data-umeal-leaflet="true"]'
       );
 
+      function handleSuccess() {
+        if (window.L) {
+          if (script) {
+            script.dataset.umealLoaded = 'true';
+          }
+
+          resolve(window.L);
+        } else {
+          leafletPromise = null;
+
+          reject(
+            new Error('La bibliothèque Leaflet est indisponible.')
+          );
+        }
+      }
+
+      function handleError() {
+        leafletPromise = null;
+
+        reject(
+          new Error(
+            'Impossible de charger Leaflet. Vérifiez votre connexion Internet.'
+          )
+        );
+      }
+
       if (script) {
-        if (script.dataset.umealLoaded === 'true' && window.L) {
+        if (window.L) {
           resolve(window.L);
           return;
         }
 
-        script.addEventListener(
-          'load',
-          function () {
-            if (window.L) {
-              script.dataset.umealLoaded = 'true';
-              resolve(window.L);
-            } else {
-              leafletPromise = null;
-              reject(
-                new Error('La bibliothèque Leaflet est indisponible.')
-              );
-            }
-          },
-          { once: true }
-        );
+        if (script.dataset.umealFailed === 'true') {
+          script.remove();
+          script = null;
+        } else {
+          script.addEventListener(
+            'load',
+            handleSuccess,
+            { once: true }
+          );
 
-        script.addEventListener(
-          'error',
-          function () {
-            leafletPromise = null;
-            reject(
-              new Error('Impossible de charger Leaflet.')
-            );
-          },
-          { once: true }
-        );
+          script.addEventListener(
+            'error',
+            handleError,
+            { once: true }
+          );
 
-        return;
+          return;
+        }
       }
 
       script = document.createElement('script');
@@ -141,25 +193,11 @@
       script.async = true;
       script.dataset.umealLeaflet = 'true';
 
-      script.onload = function () {
-        if (window.L) {
-          script.dataset.umealLoaded = 'true';
-          resolve(window.L);
-        } else {
-          leafletPromise = null;
-          reject(
-            new Error('Leaflet n’a pas pu être initialisé.')
-          );
-        }
-      };
+      script.onload = handleSuccess;
 
       script.onerror = function () {
-        leafletPromise = null;
-        reject(
-          new Error(
-            'Échec du chargement de Leaflet. Vérifiez Internet.'
-          )
-        );
+        script.dataset.umealFailed = 'true';
+        handleError();
       };
 
       document.head.appendChild(script);
@@ -257,7 +295,7 @@
 
       .umeal-map-filter select {
         width: 100%;
-        min-height: 40px;
+        min-height: 42px;
         padding: 8px 10px;
         border: 1px solid #D8E0D7;
         border-radius: 8px;
@@ -266,7 +304,7 @@
       }
 
       .umeal-map-button {
-        min-height: 40px;
+        min-height: 42px;
         padding: 9px 15px;
         border: none;
         border-radius: 8px;
@@ -278,6 +316,12 @@
 
       .umeal-map-button:hover {
         background: #285428;
+      }
+
+      .umeal-map-button:focus-visible,
+      .umeal-map-filter select:focus-visible {
+        outline: 3px solid rgba(53,107,53,.25);
+        outline-offset: 2px;
       }
 
       .umeal-map-button:disabled {
@@ -339,6 +383,7 @@
 
       .umeal-map-project-popup {
         min-width: 210px;
+        max-width: 280px;
         line-height: 1.6;
       }
 
@@ -350,6 +395,7 @@
       .umeal-map-popup-line {
         margin-top: 3px;
         font-size: 12px;
+        overflow-wrap: anywhere;
       }
 
       .umeal-map-popup-status {
@@ -436,12 +482,12 @@
     if (
       value === null ||
       value === undefined ||
-      value === ''
+      String(value).trim() === ''
     ) {
       return 'Non renseigné';
     }
 
-    return String(value);
+    return String(value).trim();
   }
 
   function normalizeText(value) {
@@ -467,16 +513,39 @@
       ongoing: 'En cours',
       active: 'Actif',
       en_cours: 'En cours',
+      en_execution: 'En exécution',
+      execution: 'En cours',
+      in_progress: 'En cours',
+
       completed: 'Terminé',
       finished: 'Terminé',
       termine: 'Terminé',
-      terminated: 'Clôturé',
+      terminee: 'Terminée',
+      acheve: 'Achevé',
+      achevee: 'Achevée',
+      closed: 'Clôturé',
+      cloture: 'Clôturé',
+
       planned: 'Planifié',
+      planifie: 'Planifié',
+      planifiee: 'Planifiée',
       planned_project: 'Planifié',
       planned_status: 'Planifié',
+      pending: 'En attente',
+      en_attente: 'En attente',
+
       suspended: 'Suspendu',
+      suspendu: 'Suspendu',
+      suspendue: 'Suspendue',
+      paused: 'En pause',
+      en_pause: 'En pause',
+
       cancelled: 'Annulé',
       canceled: 'Annulé',
+      annule: 'Annulé',
+      annulee: 'Annulée',
+      abandoned: 'Abandonné',
+
       unknown: 'Non renseigné'
     };
 
@@ -500,10 +569,10 @@
     if (
       rawLatitude === null ||
       rawLatitude === undefined ||
-      rawLatitude === '' ||
+      String(rawLatitude).trim() === '' ||
       rawLongitude === null ||
       rawLongitude === undefined ||
-      rawLongitude === ''
+      String(rawLongitude).trim() === ''
     ) {
       return null;
     }
@@ -531,10 +600,15 @@
   }
 
   function belongsToOrganization(project, orgId) {
+    const projectOrgId =
+      project.organization_id ||
+      project.organizationId ||
+      project.orgId;
+
     return (
-      project.organization_id === orgId ||
-      project.organizationId === orgId ||
-      project.orgId === orgId
+      projectOrgId !== null &&
+      projectOrgId !== undefined &&
+      String(projectOrgId) === String(orgId)
     );
   }
 
@@ -586,7 +660,11 @@
     wrapper.className = 'umeal-map-project-popup';
 
     const title = document.createElement('strong');
-    title.textContent = safeValue(project.name);
+    title.textContent = safeValue(
+      project.name ||
+      project.title ||
+      project.project_name
+    );
 
     const code = document.createElement('div');
     code.className = 'umeal-map-popup-line';
@@ -613,6 +691,24 @@
         project.location
       );
 
+    const startDate = document.createElement('div');
+    startDate.className = 'umeal-map-popup-line';
+    startDate.textContent =
+      'Début : ' +
+      safeValue(
+        project.start_date ||
+        project.startDate
+      );
+
+    const endDate = document.createElement('div');
+    endDate.className = 'umeal-map-popup-line';
+    endDate.textContent =
+      'Fin : ' +
+      safeValue(
+        project.end_date ||
+        project.endDate
+      );
+
     const status = getProjectStatus(project);
 
     const statusBadge = document.createElement('span');
@@ -627,6 +723,8 @@
       region,
       prefecture,
       locality,
+      startDate,
+      endDate,
       statusBadge
     );
 
@@ -641,12 +739,16 @@
     const status = getProjectStatus(project);
     const color = getStatusColor(status);
 
+    const marker = document.createElement('div');
+    marker.className = 'umeal-project-marker';
+    marker.style.backgroundColor = color;
+
+    const center = document.createElement('span');
+    marker.appendChild(center);
+
     return L.divIcon({
       className: '',
-      html:
-        '<div class="umeal-project-marker" style="background-color:' +
-        color +
-        '"><span></span></div>',
+      html: marker.outerHTML,
       iconSize: [30, 38],
       iconAnchor: [15, 36],
       popupAnchor: [0, -34]
@@ -680,8 +782,8 @@
     legend.append(
       createLegendItem('En cours / Actif', COLORS.green),
       createLegendItem('Terminé', COLORS.blue),
-      createLegendItem('Planifié', COLORS.brown),
-      createLegendItem('Suspendu', COLORS.burgundy),
+      createLegendItem('Planifié / En attente', COLORS.brown),
+      createLegendItem('Suspendu / En pause', COLORS.burgundy),
       createLegendItem('Autre statut', COLORS.grey)
     );
 
@@ -689,7 +791,24 @@
   }
 
   /* =================================================
-     9. CONSTRUCTION DE LA CARTE
+     9. OUTILS DE CARTE
+     ================================================= */
+
+  function fitMapToMarkers(map, markerLayer) {
+    if (markerLayer.getLayers().length > 0) {
+      map.fitBounds(
+        markerLayer.getBounds().pad(0.20),
+        {
+          maxZoom: 10
+        }
+      );
+    } else {
+      map.setView(RCA_CENTER, MAP_ZOOM);
+    }
+  }
+
+  /* =================================================
+     10. CONSTRUCTION DE LA CARTE
      ================================================= */
 
   async function renderInteractiveMap(
@@ -705,8 +824,9 @@
     const token = ++activeMapToken;
 
     const mapContainer = document.createElement('div');
+
     mapContainer.className = 'umeal-map-container';
-    mapContainer.id = 'umeal-map-' + token;
+    mapContainer.id = 'umeal-map-' + (++mapSequence);
 
     container.appendChild(mapContainer);
 
@@ -766,6 +886,13 @@
       }
 
       function updateMarkers() {
+        if (
+          !mapContainer.isConnected ||
+          token !== activeMapToken
+        ) {
+          return;
+        }
+
         markerLayer.clearLayers();
 
         const visibleProjects = getVisibleProjects();
@@ -779,7 +906,11 @@
 
           const marker = L.marker(coordinates, {
             icon: createProjectIcon(L, project),
-            title: safeValue(project.name),
+            title: safeValue(
+              project.name ||
+              project.title ||
+              project.project_name
+            ),
             alt: 'Projet : ' + safeValue(project.name)
           });
 
@@ -794,16 +925,9 @@
           visibleProjects.length +
           ' projet(s) affiché(s) sur la carte';
 
-        if (visibleProjects.length > 0) {
-          map.fitBounds(
-            markerLayer.getBounds().pad(0.20),
-            {
-              maxZoom: 10
-            }
-          );
-        } else {
-          map.setView(RCA_CENTER, MAP_ZOOM);
-        }
+        fitButton.disabled = visibleProjects.length === 0;
+
+        fitMapToMarkers(map, markerLayer);
       }
 
       filterSelect.addEventListener(
@@ -814,29 +938,27 @@
       fitButton.addEventListener(
         'click',
         function () {
-          if (markerLayer.getLayers().length > 0) {
-            map.fitBounds(
-              markerLayer.getBounds().pad(0.20),
-              {
-                maxZoom: 10
-              }
-            );
-          } else {
-            map.setView(RCA_CENTER, MAP_ZOOM);
+          if (
+            !mapContainer.isConnected ||
+            token !== activeMapToken
+          ) {
+            return;
           }
+
+          fitMapToMarkers(map, markerLayer);
         }
       );
 
       updateMarkers();
 
-      setTimeout(function () {
+      requestAnimationFrame(function () {
         if (
           mapContainer.isConnected &&
           token === activeMapToken
         ) {
           map.invalidateSize();
         }
-      }, 250);
+      });
 
     } catch (error) {
       console.error(
@@ -844,7 +966,10 @@
         error
       );
 
-      if (!mapContainer.isConnected) {
+      if (
+        !mapContainer.isConnected ||
+        token !== activeMapToken
+      ) {
         return;
       }
 
@@ -852,6 +977,7 @@
 
       const message = document.createElement('div');
       message.className = 'umeal-map-error';
+
       message.textContent =
         'La carte interactive ne peut pas être chargée. ' +
         'Vérifiez votre connexion Internet et réessayez.';
@@ -861,7 +987,7 @@
   }
 
   /* =================================================
-     10. FILTRES
+     11. FILTRES
      ================================================= */
 
   function buildStatusFilter(projects) {
@@ -873,7 +999,13 @@
 
     const select = document.createElement('select');
 
+    select.setAttribute(
+      'aria-label',
+      'Filtrer les projets par statut'
+    );
+
     const allOption = document.createElement('option');
+
     allOption.value = '';
     allOption.textContent = 'Tous les statuts';
 
@@ -885,8 +1017,10 @@
 
     statuses.forEach(function (status) {
       const option = document.createElement('option');
+
       option.value = status;
       option.textContent = getStatusLabel(status);
+
       select.appendChild(option);
     });
 
@@ -899,7 +1033,7 @@
   }
 
   /* =================================================
-     11. MODULE CARTOGRAPHIE
+     12. MODULE CARTOGRAPHIE
      ================================================= */
 
   const originalPage = UM.pages.cartographie;
@@ -926,6 +1060,7 @@
       title.textContent = 'Cartographie des interventions';
 
       const description = document.createElement('p');
+
       description.textContent =
         'Visualisation géographique et suivi des projets de votre organisation.';
 
@@ -933,6 +1068,7 @@
       container.appendChild(heading);
 
       const loading = document.createElement('div');
+
       loading.className = 'card';
       loading.textContent =
         'Chargement des données géographiques...';
@@ -951,9 +1087,14 @@
           return;
         }
 
+        const renderToken = activeMapToken;
+
         const projects = await loadProjects();
 
-        if (!loading.isConnected) {
+        if (
+          !loading.isConnected ||
+          renderToken !== activeMapToken
+        ) {
           return;
         }
 
@@ -964,6 +1105,7 @@
         });
 
         const summary = document.createElement('div');
+
         summary.className = 'umeal-map-summary';
 
         summary.append(
@@ -978,15 +1120,18 @@
         container.appendChild(summary);
 
         const panel = document.createElement('section');
+
         panel.className = 'umeal-map-panel';
 
         const mapTitle = document.createElement('h3');
+
         mapTitle.textContent =
           'Carte interactive des interventions';
 
         panel.appendChild(mapTitle);
 
         const note = document.createElement('div');
+
         note.className = 'umeal-map-note';
 
         if (locatedProjects.length > 0) {
@@ -1004,18 +1149,22 @@
         panel.appendChild(note);
 
         const toolbar = document.createElement('div');
+
         toolbar.className = 'umeal-map-toolbar';
 
         const filter = buildStatusFilter(projects);
 
         const fitButton = document.createElement('button');
+
         fitButton.type = 'button';
         fitButton.className = 'umeal-map-button';
         fitButton.textContent = 'Recentrer la carte';
         fitButton.disabled = locatedProjects.length === 0;
 
         const resultCount = document.createElement('span');
+
         resultCount.className = 'umeal-map-result-count';
+
         resultCount.textContent =
           locatedProjects.length +
           ' projet(s) géolocalisé(s)';
@@ -1033,6 +1182,7 @@
         container.appendChild(panel);
 
         const mapSection = document.createElement('section');
+
         mapSection.className = 'umeal-map-wrapper';
 
         container.appendChild(mapSection);
@@ -1045,7 +1195,15 @@
           fitButton
         );
 
+        if (
+          !container.isConnected ||
+          renderToken !== activeMapToken
+        ) {
+          return;
+        }
+
         const source = document.createElement('small');
+
         source.style.display = 'block';
         source.style.marginTop = '10px';
         source.style.color = '#777777';
@@ -1058,7 +1216,9 @@
 
         if (originalPage) {
           console.info(
-            'U-MEAL PRO : cartographie interactive v2.0 chargée.'
+            'U-MEAL PRO : cartographie interactive v' +
+            VERSION +
+            ' chargée.'
           );
         }
 
@@ -1070,6 +1230,7 @@
 
         if (loading.isConnected) {
           loading.className = 'umeal-map-error';
+
           loading.textContent =
             'Impossible de charger les données cartographiques. ' +
             'Vérifiez les données de l’organisation et réessayez.';
@@ -1079,7 +1240,9 @@
   };
 
   console.log(
-    'U-MEAL PRO : module cartographique v2.0 préparé.'
+    'U-MEAL PRO : module cartographique v' +
+    VERSION +
+    ' préparé.'
   );
 
 })();
