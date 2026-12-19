@@ -1,7 +1,8 @@
+
 /* =====================================================
    U-MEAL PRO
    PAGES ET MODULES
-   Version 5.0
+   Version 5.1
    Compatible avec core.js 7.0 et ui.js 3.0
    SUPABASE + INDEXEDDB
    ===================================================== */
@@ -627,8 +628,6 @@
         )
       );
 
-      // Graphique des projets par statut.
-
       c.append(
         createBarChart(
           'Projets par statut',
@@ -637,8 +636,6 @@
           )
         )
       );
-
-      // Graphique des bénéficiaires par sexe.
 
       c.append(
         createBarChart(
@@ -649,8 +646,6 @@
         )
       );
 
-      // Graphique des activités par statut.
-
       c.append(
         createBarChart(
           'Activités par statut',
@@ -659,8 +654,6 @@
           )
         )
       );
-
-      // Graphique des indicateurs par type.
 
       const indicatorTypeCounts = {};
 
@@ -943,11 +936,7 @@
                       objective: data.objective || null,
                       startDate: dateOrNull(data.startDate),
                       endDate: dateOrNull(data.endDate),
-
-                      // Le moteur core.js 7.0 attend "budget".
-                      // Il convertit ce champ vers budget_amount.
                       budget: numberOrNull(data.budget),
-
                       currency: data.currency || 'XAF',
                       status: 'draft'
                     }
@@ -2832,7 +2821,11 @@
     ['theorie_changement', 'Théorie du changement'],
     ['planification', 'Planification opérationnelle'],
     ['collecte', 'Collecte des données'],
-    ['importation', 'Import Kobo et ODK'],
+
+    // Le module "importation" est volontairement absent.
+    // Il est enregistré par importation.js, chargé après pages.js.
+    // Cela évite que cette page fictive remplace le véritable moteur.
+
     ['analyse', 'Analyse des données'],
     ['evaluations', 'Évaluations'],
     ['redevabilite', 'Redevabilité et plaintes'],
@@ -2871,7 +2864,7 @@
   // ==================================================
 
   console.log(
-    'U-MEAL PRO : pages version 5.0 chargées.'
+    'U-MEAL PRO : pages version 5.1 chargées.'
   );
 
 })();
