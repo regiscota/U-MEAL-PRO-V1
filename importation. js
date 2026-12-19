@@ -1,0 +1,1142 @@
+
+/* ============================================================
+   U-MEAL PRO
+   MOTEUR UNIVERSEL D'IMPORTATION
+   Version 1.0
+   CSV + JSON + XLSX
+   PROFILAGE + ANOMALIES + DOUBLONS
+   CONSERVATION DES DONNEES ORIGINALES
+   VALIDATION HUMAINE OBLIGATOIRE
+   Compatible core.js 7.0
+   Compatible ui.js 3.0
+   Compatible pages.js 5.0
+   ============================================================ */
+
+(function () {
+  'use strict';
+
+  const UM = window.UM;
+
+  if (!UM || !UM.pages) {
+    throw new Error(
+      'U-MEAL PRO : core.js et pages.js doivent être chargés avant importation.js.'
+    );
+  }
+
+  const MODULE_VERSION = '1.0.0';
+  const MAX_FILE_SIZE = 50 * 1024 * 1024;
+  const PREVIEW_LIMIT = 15;
+
+  const state = {
+    file: null,
+    rows: [],
+    headers: [],
+    source: '',
+    projectId: '',
+    fileName: '',
+    analysis: null,
+    importing: false,
+    xlsxLoading: false
+  };
+
+  function createId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+
+    return 'imp_' + Date.now() + '_' +
+      Math.random().toString(36).slice(2, 11);
+  }
+
+  function escapeHTML(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function notify(message, type) {
+    if (typeof UM.toast === 'function') {
+      UM.toast(message, type || 'info');
+    } else {
+      alert(message);
+    }
+  }
+
+  function getOrganization() {
+    if (typeof UM.organization === 'function') {
+      return UM.organization();
+    }
+
+    return null;
+  }
+
+  function getOrganizationId() {
+    const org = getOrganization();
+
+    if (!org) return '';
+
+    return org.id || org.orgId || org.organization_id || '';
+  }
+
+  function normalizeText(value) {
+    return String(value == null ? '' : value)
+      .trim()
+      .toLowerCase();
+  }
+
+  function isEmpty(value) {
+    return value === null ||
+      value === undefined ||
+      String(value).trim() === '';
+  }
+
+  function parseCSV(text, delimiter) {
+    const rows = [];
+    let row = [];
+    let value = '';
+    let quoted = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      const next = text[i + 1];
+
+      if (char === '"' && quoted && next === '"') {
+        value += '"';
+        i++;
+      } else if (char === '"') {
+        quoted = !quoted;
+      } else if (char === delimiter && !quoted) {
+        row.push(value);
+        value = '';
+      } else if ((char === '\n' || char === '\r') && !quoted) {
+        if (char === '\r' && next === '\n') i++;
+
+        row.push(value);
+
+        if (row.some(cell => !isEmpty(cell))) {
+          rows.push(row);
+        }
+
+        row = [];
+        value = '';
+      } else {
+        value += char;
+      }
+    }
+
+    row.push(value);
+
+    if (row.some(cell => !isEmpty(cell))) {
+      rows.push(row);
+    }
+
+    return rows;
+  }
+
+  function detectDelimiter(text) {
+    const firstLine = text.split(/\r?\n/)[0] || '';
+
+    const delimiters = [';', ',', '\t', '|'];
+
+    let selected = ',';
+    let maxCount = -1;
+
+    delimiters.forEach(delimiter => {
+      let count = 0;
+      let quoted = false;
+
+      for (let i = 0; i < firstLine.length; i++) {
+        if (firstLine[i] === '"') {
+          quoted = !quoted;
+        } else if (firstLine[i] === delimiter && !quoted) {
+          count++;
+        }
+      }
+
+      if (count > maxCount) {
+        maxCount = count;
+        selected = delimiter;
+      }
+    });
+
+    return selected;
+  }
+
+  function convertMatrixToObjects(matrix) {
+    if (!Array.isArray(matrix) || matrix.length < 2) {
+      throw new Error(
+        'Le fichier ne contient pas suffisamment de lignes.'
+      );
+    }
+
+    const headers = matrix[0].map((value, index) => {
+      const name = String(value == null ? '' : value).trim();
+      return name || 'colonne_' + (index + 1);
+    });
+
+    const rows = [];
+
+    for (let i = 1; i < matrix.length; i++) {
+      const line = matrix[i];
+
+      if (!Array.isArray(line)) continue;
+
+      const object = {};
+
+      headers.forEach((header, index) => {
+        object[header] =
+          line[index] === undefined || line[index] === null
+            ? ''
+            : line[index];
+      });
+
+      if (Object.values(object).some(value => !isEmpty(value))) {
+        rows.push(object);
+      }
+    }
+
+    return { headers, rows };
+  }
+
+  function convertJSON(data) {
+    let rows;
+
+    if (Array.isArray(data)) {
+      rows = data;
+    } else if (data && Array.isArray(data.results)) {
+      rows = data.results;
+    } else if (data && Array.isArray(data.submissions)) {
+      rows = data.submissions;
+    } else if (data && Array.isArray(data.data)) {
+      rows = data.data;
+    } else {
+      throw new Error(
+        'Structure JSON non reconnue. Un tableau de soumissions est attendu.'
+      );
+    }
+
+    if (!rows.length || typeof rows[0] !== 'object' || rows[0] === null) {
+      throw new Error('Aucune ligne exploitable dans le fichier JSON.');
+    }
+
+    const headers = Array.from(
+      new Set(rows.flatMap(row => Object.keys(row)))
+    );
+
+    return {
+      headers,
+      rows: rows.map(row => {
+        const result = {};
+
+        headers.forEach(header => {
+          const value = row[header];
+
+          result[header] =
+            value !== null && typeof value === 'object'
+              ? JSON.stringify(value)
+              : value == null
+                ? ''
+                : value;
+        });
+
+        return result;
+      })
+    };
+  }
+
+  async function loadXLSXLibrary() {
+    if (window.XLSX) return window.XLSX;
+
+    if (state.xlsxLoading) {
+      throw new Error('Chargement de la bibliothèque Excel en cours.');
+    }
+
+    state.xlsxLoading = true;
+
+    try {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+
+        script.src =
+          'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+
+        script.onload = resolve;
+
+        script.onerror = () => reject(
+          new Error(
+            'Impossible de charger le lecteur Excel. Vérifiez votre connexion.'
+          )
+        );
+
+        document.head.appendChild(script);
+      });
+
+      if (!window.XLSX) {
+        throw new Error('Bibliothèque Excel indisponible.');
+      }
+
+      return window.XLSX;
+    } finally {
+      state.xlsxLoading = false;
+    }
+  }
+
+  async function readFile(file) {
+    if (!file) {
+      throw new Error('Veuillez sélectionner un fichier.');
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      throw new Error('Le fichier dépasse la limite de 50 Mo.');
+    }
+
+    const extension = file.name.split('.').pop().toLowerCase();
+
+    if (extension === 'csv' || extension === 'txt') {
+      let text = await file.text();
+
+      if (text.charCodeAt(0) === 0xFEFF) {
+        text = text.slice(1);
+      }
+
+      const delimiter = detectDelimiter(text);
+      const matrix = parseCSV(text, delimiter);
+
+      return {
+        ...convertMatrixToObjects(matrix),
+        format: extension.toUpperCase(),
+        delimiter
+      };
+    }
+
+    if (extension === 'json') {
+      const text = await file.text();
+      const data = JSON.parse(text);
+
+      return {
+        ...convertJSON(data),
+        format: 'JSON'
+      };
+    }
+
+    if (extension === 'xlsx' || extension === 'xls') {
+      const XLSX = await loadXLSXLibrary();
+
+      const buffer = await file.arrayBuffer();
+
+      const workbook = XLSX.read(buffer, {
+        type: 'array',
+        cellDates: true
+      });
+
+      const sheetName = workbook.SheetNames[0];
+
+      if (!sheetName) {
+        throw new Error('Aucune feuille Excel détectée.');
+      }
+
+      const matrix = XLSX.utils.sheet_to_json(
+        workbook.Sheets[sheetName],
+        {
+          header: 1,
+          defval: '',
+          raw: false
+        }
+      );
+
+      return {
+        ...convertMatrixToObjects(matrix),
+        format: extension.toUpperCase(),
+        sheetName
+      };
+    }
+
+    throw new Error(
+      'Format non pris en charge. Utilisez CSV, TXT, JSON, XLS ou XLSX.'
+    );
+  }
+
+  function detectValueType(values) {
+    const valid = values.filter(value => !isEmpty(value));
+
+    if (!valid.length) return 'vide';
+
+    const isBoolean = valid.every(value =>
+      /^(oui|non|yes|no|true|false|1|0)$/i.test(String(value).trim())
+    );
+
+    if (isBoolean) return 'oui_non';
+
+    const isNumber = valid.every(value => {
+      const normalized = String(value)
+        .trim()
+        .replace(/\s/g, '')
+        .replace(',', '.');
+
+      return normalized !== '' && Number.isFinite(Number(normalized));
+    });
+
+    if (isNumber) return 'numérique';
+
+    const isDate = valid.every(value => {
+      const text = String(value).trim();
+
+      return /^\d{4}-\d{2}-\d{2}$/.test(text) ||
+        /^\d{2}[/-]\d{2}[/-]\d{4}$/.test(text);
+    });
+
+    if (isDate) return 'date';
+
+    return 'texte';
+  }
+
+  function analyzeData(rows, headers) {
+    const totalRows = rows.length;
+    const columns = [];
+    const anomalies = [];
+    const duplicateKeys = new Map();
+
+    headers.forEach(header => {
+      const values = rows.map(row => row[header]);
+      const emptyCount = values.filter(isEmpty).length;
+      const distinct = new Set(
+        values.filter(value => !isEmpty(value)).map(normalizeText)
+      );
+
+      columns.push({
+        name: header,
+        type: detectValueType(values),
+        empty: emptyCount,
+        filled: totalRows - emptyCount,
+        distinct: distinct.size,
+        completeness: totalRows
+          ? Math.round(((totalRows - emptyCount) / totalRows) * 100)
+          : 0
+      });
+
+      if (emptyCount > 0) {
+        anomalies.push({
+          type: 'missing',
+          field: header,
+          count: emptyCount,
+          message: emptyCount + ' valeur(s) manquante(s).'
+        });
+      }
+
+      if (distinct.size <= 1 && totalRows > 1) {
+        anomalies.push({
+          type: 'constant',
+          field: header,
+          count: totalRows,
+          message: 'Colonne constante ou presque constante.'
+        });
+      }
+    });
+
+    const rowKeys = rows.map(row =>
+      JSON.stringify(
+        headers.map(header => normalizeText(row[header]))
+      )
+    );
+
+    rowKeys.forEach((key, index) => {
+      duplicateKeys.set(key, (duplicateKeys.get(key) || 0) + 1);
+    });
+
+    const duplicateRows = rowKeys.filter(
+      key => duplicateKeys.get(key) > 1
+    ).length;
+
+    if (duplicateRows > 0) {
+      anomalies.push({
+        type: 'duplicate',
+        field: '',
+        count: duplicateRows,
+        message:
+          duplicateRows + ' ligne(s) impliquée(s) dans des doublons potentiels.'
+      });
+    }
+
+    const emptyRows = rows.filter(row =>
+      headers.every(header => isEmpty(row[header]))
+    ).length;
+
+    return {
+      totalRows,
+      totalColumns: headers.length,
+      columns,
+      anomalies,
+      duplicateRows,
+      emptyRows,
+      completeness: totalRows && headers.length
+        ? Math.round(
+            columns.reduce((sum, column) => sum + column.completeness, 0) /
+            columns.length
+          )
+        : 0
+    };
+  }
+
+  function renderStyles() {
+    if (document.getElementById('umeal-import-styles')) return;
+
+    const style = document.createElement('style');
+    style.id = 'umeal-import-styles';
+
+    style.textContent = `
+      .umeal-import { display:flex; flex-direction:column; gap:18px; }
+      .umeal-import .imp-card {
+        background:var(--card-bg,#fff);
+        border:1px solid var(--border-color,#e5e7eb);
+        border-radius:12px;
+        padding:18px;
+      }
+      .umeal-import .imp-title {
+        color:#356B35;
+        font-size:18px;
+        font-weight:700;
+        margin-bottom:12px;
+      }
+      .umeal-import .imp-muted {
+        color:var(--muted-color,#64748b);
+        font-size:13px;
+        line-height:1.6;
+      }
+      .umeal-import .imp-grid {
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+        gap:12px;
+      }
+      .umeal-import .imp-stat {
+        border:1px solid var(--border-color,#e5e7eb);
+        border-radius:10px;
+        padding:14px;
+      }
+      .umeal-import .imp-stat strong {
+        display:block;
+        font-size:23px;
+        color:#356B35;
+        margin-top:5px;
+      }
+      .umeal-import label {
+        display:block;
+        font-size:13px;
+        font-weight:600;
+        margin-bottom:7px;
+      }
+      .umeal-import input,
+      .umeal-import select {
+        width:100%;
+        min-height:42px;
+        border:1px solid #cbd5e1;
+        border-radius:8px;
+        padding:9px;
+        background:var(--input-bg,#fff);
+        color:var(--text-color,inherit);
+      }
+      .umeal-import .imp-button {
+        border:0;
+        border-radius:8px;
+        padding:11px 16px;
+        cursor:pointer;
+        font-weight:600;
+        background:#356B35;
+        color:#fff;
+      }
+      .umeal-import .imp-button.secondary {
+        background:#79502F;
+      }
+      .umeal-import .imp-button:disabled {
+        opacity:.5;
+        cursor:not-allowed;
+      }
+      .umeal-import .imp-actions {
+        display:flex;
+        flex-wrap:wrap;
+        gap:10px;
+        margin-top:14px;
+      }
+      .umeal-import .imp-table-wrap {
+        overflow-x:auto;
+        max-width:100%;
+      }
+      .umeal-import table {
+        border-collapse:collapse;
+        width:100%;
+        font-size:12px;
+        min-width:600px;
+      }
+      .umeal-import th,
+      .umeal-import td {
+        border-bottom:1px solid #e5e7eb;
+        padding:9px;
+        text-align:left;
+        max-width:240px;
+        overflow-wrap:anywhere;
+      }
+      .umeal-import th {
+        background:#f1f5f9;
+        color:#334155;
+        position:sticky;
+        top:0;
+      }
+      .umeal-import .imp-warning {
+        border-left:4px solid #79502F;
+        background:#f8f3ed;
+        color:#634126;
+        padding:12px;
+        border-radius:6px;
+        font-size:13px;
+      }
+      .umeal-import .imp-success {
+        border-left:4px solid #356B35;
+        background:#edf5ed;
+        color:#285328;
+        padding:12px;
+        border-radius:6px;
+        font-size:13px;
+      }
+      .umeal-import .imp-drop {
+        border:2px dashed #9ca3af;
+        border-radius:10px;
+        padding:24px;
+        text-align:center;
+      }
+      .umeal-import .imp-hidden { display:none; }
+      @media(max-width:600px) {
+        .umeal-import .imp-card { padding:13px; }
+        .umeal-import .imp-actions { flex-direction:column; }
+        .umeal-import .imp-button { width:100%; }
+      }
+    `;
+
+    document.head.appendChild(style);
+  }
+
+  function buildProjectOptions(projects) {
+    return projects.map(project => {
+      const id = project.id || '';
+      const name = project.name || project.code || 'Projet sans nom';
+
+      return `
+        <option value="${escapeHTML(id)}">
+          ${escapeHTML(name)}
+        </option>
+      `;
+    }).join('');
+  }
+
+  async function loadProjects() {
+    if (typeof UM.all !== 'function') return [];
+
+    const projects = await UM.all('projects');
+    const orgId = getOrganizationId();
+
+    return projects.filter(project => {
+      const projectOrg =
+        project.orgId || project.organization_id || project.organizationId;
+
+      return !orgId || projectOrg === orgId;
+    });
+  }
+
+  function renderPreview() {
+    const container = document.getElementById('imp-preview');
+    const analysis = state.analysis;
+
+    if (!container || !analysis) return;
+
+    const columns = state.headers;
+    const rows = state.rows.slice(0, PREVIEW_LIMIT);
+
+    const head = columns.map(column =>
+      `<th>${escapeHTML(column)}</th>`
+    ).join('');
+
+    const body = rows.map(row => `
+      <tr>
+        ${columns.map(column =>
+          `<td>${escapeHTML(row[column])}</td>`
+        ).join('')}
+      </tr>
+    `).join('');
+
+    container.innerHTML = `
+      <div class="imp-card">
+        <div class="imp-title">Prévisualisation des données</div>
+        <p class="imp-muted">
+          ${rows.length} ligne(s) affichée(s) sur ${analysis.totalRows}.
+          Les données originales ne sont pas modifiées.
+        </p>
+        <div class="imp-table-wrap">
+          <table>
+            <thead><tr>${head}</tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="imp-card">
+        <div class="imp-title">Profilage des colonnes</div>
+        <div class="imp-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Colonne</th>
+                <th>Type détecté</th>
+                <th>Valeurs renseignées</th>
+                <th>Valeurs manquantes</th>
+                <th>Complétude</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${analysis.columns.map(column => `
+                <tr>
+                  <td>${escapeHTML(column.name)}</td>
+                  <td>${escapeHTML(column.type)}</td>
+                  <td>${column.filled}</td>
+                  <td>${column.empty}</td>
+                  <td>${column.completeness}%</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="imp-card">
+        <div class="imp-title">Anomalies détectées</div>
+        ${
+          analysis.anomalies.length
+            ? analysis.anomalies.map(item => `
+                <div class="imp-warning" style="margin-bottom:8px">
+                  <strong>${escapeHTML(item.field || 'Ensemble des données')}</strong>
+                  <br>${escapeHTML(item.message)}
+                </div>
+              `).join('')
+            : '<div class="imp-success">Aucune anomalie simple détectée.</div>'
+        }
+        <p class="imp-muted">
+          Les anomalies sont des alertes à examiner. Elles ne déclenchent
+          aucune suppression ni correction automatique.
+        </p>
+      </div>
+    `;
+  }
+
+  function renderAnalysis() {
+    const container = document.getElementById('imp-analysis');
+
+    if (!container || !state.analysis) return;
+
+    const analysis = state.analysis;
+
+    container.innerHTML = `
+      <div class="imp-card">
+        <div class="imp-title">Résultat de l'analyse automatique</div>
+        <div class="imp-grid">
+          <div class="imp-stat">
+            <span class="imp-muted">Lignes détectées</span>
+            <strong>${analysis.totalRows}</strong>
+          </div>
+          <div class="imp-stat">
+            <span class="imp-muted">Colonnes détectées</span>
+            <strong>${analysis.totalColumns}</strong>
+          </div>
+          <div class="imp-stat">
+            <span class="imp-muted">Complétude moyenne</span>
+            <strong>${analysis.completeness}%</strong>
+          </div>
+          <div class="imp-stat">
+            <span class="imp-muted">Doublons potentiels</span>
+            <strong>${analysis.duplicateRows}</strong>
+          </div>
+        </div>
+      </div>
+    `;
+
+    renderPreview();
+  }
+
+  function resetAnalysis() {
+    state.rows = [];
+    state.headers = [];
+    state.analysis = null;
+    state.file = null;
+
+    const preview = document.getElementById('imp-preview');
+    const analysis = document.getElementById('imp-analysis');
+    const fileInput = document.getElementById('imp-file');
+
+    if (preview) preview.innerHTML = '';
+    if (analysis) analysis.innerHTML = '';
+    if (fileInput) fileInput.value = '';
+  }
+
+  async function analyzeSelectedFile() {
+    const fileInput = document.getElementById('imp-file');
+    const sourceInput = document.getElementById('imp-source');
+    const projectInput = document.getElementById('imp-project');
+    const button = document.getElementById('imp-analyze');
+
+    const file = fileInput && fileInput.files[0];
+
+    if (!file) {
+      notify('Sélectionnez d’abord un fichier.', 'warning');
+      return;
+    }
+
+    if (!getOrganizationId()) {
+      notify('Veuillez sélectionner une organisation active.', 'warning');
+      return;
+    }
+
+    button.disabled = true;
+    button.textContent = 'Analyse en cours...';
+
+    try {
+      resetAnalysis();
+
+      state.file = file;
+      state.fileName = file.name;
+      state.source = sourceInput.value;
+      state.projectId = projectInput.value;
+
+      const result = await readFile(file);
+
+      if (!result.rows.length) {
+        throw new Error('Le fichier ne contient aucune donnée.');
+      }
+
+      state.headers = result.headers;
+      state.rows = result.rows;
+      state.analysis = analyzeData(result.rows, result.headers);
+      state.format = result.format;
+
+      renderAnalysis();
+
+      notify(
+        'Analyse terminée : ' +
+        state.analysis.totalRows + ' ligne(s) détectée(s).',
+        'success'
+      );
+    } catch (error) {
+      console.error('U-MEAL PRO Importation:', error);
+      notify(error.message || 'Erreur pendant l’analyse.', 'error');
+      resetAnalysis();
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Analyser le fichier';
+    }
+  }
+
+  async function saveImportForValidation() {
+    if (state.importing) return;
+
+    if (!state.rows.length || !state.analysis) {
+      notify('Veuillez analyser un fichier avant de continuer.', 'warning');
+      return;
+    }
+
+    const orgId = getOrganizationId();
+
+    if (!orgId) {
+      notify('Organisation active obligatoire.', 'warning');
+      return;
+    }
+
+    const projectInput = document.getElementById('imp-project');
+    const sourceInput = document.getElementById('imp-source');
+    const confirmInput = document.getElementById('imp-confirm');
+
+    if (!confirmInput || !confirmInput.checked) {
+      notify(
+        'Veuillez confirmer que vous souhaitez enregistrer ces données pour vérification.',
+        'warning'
+      );
+      return;
+    }
+
+    const button = document.getElementById('imp-save');
+
+    state.importing = true;
+
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Enregistrement...';
+    }
+
+    try {
+      if (typeof UM.save !== 'function') {
+        throw new Error('Le moteur de sauvegarde local est indisponible.');
+      }
+
+      const importId = createId();
+      const now = new Date().toISOString();
+
+      const user = typeof UM.user === 'function' ? UM.user() : null;
+
+      const batch = {
+        id: importId,
+        recordType: 'import_batch',
+        module: 'universal_import',
+        moduleVersion: MODULE_VERSION,
+        orgId,
+        organization_id: orgId,
+        projectId: projectInput ? projectInput.value : '',
+        source: sourceInput ? sourceInput.value : state.source,
+        fileName: state.fileName,
+        fileFormat: state.format || '',
+        importedAt: now,
+        importedBy: user ? user.id || user.email || '' : '',
+        rowCount: state.rows.length,
+        columnCount: state.headers.length,
+        headers: state.headers.slice(),
+        analysis: state.analysis,
+        validationStatus: 'pending_review',
+        validated: false,
+        createdAt: now
+      };
+
+      await UM.save('records', batch);
+
+      for (let index = 0; index < state.rows.length; index++) {
+        const raw = state.rows[index];
+
+        const record = {
+          id: createId(),
+          recordType: 'imported_record',
+          module: 'universal_import',
+          orgId,
+          organization_id: orgId,
+          projectId: projectInput ? projectInput.value : '',
+          importId,
+          source: batch.source,
+          sourceFile: state.fileName,
+          sourceRow: index + 2,
+          rawData: JSON.parse(JSON.stringify(raw)),
+          originalHeaders: state.headers.slice(),
+          validationStatus: 'pending_review',
+          validated: false,
+          importedAt: now,
+          createdAt: now
+        };
+
+        await UM.save('records', record);
+      }
+
+      const success = document.getElementById('imp-result');
+
+      if (success) {
+        success.innerHTML = `
+          <div class="imp-success">
+            <strong>Importation enregistrée pour vérification.</strong>
+            <br>Identifiant : ${escapeHTML(importId)}
+            <br>${state.rows.length} ligne(s) conservée(s).
+            <br>Statut : En attente de validation humaine.
+            <br>Les données ne sont pas encore intégrées aux indicateurs.
+          </div>
+        `;
+      }
+
+      notify('Importation conservée pour vérification.', 'success');
+
+      confirmInput.checked = false;
+    } catch (error) {
+      console.error('U-MEAL PRO sauvegarde importation:', error);
+
+      notify(
+        'Erreur pendant l’enregistrement : ' +
+        (error.message || 'erreur inconnue.'),
+        'error'
+      );
+    } finally {
+      state.importing = false;
+
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Enregistrer pour validation';
+      }
+    }
+  }
+
+  async function renderImportationPage() {
+    renderStyles();
+
+    const projects = await loadProjects();
+
+    const container = document.createElement('div');
+    container.className = 'umeal-import';
+
+    container.innerHTML = `
+      <div class="imp-card">
+        <div class="imp-title">Moteur universel d'importation</div>
+        <p class="imp-muted">
+          Importez des données issues de KoboToolbox, ODK, Excel,
+          CSV ou JSON. U-MEAL PRO analyse leur structure et propose
+          un premier diagnostic sans modifier les données originales.
+        </p>
+      </div>
+
+      <div class="imp-card">
+        <div class="imp-title">1. Configuration de l'importation</div>
+
+        <div class="imp-grid">
+          <div>
+            <label for="imp-source">Source des données</label>
+            <select id="imp-source">
+              <option value="KoboToolbox">KoboToolbox</option>
+              <option value="ODK">ODK</option>
+              <option value="Excel">Excel</option>
+              <option value="CSV">CSV</option>
+              <option value="JSON">JSON</option>
+              <option value="Autre">Autre source</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="imp-project">Projet associé</label>
+            <select id="imp-project">
+              <option value="">Aucun projet sélectionné</option>
+              ${buildProjectOptions(projects)}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="imp-card">
+        <div class="imp-title">2. Sélection du fichier</div>
+
+        <div class="imp-drop">
+          <p><strong>Sélectionnez votre fichier de données</strong></p>
+          <p class="imp-muted">
+            Formats acceptés : CSV, TXT, JSON, XLS, XLSX.
+            Taille maximale : 50 Mo.
+          </p>
+          <input
+            type="file"
+            id="imp-file"
+            accept=".csv,.txt,.json,.xls,.xlsx"
+          />
+        </div>
+
+        <div class="imp-actions">
+          <button type="button" class="imp-button" id="imp-analyze">
+            Analyser le fichier
+          </button>
+          <button type="button" class="imp-button secondary" id="imp-reset">
+            Réinitialiser
+          </button>
+        </div>
+      </div>
+
+      <div id="imp-analysis"></div>
+      <div id="imp-preview"></div>
+
+      <div class="imp-card">
+        <div class="imp-title">3. Vérification humaine</div>
+
+        <div class="imp-warning">
+          L'analyse automatique ne constitue pas une validation.
+          Examinez les colonnes, les valeurs manquantes et les doublons
+          avant de conserver les données.
+        </div>
+
+        <p style="margin-top:14px">
+          <label style="display:flex;gap:9px;align-items:flex-start">
+            <input
+              type="checkbox"
+              id="imp-confirm"
+              style="width:18px;min-height:18px"
+            />
+            <span>
+              Je confirme que j'ai examiné l'analyse et souhaite
+              enregistrer les données originales pour vérification.
+            </span>
+          </label>
+        </p>
+
+        <div class="imp-actions">
+          <button
+            type="button"
+            class="imp-button"
+            id="imp-save"
+            disabled
+          >
+            Enregistrer pour validation
+          </button>
+        </div>
+
+        <div id="imp-result" style="margin-top:14px"></div>
+      </div>
+
+      <div class="imp-card">
+        <div class="imp-title">4. Protection et traçabilité</div>
+        <ul class="imp-muted">
+          <li>Les données sources sont conservées sans correction automatique.</li>
+          <li>Chaque ligne est associée à son importation.</li>
+          <li>Les données sont enregistrées localement dans IndexedDB.</li>
+          <li>Le statut initial est « En attente de validation ».</li>
+          <li>Aucun indicateur officiel n'est calculé à cette étape.</li>
+          <li>Aucune donnée n'est envoyée vers une table Supabase.</li>
+        </ul>
+      </div>
+    `;
+
+    const fileInput = container.querySelector('#imp-file');
+    const analyzeButton = container.querySelector('#imp-analyze');
+    const resetButton = container.querySelector('#imp-reset');
+    const saveButton = container.querySelector('#imp-save');
+    const confirmInput = container.querySelector('#imp-confirm');
+
+    analyzeButton.addEventListener('click', analyzeSelectedFile);
+
+    resetButton.addEventListener('click', () => {
+      resetAnalysis();
+
+      const result = document.getElementById('imp-result');
+
+      if (result) result.innerHTML = '';
+
+      notify('Analyse réinitialisée.', 'info');
+    });
+
+    confirmInput.addEventListener('change', () => {
+      saveButton.disabled = !confirmInput.checked ||
+        !state.rows.length ||
+        state.importing;
+    });
+
+    saveButton.addEventListener('click', saveImportForValidation);
+
+    fileInput.addEventListener('change', () => {
+      resetAnalysis();
+
+      const result = document.getElementById('imp-result');
+
+      if (result) result.innerHTML = '';
+
+      saveButton.disabled = true;
+    });
+
+    return container;
+  }
+
+  UM.pages.importation = renderImportationPage;
+
+  UM.importEngine = {
+    version: MODULE_VERSION,
+    analyze: analyzeData,
+    readFile,
+    reset: resetAnalysis
+  };
+
+  console.info(
+    'U-MEAL PRO : moteur universel d’importation ' +
+    MODULE_VERSION + ' initialisé.'
+  );
+
+})();
