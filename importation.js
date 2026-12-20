@@ -1,10 +1,8 @@
 
-    
-
-/* =========================================================
+   /* =========================================================
    U-MEAL PRO
    MODULE D'IMPORTATION UNIVERSELLE DES DONNEES
-   Version 1.4.0
+   Version 1.4.1
 
    - CSV, TXT, JSON, XLS, XLSX
    - Bouton explicite Analyser le fichier
@@ -14,7 +12,7 @@
    - Sélection d'une organisation accessible
    - Association à un projet
    - Accès au module Projets
-   - Confirmation obligatoire de lecture des données
+   - Deux confirmations obligatoires distinctes
    - Réinitialisation accessible
    - Messages et progression
    - Conservation des données brutes
@@ -36,7 +34,7 @@
   }
 
   const UM = window.UM;
-  const VERSION = '1.4.0';
+  const VERSION = '1.4.1';
   const STORE = 'records';
   const MODULE = 'universal_import';
   const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -54,7 +52,8 @@
     organizationId: '',
     projects: [],
     projectId: '',
-    confirmed: false,
+    confirmedRead: false,
+    confirmedData: false,
     importing: false,
     lastBatch: null,
     xlsxPromise: null
@@ -65,8 +64,10 @@
      ===================================================== */
 
   function uid() {
-    if (window.crypto &&
-        typeof window.crypto.randomUUID === 'function') {
+    if (
+      window.crypto &&
+      typeof window.crypto.randomUUID === 'function'
+    ) {
       return window.crypto.randomUUID();
     }
 
@@ -188,6 +189,11 @@
   function getFileExtension(name) {
     const parts = String(name || '').split('.');
     return parts.length > 1 ? parts.pop().toLowerCase() : '';
+  }
+
+  function resetConfirmations() {
+    state.confirmedRead = false;
+    state.confirmedData = false;
   }
 
   /* =====================================================
@@ -646,8 +652,10 @@
     if (['csv', 'txt'].includes(extension)) {
       const content = await file.text();
 
-      if (extension === 'txt' &&
-          !/[;,\t|]/.test(content.split(/\r?\n/)[0] || '')) {
+      if (
+        extension === 'txt' &&
+        !/[;,\t|]/.test(content.split(/\r?\n/)[0] || '')
+      ) {
         throw new Error('Le fichier TXT doit être structuré en colonnes.');
       }
 
@@ -676,7 +684,8 @@
     state.rows = result.rows;
     state.mappings = suggestFieldMapping(result.headers);
     state.analysis = analyzeData(result.headers, result.rows);
-    state.confirmed = false;
+
+    resetConfirmations();
 
     return {
       headers: state.headers,
@@ -731,7 +740,7 @@
       state.rows = [];
       state.mappings = {};
       state.analysis = null;
-      state.confirmed = false;
+      resetConfirmations();
 
       refreshAnalysis(container);
       showMessage(container, error.message, 'error');
@@ -834,7 +843,7 @@
       state.organizationId = organization.id;
       state.projectId = '';
       state.projects = [];
-      state.confirmed = false;
+      resetConfirmations();
 
       const projectSelect = container.querySelector(
         '#umeal-import-project'
@@ -846,6 +855,8 @@
       }
 
       await refreshProjects(container);
+
+      refreshAnalysis(container);
 
       showMessage(
         container,
@@ -941,10 +952,12 @@
       await loadProjects();
       select.innerHTML = buildProjectOptions();
 
-      if (state.projectId &&
-          !state.projects.some(function (project) {
-            return String(project.id) === String(state.projectId);
-          })) {
+      if (
+        state.projectId &&
+        !state.projects.some(function (project) {
+          return String(project.id) === String(state.projectId);
+        })
+      ) {
         state.projectId = '';
         select.value = '';
       }
@@ -1185,6 +1198,9 @@
           flex:0 0 auto;
           margin-top:1px;
           accent-color:#356B35;
+        }
+        .ui-import-confirm label {
+          cursor:pointer;
         }
         .ui-import-progress {
           height:9px;
@@ -1484,6 +1500,7 @@
       buildAnalysisHTML();
 
     mappingElement.classList.remove('ui-import-hidden');
+
     mappingElement.innerHTML = `
       <h3>4. Correspondance des champs</h3>
       <p class="ui-import-muted">
@@ -1496,12 +1513,25 @@
 
       <div class="ui-import-confirm">
         <input type="checkbox"
-               id="umeal-import-confirm"
-               ${state.confirmed ? 'checked' : ''}>
-        <label for="umeal-import-confirm">
-          Je confirme avoir lu et vérifié les données,
-          les anomalies détectées et les correspondances
-          proposées avant leur importation.
+               id="umeal-import-confirm-read"
+               ${state.confirmedRead ? 'checked' : ''}>
+        <label for="umeal-import-confirm-read">
+          <strong>Première confirmation :</strong>
+          Je confirme avoir lu les informations relatives à
+          l'importation et à l'association des données avec
+          l'organisation sélectionnée.
+        </label>
+      </div>
+
+      <div class="ui-import-confirm">
+        <input type="checkbox"
+               id="umeal-import-confirm-data"
+               ${state.confirmedData ? 'checked' : ''}>
+        <label for="umeal-import-confirm-data">
+          <strong>Deuxième confirmation :</strong>
+          Je confirme avoir vérifié les données, les anomalies
+          détectées, l'aperçu et les correspondances proposées.
+          J'autorise leur importation.
         </label>
       </div>
 
@@ -1626,16 +1656,18 @@
       throw new Error('Aucune donnée prête à être importée.');
     }
 
-    if (!state.confirmed) {
+    if (!state.confirmedRead || !state.confirmedData) {
       throw new Error(
-        'Veuillez cocher la confirmation de lecture et de vérification des données.'
+        'Les deux confirmations sont obligatoires. Veuillez confirmer la lecture des informations et la vérification des données.'
       );
     }
 
     const organizationId = getOrganizationId();
 
-    if (!organizationId ||
-        String(organizationId) !== String(state.organizationId)) {
+    if (
+      !organizationId ||
+      String(organizationId) !== String(state.organizationId)
+    ) {
       throw new Error(
         'L’organisation active ne correspond pas à l’organisation sélectionnée. Sélectionnez à nouveau l’organisation.'
       );
@@ -1684,6 +1716,8 @@
         (savedRows / state.rows.length) * 100
       );
 
+      if (!resultElement) return;
+
       resultElement.innerHTML = `
         <div class="ui-import-card">
           <h3>Importation en cours</h3>
@@ -1721,8 +1755,10 @@
         await saveRecord(record);
         savedRows++;
 
-        if (savedRows % 10 === 0 ||
-            savedRows === state.rows.length) {
+        if (
+          savedRows % 10 === 0 ||
+          savedRows === state.rows.length
+        ) {
           updateProgress();
         }
       }
@@ -1734,35 +1770,37 @@
       await saveRecord(batch);
       state.lastBatch = batch;
 
-      resultElement.innerHTML = `
-        <div class="ui-import-card">
-          <h3>Importation terminée</h3>
+      if (resultElement) {
+        resultElement.innerHTML = `
+          <div class="ui-import-card">
+            <h3>Importation terminée</h3>
 
-          <div class="ui-import-success">
-            ${savedRows} lignes ont été enregistrées avec succès.
+            <div class="ui-import-success">
+              ${savedRows} lignes ont été enregistrées avec succès.
+            </div>
+
+            <p><strong>Fichier :</strong>
+              ${escapeHTML(state.fileName)}</p>
+
+            <p><strong>Identifiant du lot :</strong>
+              ${escapeHTML(batch.id)}</p>
+
+            <p><strong>Organisation :</strong>
+              ${escapeHTML(batch.organizationName)}</p>
+
+            <p><strong>Projet associé :</strong>
+              ${escapeHTML(batch.projectName || 'Aucun projet associé')}</p>
+
+            <p><strong>Statut :</strong>
+              En attente de validation humaine.</p>
+
+            <p class="ui-import-muted">
+              Les données brutes sont conservées.
+              Aucune donnée n'a été automatiquement supprimée ou validée.
+            </p>
           </div>
-
-          <p><strong>Fichier :</strong>
-            ${escapeHTML(state.fileName)}</p>
-
-          <p><strong>Identifiant du lot :</strong>
-            ${escapeHTML(batch.id)}</p>
-
-          <p><strong>Organisation :</strong>
-            ${escapeHTML(batch.organizationName)}</p>
-
-          <p><strong>Projet associé :</strong>
-            ${escapeHTML(batch.projectName || 'Aucun projet associé')}</p>
-
-          <p><strong>Statut :</strong>
-            En attente de validation humaine.</p>
-
-          <p class="ui-import-muted">
-            Les données brutes sont conservées.
-            Aucune donnée n'a été automatiquement supprimée ou validée.
-          </p>
-        </div>
-      `;
+        `;
+      }
 
       showMessage(
         container,
@@ -1792,24 +1830,26 @@
         }
       }
 
-      resultElement.innerHTML = `
-        <div class="ui-import-card">
-          <h3>Importation interrompue</h3>
+      if (resultElement) {
+        resultElement.innerHTML = `
+          <div class="ui-import-card">
+            <h3>Importation interrompue</h3>
 
-          <div class="ui-import-alert">
-            ${savedRows} lignes ont été enregistrées avant l'interruption.
-            Les données déjà enregistrées ne sont pas supprimées.
+            <div class="ui-import-alert">
+              ${savedRows} lignes ont été enregistrées avant l'interruption.
+              Les données déjà enregistrées ne sont pas supprimées.
+            </div>
+
+            <p><strong>Erreur :</strong>
+              ${escapeHTML(error.message)}</p>
+
+            <p class="ui-import-muted">
+              Vérifiez le lot partiel avant de relancer le même fichier
+              afin d'éviter des doublons.
+            </p>
           </div>
-
-          <p><strong>Erreur :</strong>
-            ${escapeHTML(error.message)}</p>
-
-          <p class="ui-import-muted">
-            Vérifiez le lot partiel avant de relancer le même fichier
-            afin d'éviter des doublons.
-          </p>
-        </div>
-      `;
+        `;
+      }
 
       showMessage(
         container,
@@ -1852,7 +1892,7 @@
     state.rows = [];
     state.mappings = {};
     state.analysis = null;
-    state.confirmed = false;
+    resetConfirmations();
     state.lastBatch = null;
 
     const fileInput = container.querySelector('#umeal-import-file');
@@ -1893,7 +1933,7 @@
         state.rows = [];
         state.mappings = {};
         state.analysis = null;
-        state.confirmed = false;
+        resetConfirmations();
 
         const info = container.querySelector(
           '#umeal-import-file-info'
@@ -1959,15 +1999,29 @@
         return;
       }
 
-      if (target.id === 'umeal-import-confirm') {
-        state.confirmed = target.checked === true;
+      if (target.id === 'umeal-import-confirm-read') {
+        state.confirmedRead = target.checked === true;
 
         showMessage(
           container,
-          state.confirmed
-            ? 'Confirmation enregistrée. Vous pouvez lancer l’importation.'
-            : 'La confirmation est obligatoire avant l’importation.',
-          state.confirmed ? 'success' : 'warning'
+          state.confirmedRead
+            ? 'Première confirmation enregistrée : informations lues.'
+            : 'La première confirmation de lecture est obligatoire.',
+          state.confirmedRead ? 'success' : 'warning'
+        );
+
+        return;
+      }
+
+      if (target.id === 'umeal-import-confirm-data') {
+        state.confirmedData = target.checked === true;
+
+        showMessage(
+          container,
+          state.confirmedData
+            ? 'Deuxième confirmation enregistrée : données et correspondances vérifiées.'
+            : 'La deuxième confirmation de vérification est obligatoire.',
+          state.confirmedData ? 'success' : 'warning'
         );
 
         return;
@@ -1988,10 +2042,10 @@
           if (alreadyUsed) {
             state.mappings[source] = '';
             target.value = '';
-            state.confirmed = false;
+            state.confirmedData = false;
 
             const confirmation = container.querySelector(
-              '#umeal-import-confirm'
+              '#umeal-import-confirm-data'
             );
 
             if (confirmation) confirmation.checked = false;
@@ -2009,17 +2063,17 @@
         }
 
         state.mappings[source] = newTarget;
-        state.confirmed = false;
+        state.confirmedData = false;
 
         const confirmation = container.querySelector(
-          '#umeal-import-confirm'
+          '#umeal-import-confirm-data'
         );
 
         if (confirmation) confirmation.checked = false;
 
         showMessage(
           container,
-          'Correspondance mise à jour. Veuillez vérifier à nouveau les données.',
+          'Correspondance mise à jour. Veuillez vérifier à nouveau les correspondances et les données.',
           'info'
         );
       }
@@ -2164,7 +2218,7 @@
       state.rows = [];
       state.mappings = {};
       state.analysis = null;
-      state.confirmed = false;
+      resetConfirmations();
       state.lastBatch = null;
     },
 
@@ -2180,7 +2234,8 @@
         organizationId: state.organizationId,
         projectsCount: state.projects.length,
         projectId: state.projectId,
-        confirmed: state.confirmed,
+        confirmedRead: state.confirmedRead,
+        confirmedData: state.confirmedData,
         importing: state.importing,
         lastBatch: state.lastBatch
       };
@@ -2194,4 +2249,5 @@
     VERSION + ' chargé.'
   );
 
-})();
+})(); 
+
