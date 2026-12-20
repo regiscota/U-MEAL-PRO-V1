@@ -4,7 +4,7 @@
 /* =========================================================
    U-MEAL PRO
    MODULE D'ADMINISTRATION GENERALE
-   Version 1.4.0
+   Version 1.4.1
 
    Compatible :
    - core.js 7.1.0
@@ -48,8 +48,8 @@
     return;
   }
 
-  const VERSION = '1.4.0';
-  const EDGE_FUNCTION = 'admin-user-management';
+  const VERSION = '1.4.1';
+  const EDGE_FUNCTION = 'super-api';
 
   UM.pages = UM.pages || {};
 
@@ -60,6 +60,9 @@
 
   let currentContainer = null;
   let actionInProgress = false;
+
+  // Empêche d'attacher plusieurs fois les mêmes événements.
+  const boundActionContainers = new WeakSet();
 
   /* =====================================================
      OUTILS
@@ -224,8 +227,16 @@
         throw new Error(message);
       }
 
-      if (result.data && result.data.error) {
-        throw new Error(result.data.error);
+      if (result.data && result.data.success === false) {
+        throw new Error(
+          result.data.error || 'L’opération a échoué.'
+        );
+      }
+
+      if (!result.data) {
+        throw new Error(
+          'La fonction super-api n’a retourné aucune réponse.'
+        );
       }
 
       return result.data;
@@ -701,8 +712,6 @@
      ===================================================== */
 
   function openCreateUserModal() {
-    const organizations = getOrganizations();
-
     const body = `
       <div class="adm-field">
         <label>Nom complet *</label>
@@ -734,7 +743,7 @@
 
       <div class="adm-field">
         <label>Rôle dans l'organisation</label>
-        <select class="adm-select" name="organization_role">
+        <select class="adm-select" name="membership_role">
           <option value="member">member</option>
           <option value="org_admin">org_admin</option>
         </select>
@@ -756,7 +765,7 @@
           email:String(form.get('email') || '').trim(),
           global_role:form.get('global_role'),
           organization_id:form.get('organization_id') || null,
-          organization_role:form.get('organization_role')
+          membership_role:form.get('membership_role')
         });
 
         notify('Demande de création envoyée.', 'success');
@@ -864,7 +873,13 @@
 
     if (!user) throw new Error('Utilisateur introuvable.');
 
-    if (String(user.id) === String(getUser().id)) {
+    const currentUser = getUser();
+
+    if (
+      currentUser &&
+      currentUser.id &&
+      String(user.id) === String(currentUser.id)
+    ) {
       throw new Error('Tu ne peux pas supprimer ton propre compte.');
     }
 
@@ -1195,6 +1210,13 @@
      ===================================================== */
 
   function bindActionButtons(container) {
+    // Un seul écouteur par conteneur, même après actualisation.
+    if (boundActionContainers.has(container)) {
+      return;
+    }
+
+    boundActionContainers.add(container);
+
     container.addEventListener('click', async event => {
       const button = event.target.closest('[data-action]');
 
@@ -1202,6 +1224,8 @@
 
       const action = button.dataset.action;
       const id = button.dataset.id;
+
+      if (button.disabled) return;
 
       button.disabled = true;
 
