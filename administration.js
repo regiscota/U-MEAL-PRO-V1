@@ -1,55 +1,52 @@
 
+
 /* =========================================================
    U-MEAL PRO
    MODULE D'ADMINISTRATION GENERALE
-   Version 1.2.0
+   Version 1.3.0
 
    Compatible :
    - core.js 7.1.0
-   - pages.js 5.1+
    - app.js 5.8+
-   - Supabase Auth + PostgreSQL + RLS
+   - Supabase Auth
+   - Supabase PostgreSQL + RLS
 
    FONCTIONS :
    - Tableau de bord administratif
-   - Compte connecté
-   - Organisation active
-   - Organisations accessibles
-   - Appartenances et rôles
-   - Contrôle des permissions
-   - Informations sur la sécurité Supabase
+   - Consultation des profils Supabase
+   - Consultation des appartenances
+   - Association profils / organisations
+   - Recherche et filtres
+   - Actualisation des données
+
+   SECURITE :
+   - Client central UM.getSupabase()
+   - Aucune clé secrète côté navigateur
+   - Aucune écriture directe
+   - Respect des politiques RLS
 
    IMPORTANT :
-   - Aucune duplication du module importation.js
-   - Aucune modification de UM.pages.importation
-   - Aucune modification de UM.importEngine
-   - Aucune écriture directe dans Supabase
-   - Les droits restent contrôlés par core.js et RLS
+   - Ne modifie jamais UM.pages.importation
+   - Ne modifie jamais UM.importEngine
    ========================================================= */
 
 (function (window) {
   'use strict';
 
-  if (!window.UM) {
-    console.error('[U-MEAL PRO] administration.js : UM indisponible.');
+  const UM = window.UM;
+
+  if (!UM) {
+    console.error('[U-MEAL PRO] UM indisponible.');
     return;
   }
 
-  const UM = window.UM;
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
+
+  UM.pages = UM.pages || {};
 
   /* =====================================================
-     OUTILS DE SECURITE ET DE FORMATAGE
+     OUTILS GENERAUX
      ===================================================== */
-
-  function safeCall(fn, fallback) {
-    try {
-      return typeof fn === 'function' ? fn() : fallback;
-    } catch (error) {
-      console.warn('[Administration]', error);
-      return fallback;
-    }
-  }
 
   function escapeHTML(value) {
     return String(value == null ? '' : value)
@@ -60,86 +57,76 @@
       .replace(/'/g, '&#039;');
   }
 
-  function asArray(value) {
-    return Array.isArray(value) ? value : [];
+  function getUser() {
+    try {
+      return typeof UM.user === 'function' ? UM.user() : null;
+    } catch (_) {
+      return null;
+    }
   }
 
-  function getCurrentUser() {
-    return safeCall(() => UM.user(), null);
-  }
-
-  function getCurrentOrganization() {
-    return safeCall(() => UM.organization(), null);
+  function getOrganization() {
+    try {
+      return typeof UM.organization === 'function'
+        ? UM.organization()
+        : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function getOrganizations() {
-    return asArray(safeCall(() => UM.organizations(), []));
+    try {
+      return typeof UM.organizations === 'function'
+        ? UM.organizations() || []
+        : [];
+    } catch (_) {
+      return [];
+    }
   }
 
   function getMemberships() {
-    return asArray(UM.state && UM.state.memberships);
+    return UM.state && Array.isArray(UM.state.memberships)
+      ? UM.state.memberships
+      : [];
   }
 
   function isSuperAdmin() {
-    return Boolean(safeCall(() => UM.isSuper(), false));
+    try {
+      return typeof UM.isSuper === 'function' && UM.isSuper();
+    } catch (_) {
+      return false;
+    }
   }
 
-  function isOrganizationAdmin() {
-    return Boolean(safeCall(() => UM.isOrgAdmin(), false));
-  }
-
-  function can(permission) {
-    return Boolean(safeCall(() => UM.can(permission), false));
-  }
-
-  function getValue(object, keys, fallback) {
-    if (!object || typeof object !== 'object') return fallback;
-
-    for (const key of keys) {
-      if (
-        object[key] !== undefined &&
-        object[key] !== null &&
-        object[key] !== ''
-      ) {
-        return object[key];
-      }
+  function getSupabaseClient() {
+    if (
+      typeof UM.getSupabase === 'function'
+    ) {
+      return UM.getSupabase();
     }
 
-    return fallback;
-  }
+    if (UM.state && UM.state.supabase) {
+      return UM.state.supabase;
+    }
 
-  function getOrganizationName(org) {
-    return getValue(
-      org,
-      ['name', 'organization_name', 'nom', 'title'],
-      'Organisation sans nom'
+    throw new Error(
+      'Client Supabase indisponible. Vérifie core.js et la session.'
     );
   }
 
-  function getUserName(user) {
-    return getValue(
-      user,
-      ['full_name', 'name', 'display_name', 'email'],
-      'Utilisateur connecté'
+  function getRole(profile) {
+    return profile.global_role || 'user';
+  }
+
+  function getOrganizationName(id) {
+    const org = getOrganizations().find(item =>
+      String(item.id) === String(id)
     );
-  }
 
-  function getUserEmail(user) {
-    return getValue(user, ['email'], 'Non renseigné');
-  }
-
-  function getUserRole(user) {
-    if (isSuperAdmin()) return 'super_admin';
-
-    return getValue(
-      user,
-      ['platform_role', 'global_role', 'role'],
-      'user'
-    );
-  }
-
-  function getOrganizationRole(membership) {
-    return getValue(membership, ['role'], 'member');
+    return org
+      ? org.name || org.organization_name || 'Organisation'
+      : 'Organisation non chargée';
   }
 
   function formatDate(value) {
@@ -148,264 +135,235 @@
     const date = new Date(value);
 
     if (Number.isNaN(date.getTime())) {
-      return escapeHTML(value);
+      return 'Non renseignée';
     }
 
-    return date.toLocaleDateString('fr-FR', {
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric'
-    });
+    return date.toLocaleDateString('fr-FR');
   }
 
-  function getOrganizationId(org) {
-    return getValue(org, ['id', 'organization_id'], null);
+  function statusLabel(value) {
+    return value === true ? 'Actif' : 'Inactif';
   }
 
-  function getMembershipOrganizationId(membership) {
-    return getValue(
-      membership,
-      ['organization_id', 'organizationId'],
-      null
-    );
-  }
-
-  /* =====================================================
-     RECUPERATION DES INFORMATIONS
-     ===================================================== */
-
-  function getAdministrationData() {
-    const user = getCurrentUser();
-    const organization = getCurrentOrganization();
-    const organizations = getOrganizations();
-    const memberships = getMemberships();
-
-    return {
-      user,
-      organization,
-      organizations,
-      memberships,
-      superAdmin: isSuperAdmin(),
-      organizationAdmin: isOrganizationAdmin(),
-      ready: Boolean(safeCall(() => UM.isReady(), false))
-    };
+  function statusBadge(value) {
+    return value === true
+      ? '<span class="adm-badge adm-active">Actif</span>'
+      : '<span class="adm-badge adm-inactive">Inactif</span>';
   }
 
   /* =====================================================
      STYLES
      ===================================================== */
 
-  function buildStyles() {
+  function styles() {
     return `
       <style>
-        .umeal-admin {
-          --admin-green: #356B35;
-          --admin-brown: #79502F;
-          --admin-burgundy: #713C45;
-          --admin-white: #FFFFFF;
-          color: var(--text-color, #263238);
-          width: 100%;
-          box-sizing: border-box;
-          font-family: inherit;
+        .umeal-administration {
+          width:100%;
+          color:var(--text-color,#263238);
+          font-family:inherit;
         }
 
-        .umeal-admin *,
-        .umeal-admin *::before,
-        .umeal-admin *::after {
-          box-sizing: border-box;
+        .umeal-administration *,
+        .umeal-administration *::before,
+        .umeal-administration *::after {
+          box-sizing:border-box;
         }
 
-        .umeal-admin-header {
-          background: linear-gradient(135deg, #356B35, #244B2A);
-          color: white;
-          border-radius: 14px;
-          padding: 24px;
-          margin-bottom: 20px;
+        .adm-header {
+          background:linear-gradient(135deg,#356B35,#244B2A);
+          color:white;
+          padding:24px;
+          border-radius:14px;
+          margin-bottom:20px;
         }
 
-        .umeal-admin-header h2 {
-          margin: 0 0 8px;
-          font-size: 23px;
-          font-weight: 750;
+        .adm-header h2 {
+          margin:0 0 8px;
+          font-size:23px;
         }
 
-        .umeal-admin-header p {
-          margin: 0;
-          opacity: .92;
-          line-height: 1.6;
+        .adm-header p {
+          margin:0;
+          opacity:.92;
+          line-height:1.6;
         }
 
-        .umeal-admin-version {
-          display: inline-block;
-          margin-top: 14px;
-          padding: 5px 10px;
-          border: 1px solid rgba(255,255,255,.35);
-          border-radius: 20px;
-          font-size: 11px;
+        .adm-version {
+          display:inline-block;
+          margin-top:13px;
+          padding:5px 10px;
+          border:1px solid rgba(255,255,255,.4);
+          border-radius:20px;
+          font-size:11px;
         }
 
-        .umeal-admin-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-          gap: 14px;
-          margin-bottom: 20px;
+        .adm-grid {
+          display:grid;
+          grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+          gap:14px;
+          margin-bottom:20px;
         }
 
-        .umeal-admin-card {
-          background: var(--card-bg, #fff);
-          border: 1px solid var(--border-color, #e4e7e4);
-          border-radius: 12px;
-          padding: 18px;
-          min-width: 0;
+        .adm-card {
+          background:var(--card-bg,#fff);
+          border:1px solid var(--border-color,#e4e7e4);
+          border-radius:12px;
+          padding:17px;
+          margin-bottom:15px;
+          min-width:0;
         }
 
-        .umeal-admin-card h3 {
-          margin: 0 0 12px;
-          font-size: 15px;
-          font-weight: 700;
+        .adm-stat-label {
+          color:var(--muted-color,#718078);
+          font-size:12px;
+          margin-bottom:8px;
         }
 
-        .umeal-admin-stat-label {
-          color: var(--muted-color, #718078);
-          font-size: 12px;
-          margin-bottom: 7px;
+        .adm-stat-value {
+          color:#356B35;
+          font-size:27px;
+          font-weight:800;
         }
 
-        .umeal-admin-stat-value {
-          font-size: 27px;
-          font-weight: 800;
-          color: var(--admin-green);
-          overflow-wrap: anywhere;
+        .adm-section-title {
+          font-size:17px;
+          font-weight:750;
+          margin:22px 0 12px;
         }
 
-        .umeal-admin-section {
-          margin-bottom: 20px;
+        .adm-toolbar {
+          display:flex;
+          flex-wrap:wrap;
+          gap:10px;
+          margin-bottom:14px;
         }
 
-        .umeal-admin-section-title {
-          font-size: 17px;
-          font-weight: 750;
-          margin: 0 0 12px;
+        .adm-toolbar input,
+        .adm-toolbar select {
+          flex:1 1 170px;
+          min-width:0;
+          padding:11px 12px;
+          border:1px solid var(--border-color,#ddd);
+          border-radius:8px;
+          background:var(--card-bg,#fff);
+          color:var(--text-color,#263238);
+          font:inherit;
         }
 
-        .umeal-admin-info {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-          gap: 12px;
+        .adm-button {
+          border:0;
+          border-radius:8px;
+          padding:11px 16px;
+          background:#356B35;
+          color:white;
+          cursor:pointer;
+          font-weight:700;
         }
 
-        .umeal-admin-info-item {
-          padding: 12px;
-          background: var(--surface-bg, #f7f9f7);
-          border-radius: 9px;
-          min-width: 0;
+        .adm-button:hover {
+          background:#244B2A;
         }
 
-        .umeal-admin-info-label {
-          display: block;
-          color: var(--muted-color, #718078);
-          font-size: 11px;
-          margin-bottom: 5px;
+        .adm-table-wrap {
+          overflow-x:auto;
+          width:100%;
         }
 
-        .umeal-admin-info-value {
-          display: block;
-          font-weight: 650;
-          font-size: 13px;
-          overflow-wrap: anywhere;
+        .adm-table {
+          width:100%;
+          border-collapse:collapse;
+          font-size:13px;
         }
 
-        .umeal-admin-badge {
-          display: inline-block;
-          padding: 5px 9px;
-          border-radius: 20px;
-          font-size: 11px;
-          font-weight: 700;
-          background: #e6f2e7;
-          color: #285b2c;
+        .adm-table th,
+        .adm-table td {
+          padding:12px 10px;
+          border-bottom:1px solid var(--border-color,#e4e7e4);
+          text-align:left;
+          vertical-align:middle;
         }
 
-        .umeal-admin-badge.brown {
-          background: #f3ece5;
-          color: #79502F;
+        .adm-table th {
+          background:var(--surface-bg,#f5f7f5);
+          font-weight:750;
+          white-space:nowrap;
         }
 
-        .umeal-admin-badge.burgundy {
-          background: #f5e9ec;
-          color: #713C45;
+        .adm-badge {
+          display:inline-block;
+          padding:5px 9px;
+          border-radius:20px;
+          font-size:11px;
+          font-weight:700;
+          white-space:nowrap;
         }
 
-        .umeal-admin-table-wrap {
-          width: 100%;
-          overflow-x: auto;
+        .adm-active {
+          background:#e6f2e7;
+          color:#285b2c;
         }
 
-        .umeal-admin table {
-          width: 100%;
-          border-collapse: collapse;
-          font-size: 13px;
+        .adm-inactive {
+          background:#f5e9ec;
+          color:#713C45;
         }
 
-        .umeal-admin th,
-        .umeal-admin td {
-          padding: 12px 10px;
-          text-align: left;
-          border-bottom: 1px solid var(--border-color, #e4e7e4);
-          vertical-align: top;
+        .adm-role {
+          background:#f3ece5;
+          color:#79502F;
         }
 
-        .umeal-admin th {
-          background: var(--surface-bg, #f7f9f7);
-          font-weight: 750;
+        .adm-empty {
+          padding:20px;
+          text-align:center;
+          color:var(--muted-color,#718078);
+          background:var(--surface-bg,#f5f7f5);
+          border-radius:9px;
         }
 
-        .umeal-admin-empty {
-          padding: 16px;
-          text-align: center;
-          color: var(--muted-color, #718078);
-          background: var(--surface-bg, #f7f9f7);
-          border-radius: 9px;
+        .adm-alert {
+          padding:14px;
+          border-radius:8px;
+          background:#f8e9eb;
+          color:#713C45;
+          line-height:1.6;
+          margin:12px 0;
+          overflow-wrap:anywhere;
         }
 
-        .umeal-admin-notice {
-          padding: 14px;
-          border-left: 4px solid var(--admin-brown);
-          background: #f7f1eb;
-          color: #5f4734;
-          border-radius: 7px;
-          line-height: 1.6;
-          font-size: 13px;
+        .adm-info {
+          padding:14px;
+          border-left:4px solid #356B35;
+          background:#edf5ed;
+          color:#285b2c;
+          border-radius:7px;
+          font-size:13px;
+          line-height:1.6;
         }
 
-        .umeal-admin-security {
-          padding: 14px;
-          border-left: 4px solid var(--admin-green);
-          background: #edf5ed;
-          color: #285b2c;
-          border-radius: 7px;
-          font-size: 13px;
-          line-height: 1.6;
+        .adm-loading {
+          padding:25px;
+          text-align:center;
+          color:var(--muted-color,#718078);
         }
 
-        .umeal-admin-error {
-          padding: 16px;
-          border-radius: 10px;
-          background: #f8e9eb;
-          color: #713C45;
-          border: 1px solid #e9cbd1;
+        .adm-small {
+          font-size:11px;
+          color:var(--muted-color,#718078);
         }
 
-        @media(max-width: 600px) {
-          .umeal-admin-header {
-            padding: 18px;
+        @media(max-width:600px) {
+          .adm-header {
+            padding:18px;
           }
 
-          .umeal-admin-header h2 {
-            font-size: 20px;
+          .adm-header h2 {
+            font-size:20px;
           }
 
-          .umeal-admin-card {
-            padding: 14px;
+          .adm-card {
+            padding:13px;
           }
         }
       </style>
@@ -413,383 +371,620 @@
   }
 
   /* =====================================================
-     COMPOSANTS HTML
+     REQUETES SUPABASE
      ===================================================== */
 
-  function renderInfoItem(label, value) {
-    return `
-      <div class="umeal-admin-info-item">
-        <span class="umeal-admin-info-label">${escapeHTML(label)}</span>
-        <span class="umeal-admin-info-value">${escapeHTML(value)}</span>
-      </div>
-    `;
-  }
-
-  function renderUserCard(data) {
-    const user = data.user || {};
-    const role = getUserRole(user);
-
-    return `
-      <div class="umeal-admin-card">
-        <h3>Compte connecté</h3>
-
-        <div class="umeal-admin-info">
-          ${renderInfoItem('Nom', getUserName(user))}
-          ${renderInfoItem('Adresse e-mail', getUserEmail(user))}
-          ${renderInfoItem('Identifiant', getValue(user, ['id', 'user_id'], 'Non disponible'))}
-          ${renderInfoItem('Rôle global', role)}
-        </div>
-
-        <p style="margin:14px 0 0">
-          <span class="umeal-admin-badge ${data.superAdmin ? '' : 'brown'}">
-            ${data.superAdmin ? 'Super administrateur' : 'Utilisateur authentifié'}
-          </span>
-        </p>
-      </div>
-    `;
-  }
-
-  function renderActiveOrganization(data) {
-    const org = data.organization;
-
-    if (!org) {
-      return `
-        <div class="umeal-admin-card">
-          <h3>Organisation active</h3>
-          <div class="umeal-admin-empty">
-            Aucune organisation active n'est disponible dans le contexte actuel.
-          </div>
-        </div>
-      `;
+  async function loadUsers() {
+    if (!isSuperAdmin()) {
+      throw new Error(
+        'Accès réservé au super administrateur.'
+      );
     }
 
-    return `
-      <div class="umeal-admin-card">
-        <h3>Organisation active</h3>
+    const client = getSupabaseClient();
 
-        <div class="umeal-admin-info">
-          ${renderInfoItem('Nom', getOrganizationName(org))}
-          ${renderInfoItem('Identifiant', getOrganizationId(org) || 'Non disponible')}
-          ${renderInfoItem('Code', getValue(org, ['code', 'organization_code'], 'Non renseigné'))}
-          ${renderInfoItem('Statut', getValue(org, ['status', 'statut'], 'Non renseigné'))}
-        </div>
-      </div>
-    `;
-  }
+    /*
+      On ne récupère que les champs connus du schéma
+      et utilisés par core.js 7.1.0.
+    */
 
-  function renderOrganizations(data) {
-    const organizations = data.organizations;
+    const profilesResult = await client
+      .from('profiles')
+      .select('id, full_name, global_role, active')
+      .order('full_name', { ascending: true });
 
-    if (!organizations.length) {
-      return `
-        <div class="umeal-admin-empty">
-          Aucune organisation accessible n'a été retournée par le moteur central.
-        </div>
-      `;
+    if (profilesResult.error) {
+      throw new Error(
+        'Lecture des profils impossible : ' +
+        profilesResult.error.message
+      );
     }
 
-    return `
-      <div class="umeal-admin-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Organisation</th>
-              <th>Code</th>
-              <th>Statut</th>
-              <th>Identifiant</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${organizations.map(org => `
-              <tr>
-                <td><strong>${escapeHTML(getOrganizationName(org))}</strong></td>
-                <td>${escapeHTML(getValue(org, ['code', 'organization_code'], '—'))}</td>
-                <td>${escapeHTML(getValue(org, ['status', 'statut'], 'Non renseigné'))}</td>
-                <td>${escapeHTML(getOrganizationId(org) || '—')}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
+    /*
+      Les appartenances sont récupérées séparément.
+      Aucune hypothèse de relation SQL n'est nécessaire.
+    */
+
+    const membershipsResult = await client
+      .from('organization_members')
+      .select('id, organization_id, user_id, role, active, created_at')
+      .order('created_at', { ascending: false });
+
+    if (membershipsResult.error) {
+      throw new Error(
+        'Lecture des appartenances impossible : ' +
+        membershipsResult.error.message
+      );
+    }
+
+    return {
+      profiles: profilesResult.data || [],
+      memberships: membershipsResult.data || []
+    };
   }
 
-  function renderMemberships(data) {
+  /* =====================================================
+     CONSTRUCTION DES DONNEES UTILISATEURS
+     ===================================================== */
+
+  function buildUserRows(data) {
     const memberships = data.memberships;
 
-    if (!memberships.length) {
-      return `
-        <div class="umeal-admin-empty">
-          Aucune appartenance organisationnelle n'est présente dans le profil chargé.
-          Cela ne signifie pas nécessairement que le compte n'a aucun droit :
-          le rôle super_admin est géré globalement.
-        </div>
-      `;
-    }
-
-    return `
-      <div class="umeal-admin-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Organisation ID</th>
-              <th>Rôle</th>
-              <th>Statut</th>
-              <th>Date d'adhésion</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${memberships.map(item => `
-              <tr>
-                <td>${escapeHTML(getMembershipOrganizationId(item) || '—')}</td>
-                <td><span class="umeal-admin-badge brown">${escapeHTML(getOrganizationRole(item))}</span></td>
-                <td>${escapeHTML(getValue(item, ['status', 'statut'], 'Non renseigné'))}</td>
-                <td>${escapeHTML(formatDate(getValue(item, ['created_at', 'joined_at'], null)))}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  function renderRoles(data) {
-    const roles = [
-      {
-        name: 'super_admin',
-        description: 'Administration globale de la plateforme.',
-        active: data.superAdmin
-      },
-      {
-        name: 'org_admin',
-        description: 'Administration d’une organisation selon les droits accordés.',
-        active: data.organizationAdmin
-      },
-      {
-        name: 'member',
-        description: 'Membre d’une organisation.',
-        active: false
-      },
-      {
-        name: 'project_manager',
-        description: 'Rôle fonctionnel de gestion de projet.',
-        active: false
-      },
-      {
-        name: 'meal_manager',
-        description: 'Rôle fonctionnel de suivi-évaluation.',
-        active: false
-      },
-      {
-        name: 'field_officer',
-        description: 'Rôle fonctionnel de terrain.',
-        active: false
-      },
-      {
-        name: 'data_officer',
-        description: 'Rôle fonctionnel de gestion des données.',
-        active: false
-      },
-      {
-        name: 'viewer',
-        description: 'Consultation des informations autorisées.',
-        active: false
-      }
-    ];
-
-    return `
-      <div class="umeal-admin-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Rôle</th>
-              <th>Description</th>
-              <th>État du compte</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${roles.map(role => `
-              <tr>
-                <td><strong>${escapeHTML(role.name)}</strong></td>
-                <td>${escapeHTML(role.description)}</td>
-                <td>
-                  ${role.active
-                    ? '<span class="umeal-admin-badge">Actif pour ce compte</span>'
-                    : '<span class="umeal-admin-badge brown">Non confirmé</span>'}
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="umeal-admin-notice" style="margin-top:12px">
-        Les rôles fonctionnels présentés ici sont informatifs.
-        Les rôles actuellement autorisés par le schéma Supabase
-        pour les profils sont <strong>super_admin</strong> et
-        <strong>user</strong>, et ceux des appartenances sont
-        <strong>org_admin</strong> et <strong>member</strong>.
-        Aucun rôle supplémentaire n'est enregistré par ce module.
-      </div>
-    `;
-  }
-
-  /* =====================================================
-     CONSTRUCTION DE LA PAGE
-     ===================================================== */
-
-  function buildAdministrationHTML() {
-    const data = getAdministrationData();
-
-    if (!data.user) {
-      return `
-        ${buildStyles()}
-        <div class="umeal-admin">
-          <div class="umeal-admin-error">
-            <strong>Compte non disponible.</strong>
-            Le moteur central n'a pas encore fourni les informations
-            de l'utilisateur connecté. Vérifie la session Supabase Auth.
-          </div>
-        </div>
-      `;
-    }
-
-    return `
-      ${buildStyles()}
-
-      <div class="umeal-admin">
-
-        <header class="umeal-admin-header">
-          <h2>Administration générale</h2>
-          <p>
-            Gestion et consultation des informations administratives
-            de la plateforme U-MEAL PRO.
-          </p>
-          <span class="umeal-admin-version">
-            Module Administration — Version ${VERSION}
-          </span>
-        </header>
-
-        <section class="umeal-admin-grid">
-          <div class="umeal-admin-card">
-            <div class="umeal-admin-stat-label">Organisations accessibles</div>
-            <div class="umeal-admin-stat-value">${data.organizations.length}</div>
-          </div>
-
-          <div class="umeal-admin-card">
-            <div class="umeal-admin-stat-label">Appartenances chargées</div>
-            <div class="umeal-admin-stat-value">${data.memberships.length}</div>
-          </div>
-
-          <div class="umeal-admin-card">
-            <div class="umeal-admin-stat-label">Niveau d'administration</div>
-            <div class="umeal-admin-stat-value" style="font-size:19px">
-              ${data.superAdmin ? 'SUPER ADMIN' : data.organizationAdmin ? 'ORG ADMIN' : 'UTILISATEUR'}
-            </div>
-          </div>
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Compte et identité</h3>
-          ${renderUserCard(data)}
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Organisation active</h3>
-          ${renderActiveOrganization(data)}
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Organisations accessibles</h3>
-          <div class="umeal-admin-card">
-            ${renderOrganizations(data)}
-          </div>
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Appartenances organisationnelles</h3>
-          <div class="umeal-admin-card">
-            ${renderMemberships(data)}
-          </div>
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Rôles et permissions</h3>
-          <div class="umeal-admin-card">
-            ${renderRoles(data)}
-          </div>
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Sécurité et connexion Supabase</h3>
-
-          <div class="umeal-admin-security">
-            <strong>Architecture de sécurité active</strong><br>
-            L'authentification est prise en charge par le moteur central.
-            Les accès aux données restent soumis aux politiques RLS de Supabase.
-            Ce module ne contient aucune clé service_role et ne contourne
-            aucune règle de sécurité.
-          </div>
-        </section>
-
-        <section class="umeal-admin-section">
-          <h3 class="umeal-admin-section-title">Fonctionnalités administratives</h3>
-
-          <div class="umeal-admin-card">
-            <div class="umeal-admin-notice">
-              Les opérations de création, modification, désactivation,
-              suppression d'organisations et gestion des comptes sont
-              volontairement en développement dans cette version.
-              Elles nécessitent des fonctions serveur et des politiques
-              RLS explicitement validées avant toute activation.
-            </div>
-          </div>
-        </section>
-
-        <footer style="text-align:center;padding:16px;color:var(--muted-color,#718078);font-size:11px">
-          U-MEAL PRO — Administration ${VERSION}
-        </footer>
-
-      </div>
-    `;
-  }
-
-  /* =====================================================
-     FONCTION DE RENDU COMPATIBLE AVEC LA NAVIGATION
-     ===================================================== */
-
-  function renderAdministrationPage(container) {
-    try {
-      const html = buildAdministrationHTML();
-
-      if (container && typeof container === 'object') {
-        container.innerHTML = html;
-      }
-
-      return html;
-
-    } catch (error) {
-      console.error(
-        '[U-MEAL PRO] Erreur du module Administration :',
-        error
+    return data.profiles.map(profile => {
+      const userMemberships = memberships.filter(item =>
+        String(item.user_id) === String(profile.id)
       );
 
-      const errorHTML = `
-        ${buildStyles()}
-        <div class="umeal-admin">
-          <div class="umeal-admin-error">
-            <strong>Erreur d'affichage du module Administration.</strong>
-            <p>${escapeHTML(error && error.message ? error.message : 'Erreur inconnue')}</p>
-            <p>Vérifie la console du navigateur pour obtenir les détails techniques.</p>
+      return {
+        ...profile,
+        memberships: userMemberships
+      };
+    });
+  }
+
+  /* =====================================================
+     TABLEAU UTILISATEURS
+     ===================================================== */
+
+  function renderUserTable(rows) {
+    if (!rows.length) {
+      return `
+        <div class="adm-empty">
+          Aucun utilisateur ne correspond aux critères de recherche.
+        </div>
+      `;
+    }
+
+    return `
+      <div class="adm-table-wrap">
+        <table class="adm-table">
+          <thead>
+            <tr>
+              <th>Nom complet</th>
+              <th>Identifiant</th>
+              <th>Rôle global</th>
+              <th>Statut</th>
+              <th>Organisations</th>
+              <th>Nombre d'appartenances</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${rows.map(user => {
+              const names = user.memberships.map(item =>
+                getOrganizationName(item.organization_id)
+              );
+
+              const uniqueNames = [...new Set(names)];
+
+              return `
+                <tr>
+                  <td>
+                    <strong>${escapeHTML(user.full_name || 'Nom non renseigné')}</strong>
+                  </td>
+
+                  <td>
+                    <span class="adm-small">
+                      ${escapeHTML(user.id)}
+                    </span>
+                  </td>
+
+                  <td>
+                    <span class="adm-badge adm-role">
+                      ${escapeHTML(getRole(user))}
+                    </span>
+                  </td>
+
+                  <td>${statusBadge(user.active)}</td>
+
+                  <td>
+                    ${uniqueNames.length
+                      ? uniqueNames.map(name =>
+                          `<div>${escapeHTML(name)}</div>`
+                        ).join('')
+                      : '<span class="adm-small">Aucune appartenance</span>'}
+                  </td>
+
+                  <td>${user.memberships.length}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  /* =====================================================
+     TABLEAU DES APPARTENANCES
+     ===================================================== */
+
+  function renderMembershipTable(data) {
+    if (!data.memberships.length) {
+      return `
+        <div class="adm-empty">
+          Aucune appartenance organisationnelle retournée par Supabase.
+        </div>
+      `;
+    }
+
+    const profiles = data.profiles;
+
+    return `
+      <div class="adm-table-wrap">
+        <table class="adm-table">
+          <thead>
+            <tr>
+              <th>Utilisateur</th>
+              <th>Organisation</th>
+              <th>Rôle</th>
+              <th>Statut</th>
+              <th>Date de création</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${data.memberships.map(item => {
+              const profile = profiles.find(user =>
+                String(user.id) === String(item.user_id)
+              );
+
+              return `
+                <tr>
+                  <td>
+                    ${escapeHTML(profile
+                      ? profile.full_name || 'Nom non renseigné'
+                      : item.user_id)}
+                  </td>
+
+                  <td>
+                    ${escapeHTML(getOrganizationName(item.organization_id))}
+                  </td>
+
+                  <td>
+                    <span class="adm-badge adm-role">
+                      ${escapeHTML(item.role || 'Non renseigné')}
+                    </span>
+                  </td>
+
+                  <td>${statusBadge(item.active)}</td>
+
+                  <td>${escapeHTML(formatDate(item.created_at))}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  /* =====================================================
+     FILTRAGE ET RECHERCHE
+     ===================================================== */
+
+  function filterUsers(rows, search, role, status) {
+    const normalizedSearch = String(search || '')
+      .trim()
+      .toLowerCase();
+
+    return rows.filter(user => {
+      const searchable = [
+        user.full_name,
+        user.id,
+        user.global_role
+      ].join(' ').toLowerCase();
+
+      const matchesSearch =
+        !normalizedSearch ||
+        searchable.includes(normalizedSearch);
+
+      const matchesRole =
+        !role || getRole(user) === role;
+
+      const matchesStatus =
+        !status ||
+        (status === 'active' && user.active === true) ||
+        (status === 'inactive' && user.active === false);
+
+      return matchesSearch && matchesRole && matchesStatus;
+    });
+  }
+
+  /* =====================================================
+     PAGE UTILISATEURS
+     ===================================================== */
+
+  async function renderUsersPage(container) {
+    if (!container) return;
+
+    if (!isSuperAdmin()) {
+      container.innerHTML = `
+        ${styles()}
+        <div class="umeal-administration">
+          <div class="adm-alert">
+            Accès refusé. Cette page est réservée au super administrateur.
           </div>
         </div>
       `;
+      return;
+    }
 
-      if (container && typeof container === 'object') {
-        container.innerHTML = errorHTML;
+    container.innerHTML = `
+      ${styles()}
+      <div class="umeal-administration">
+        <header class="adm-header">
+          <h2>Gestion des utilisateurs</h2>
+          <p>Consultation des profils et appartenances enregistrés dans Supabase.</p>
+          <span class="adm-version">Administration ${VERSION}</span>
+        </header>
+
+        <div class="adm-loading">
+          Chargement des utilisateurs depuis Supabase...
+        </div>
+      </div>
+    `;
+
+    try {
+      const data = await loadUsers();
+
+      const rows = buildUserRows(data);
+
+      container.innerHTML = `
+        ${styles()}
+
+        <div class="umeal-administration">
+
+          <header class="adm-header">
+            <h2>Gestion des utilisateurs</h2>
+            <p>Comptes, rôles globaux et appartenances organisationnelles.</p>
+            <span class="adm-version">Administration ${VERSION}</span>
+          </header>
+
+          <div class="adm-grid">
+
+            <div class="adm-card">
+              <div class="adm-stat-label">Profils retournés</div>
+              <div class="adm-stat-value">${data.profiles.length}</div>
+            </div>
+
+            <div class="adm-card">
+              <div class="adm-stat-label">Appartenances retournées</div>
+              <div class="adm-stat-value">${data.memberships.length}</div>
+            </div>
+
+            <div class="adm-card">
+              <div class="adm-stat-label">Profils actifs</div>
+              <div class="adm-stat-value">
+                ${data.profiles.filter(user => user.active === true).length}
+              </div>
+            </div>
+
+            <div class="adm-card">
+              <div class="adm-stat-label">Super administrateurs</div>
+              <div class="adm-stat-value">
+                ${data.profiles.filter(user => user.global_role === 'super_admin').length}
+              </div>
+            </div>
+
+          </div>
+
+          <h3 class="adm-section-title">Liste des utilisateurs</h3>
+
+          <div class="adm-card">
+
+            <div class="adm-toolbar">
+
+              <input
+                id="adm-user-search"
+                type="search"
+                placeholder="Rechercher par nom ou identifiant..."
+                aria-label="Rechercher un utilisateur"
+              >
+
+              <select id="adm-role-filter" aria-label="Filtrer par rôle">
+                <option value="">Tous les rôles</option>
+                <option value="super_admin">super_admin</option>
+                <option value="user">user</option>
+              </select>
+
+              <select id="adm-status-filter" aria-label="Filtrer par statut">
+                <option value="">Tous les statuts</option>
+                <option value="active">Actifs</option>
+                <option value="inactive">Inactifs</option>
+              </select>
+
+              <button class="adm-button" id="adm-refresh-users" type="button">
+                Actualiser
+              </button>
+
+            </div>
+
+            <div id="adm-user-results">
+              ${renderUserTable(rows)}
+            </div>
+
+            <p class="adm-small" id="adm-user-count">
+              ${rows.length} utilisateur(s) affiché(s).
+            </p>
+
+          </div>
+
+          <h3 class="adm-section-title">Appartenances organisationnelles</h3>
+
+          <div class="adm-card">
+            ${renderMembershipTable(data)}
+          </div>
+
+          <div class="adm-info">
+            <strong>Protection Supabase :</strong>
+            les informations affichées proviennent des tables
+            <strong>profiles</strong> et
+            <strong>organization_members</strong>.
+            Les politiques RLS déterminent les données accessibles.
+            Aucune modification de compte ou de rôle n'est effectuée
+            par cette page.
+          </div>
+
+        </div>
+      `;
+
+      const searchInput = container.querySelector('#adm-user-search');
+      const roleSelect = container.querySelector('#adm-role-filter');
+      const statusSelect = container.querySelector('#adm-status-filter');
+      const results = container.querySelector('#adm-user-results');
+      const count = container.querySelector('#adm-user-count');
+      const refreshButton = container.querySelector('#adm-refresh-users');
+
+      function updateResults() {
+        const filtered = filterUsers(
+          rows,
+          searchInput.value,
+          roleSelect.value,
+          statusSelect.value
+        );
+
+        results.innerHTML = renderUserTable(filtered);
+
+        count.textContent =
+          `${filtered.length} utilisateur(s) affiché(s) sur ${rows.length}.`;
       }
 
-      return errorHTML;
+      searchInput.addEventListener('input', updateResults);
+      roleSelect.addEventListener('change', updateResults);
+      statusSelect.addEventListener('change', updateResults);
+
+      refreshButton.addEventListener('click', async () => {
+        refreshButton.disabled = true;
+        refreshButton.textContent = 'Actualisation...';
+
+        try {
+          await renderUsersPage(container);
+        } finally {
+          refreshButton.disabled = false;
+        }
+      });
+
+    } catch (error) {
+      console.error('[U-MEAL PRO] Gestion des utilisateurs :', error);
+
+      container.innerHTML = `
+        ${styles()}
+
+        <div class="umeal-administration">
+
+          <header class="adm-header">
+            <h2>Gestion des utilisateurs</h2>
+            <p>Consultation des comptes Supabase.</p>
+            <span class="adm-version">Administration ${VERSION}</span>
+          </header>
+
+          <div class="adm-alert">
+            <strong>Impossible de charger les utilisateurs.</strong>
+            <p>${escapeHTML(error.message || 'Erreur inconnue')}</p>
+            <p>
+              Vérifie les politiques RLS, les droits du compte
+              super_admin et la connexion Supabase.
+            </p>
+          </div>
+
+          <button
+            class="adm-button"
+            id="adm-retry-users"
+            type="button"
+          >
+            Réessayer
+          </button>
+
+        </div>
+      `;
+
+      const retry = container.querySelector('#adm-retry-users');
+
+      if (retry) {
+        retry.addEventListener('click', () => {
+          renderUsersPage(container);
+        });
+      }
+    }
+  }
+
+  /* =====================================================
+     PAGE ADMINISTRATION GENERALE
+     ===================================================== */
+
+  async function renderAdministrationPage(container) {
+    if (!container) return;
+
+    const user = getUser();
+    const organization = getOrganization();
+    const organizations = getOrganizations();
+    const memberships = getMemberships();
+
+    if (!user) {
+      container.innerHTML = `
+        ${styles()}
+        <div class="umeal-administration">
+          <div class="adm-alert">
+            Aucun utilisateur connecté n'est disponible.
+            Vérifie la session Supabase Auth.
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = `
+      ${styles()}
+
+      <div class="umeal-administration">
+
+        <header class="adm-header">
+          <h2>Administration générale</h2>
+          <p>Administration de la plateforme U-MEAL PRO.</p>
+          <span class="adm-version">Module Administration ${VERSION}</span>
+        </header>
+
+        <div class="adm-grid">
+
+          <div class="adm-card">
+            <div class="adm-stat-label">Organisations accessibles</div>
+            <div class="adm-stat-value">${organizations.length}</div>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-stat-label">Appartenances chargées</div>
+            <div class="adm-stat-value">${memberships.length}</div>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-stat-label">Niveau d'accès</div>
+            <div class="adm-stat-value" style="font-size:19px">
+              ${isSuperAdmin() ? 'SUPER ADMIN' : 'UTILISATEUR'}
+            </div>
+          </div>
+
+        </div>
+
+        <h3 class="adm-section-title">Compte connecté</h3>
+
+        <div class="adm-card">
+          <p><strong>Nom :</strong>
+            ${escapeHTML(user.full_name || 'Non renseigné')}
+          </p>
+
+          <p><strong>Identifiant :</strong>
+            ${escapeHTML(user.id || 'Non disponible')}
+          </p>
+
+          <p><strong>Rôle global :</strong>
+            ${escapeHTML(user.global_role || 'user')}
+          </p>
+        </div>
+
+        <h3 class="adm-section-title">Organisation active</h3>
+
+        <div class="adm-card">
+          ${organization
+            ? `
+              <p><strong>Nom :</strong>
+                ${escapeHTML(organization.name || organization.organization_name || 'Non renseigné')}
+              </p>
+              <p><strong>Code :</strong>
+                ${escapeHTML(organization.code || 'Non renseigné')}
+              </p>
+              <p><strong>Statut :</strong>
+                ${escapeHTML(organization.status || 'Non renseigné')}
+              </p>
+            `
+            : '<div class="adm-empty">Aucune organisation active.</div>'}
+        </div>
+
+        <h3 class="adm-section-title">Organisations accessibles</h3>
+
+        <div class="adm-card">
+          ${organizations.length
+            ? `
+              <div class="adm-table-wrap">
+                <table class="adm-table">
+                  <thead>
+                    <tr>
+                      <th>Organisation</th>
+                      <th>Code</th>
+                      <th>Statut</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${organizations.map(org => `
+                      <tr>
+                        <td>${escapeHTML(org.name || org.organization_name || 'Organisation')}</td>
+                        <td>${escapeHTML(org.code || '—')}</td>
+                        <td>${escapeHTML(org.status || 'Non renseigné')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `
+            : '<div class="adm-empty">Aucune organisation chargée dans le contexte actuel.</div>'}
+        </div>
+
+        <h3 class="adm-section-title">Sécurité et Supabase</h3>
+
+        <div class="adm-info">
+          Le module utilise le client central de core.js.
+          Les accès aux profils et aux organisations sont soumis
+          aux politiques RLS de Supabase.
+          Les opérations privilégiées restent protégées côté serveur.
+        </div>
+
+        <h3 class="adm-section-title">Gestion des utilisateurs</h3>
+
+        <div class="adm-card">
+          <p>Consulte les profils, les rôles et les appartenances enregistrés dans Supabase.</p>
+
+          <button
+            type="button"
+            class="adm-button"
+            id="adm-open-users"
+          >
+            Consulter les utilisateurs
+          </button>
+        </div>
+
+      </div>
+    `;
+
+    const button = container.querySelector('#adm-open-users');
+
+    if (button) {
+      button.addEventListener('click', () => {
+        if (typeof UM.navigate === 'function') {
+          UM.navigate('utilisateurs');
+        } else {
+          renderUsersPage(container);
+        }
+      });
     }
   }
 
@@ -797,76 +992,41 @@
      ENREGISTREMENT DES PAGES
      ===================================================== */
 
-  UM.pages = UM.pages || {};
-
   UM.pages.administration = renderAdministrationPage;
-
-  UM.pages.utilisateurs = function renderUsersPage(container) {
-    const html = `
-      ${buildStyles()}
-      <div class="umeal-admin">
-        <header class="umeal-admin-header">
-          <h2>Gestion des utilisateurs</h2>
-          <p>Consultation des informations disponibles sur les comptes et appartenances.</p>
-          <span class="umeal-admin-version">Module Administration ${VERSION}</span>
-        </header>
-
-        <div class="umeal-admin-card">
-          <h3>Informations des utilisateurs</h3>
-          <div class="umeal-admin-notice">
-            La gestion complète des utilisateurs, invitations,
-            changements de rôle et désactivations nécessite
-            des opérations sécurisées côté serveur.
-            Ces opérations sont en développement.
-          </div>
-        </div>
-      </div>
-    `;
-
-    if (container && typeof container === 'object') {
-      container.innerHTML = html;
-    }
-
-    return html;
-  };
+  UM.pages.utilisateurs = renderUsersPage;
 
   /* =====================================================
-     API PUBLIQUE DU MODULE
+     API PUBLIQUE
      ===================================================== */
 
   UM.administration = {
     version: VERSION,
     render: renderAdministrationPage,
-    getCurrentUser,
-    getCurrentOrganization,
+    renderUsers: renderUsersPage,
+    loadUsers,
+    getSupabaseClient,
+    getCurrentUser: getUser,
+    getCurrentOrganization: getOrganization,
     getOrganizations,
     getMemberships,
-    isSuperAdmin,
-    isOrganizationAdmin,
-    can,
-    getData: getAdministrationData
+    isSuperAdmin
   };
 
   /* =====================================================
-     VERIFICATION ANTI-CONFLIT
+     PROTECTION CONTRE LES CONFLITS
      ===================================================== */
+
+  console.info(
+    '[U-MEAL PRO] Administration ' + VERSION + ' chargée.'
+  );
 
   if (
     UM.pages.importation &&
     typeof UM.pages.importation === 'function'
   ) {
     console.info(
-      '[U-MEAL PRO] Importation conservée : administration.js ne la remplace pas.'
-    );
-  } else {
-    console.warn(
-      '[U-MEAL PRO] La page importation n’est pas enregistrée au moment du chargement.'
+      '[U-MEAL PRO] Module importation préservé.'
     );
   }
 
-  console.info(
-    '[U-MEAL PRO] Module Administration ' + VERSION + ' chargé.'
-  );
-
 })(window);
-
