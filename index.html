@@ -10,29 +10,56 @@
   >
 
   <meta name="theme-color" content="#356B35">
-  <meta name="description" content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.">
+
+  <meta
+    name="description"
+    content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage."
+  >
+
   <meta name="author" content="ONG AP2MD-DOUKÉ">
   <meta name="copyright" content="© 2026 AP2MD-DOUKÉ - Tous droits réservés.">
 
   <meta name="application-name" content="U-MEAL PRO">
+
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="U-MEAL PRO">
+
   <meta name="mobile-web-app-capable" content="yes">
-
-  <title>U-MEAL PRO | Système MEAL universel</title>
-
-  <link rel="manifest" href="./manifest.webmanifest">
-
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
-
-  <link rel="apple-touch-icon" href="./icon-192.png">
 
   <meta name="msapplication-TileColor" content="#356B35">
   <meta name="msapplication-TileImage" content="./icon-192.png">
 
+  <title>U-MEAL PRO | Système MEAL universel</title>
+
+  <!-- MANIFEST ET IDENTITE VISUELLE -->
+
+  <link rel="manifest" href="./manifest.webmanifest">
+
+  <link
+    rel="icon"
+    type="image/png"
+    sizes="192x192"
+    href="./icon-192.png"
+  >
+
+  <link
+    rel="icon"
+    type="image/png"
+    sizes="512x512"
+    href="./icon-512.png"
+  >
+
+  <link
+    rel="apple-touch-icon"
+    href="./icon-192.png"
+  >
+
+  <!-- FEUILLE DE STYLE -->
+
   <link rel="stylesheet" href="./style.css">
+
+  <!-- STYLE DU PIED DE PAGE INSTITUTIONNEL -->
 
   <style>
     .umeal-institutional-footer {
@@ -155,6 +182,8 @@
 
 <body>
 
+  <!-- APPLICATION -->
+
   <div
     id="app"
     role="main"
@@ -168,6 +197,9 @@
     </div>
 
   </div>
+
+
+  <!-- PIED DE PAGE INSTITUTIONNEL -->
 
   <footer class="umeal-institutional-footer">
 
@@ -251,7 +283,11 @@
 
   </footer>
 
+
+  <!-- MESSAGE SI JAVASCRIPT EST DESACTIVE -->
+
   <noscript>
+
     <div style="
       max-width: 600px;
       margin: 40px auto;
@@ -262,7 +298,9 @@
       border-radius: 12px;
     ">
 
-      <h2 style="color: #356B35;">U-MEAL PRO</h2>
+      <h2 style="color: #356B35;">
+        U-MEAL PRO
+      </h2>
 
       <p>
         JavaScript doit être activé dans votre navigateur
@@ -270,39 +308,75 @@
       </p>
 
     </div>
+
   </noscript>
 
-  <!-- BIBLIOTHÈQUE SUPABASE -->
-  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-  <!-- RÉFÉRENTIELS -->
+  <!-- =================================================
+       CHARGEMENT DES DEPENDANCES
+       ORDRE STRICT DE CHARGEMENT
+       ================================================= -->
+
+
+  <!-- 1. BIBLIOTHEQUE SUPABASE -->
+
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
+  ></script>
+
+
+  <!-- 2. REFERENTIELS -->
+
   <script defer src="./seed.js"></script>
 
-  <!-- CONFIGURATION ET MOTEUR CENTRAL -->
+
+  <!-- 3. CONFIGURATION ET MOTEUR CENTRAL -->
+
   <script defer src="./config.js"></script>
+
   <script defer src="./core.js"></script>
 
-  <!-- INTERFACE ET PAGES PRINCIPALES -->
+
+  <!-- 4. INTERFACE ET PAGES PRINCIPALES -->
+
   <script defer src="./ui.js"></script>
+
   <script defer src="./pages.js"></script>
 
-  <!-- TABLEAU DE BORD -->
+
+  <!-- 5. TABLEAU DE BORD -->
+
   <script defer src="./dashboard.js"></script>
 
-  <!-- CARTOGRAPHIE -->
+
+  <!-- 6. CARTOGRAPHIE -->
+
   <script defer src="./cartography.js"></script>
 
-  <!-- IMPORTATION UNIVERSELLE -->
-  <script defer src="./importation.js"></script>
 
-  <!-- CONTRÔLE QUALITÉ -->
+  <!-- 7. IMPORTATION UNIVERSELLE -->
+
+  <script
+    defer
+    src="./importation.js?v=1.4.1"
+  ></script>
+
+
+  <!-- 8. CONTROLE QUALITE -->
+
   <script defer src="./qualite.js"></script>
 
-  <!-- ADMINISTRATION -->
+
+  <!-- 9. ADMINISTRATION -->
+
   <script defer src="./administration.js"></script>
 
-  <!-- APPLICATION PRINCIPALE -->
+
+  <!-- 10. APPLICATION PRINCIPALE -->
+
   <script defer src="./app.js"></script>
+
 
 </body>
 </html>
