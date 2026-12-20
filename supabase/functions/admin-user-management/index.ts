@@ -1,39 +1,28 @@
 
+
 /* ============================================================
    U-MEAL PRO
    SUPABASE EDGE FUNCTION
    ADMINISTRATION DES UTILISATEURS
-   Version 1.0.0
+   Version 1.1.0
 
-   Fonctionnalités :
-   - Création et invitation des utilisateurs
-   - Modification des profils
-   - Activation / désactivation des comptes
-   - Suppression des utilisateurs
-   - Modification des appartenances aux organisations
-   - Suppression des appartenances
+   Compatible :
+   - Supabase Edge Functions
+   - @supabase/server
+   - Supabase Auth
+   - PostgreSQL + RLS
 
    SECURITE :
-   - Authentification Supabase obligatoire
+   - Authentification obligatoire
    - Accès réservé au super administrateur actif
-   - Service Role uniquement côté serveur
+   - Client administratif exclusivement côté serveur
    ============================================================ */
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { withSupabase } from "npm:@supabase/server@1";
 
 /* ============================================================
-   1. CONFIGURATION
+   1. CONFIGURATION CORS
    ============================================================ */
-
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
-
-const SUPABASE_ANON_KEY =
-  Deno.env.get("SUPABASE_ANON_KEY") ??
-  Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ??
-  "";
-
-const SUPABASE_SERVICE_ROLE_KEY =
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -42,11 +31,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-/* ============================================================
-   2. REPONSES HTTP
-   ============================================================ */
-
-function response(
+function jsonResponse(
   data: Record<string, unknown>,
   status = 200,
 ) {
@@ -60,7 +45,7 @@ function response(
 }
 
 function errorResponse(message: string, status = 400) {
-  return response(
+  return jsonResponse(
     {
       success: false,
       error: message,
@@ -70,7 +55,7 @@ function errorResponse(message: string, status = 400) {
 }
 
 /* ============================================================
-   3. VALIDATION DES DONNEES
+   2. VALIDATION
    ============================================================ */
 
 function requiredString(
@@ -87,7 +72,11 @@ function requiredString(
   return value.trim();
 }
 
-function validRole(role: unknown): boolean {
+function validEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function validGlobalRole(role: unknown): boolean {
   return role === "super_admin" || role === "user";
 }
 
@@ -95,16 +84,12 @@ function validMembershipRole(role: unknown): boolean {
   return role === "org_admin" || role === "member";
 }
 
-function validEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
 /* ============================================================
-   4. PROTECTION DU DERNIER SUPER ADMINISTRATEUR
+   3. PROTECTION DU DERNIER SUPER ADMINISTRATEUR
    ============================================================ */
 
 async function protectLastSuperAdmin(
-  admin: ReturnType<typeof createClient>,
+  admin: any,
   userId: string,
 ) {
   const { data: target, error: targetError } = await admin
@@ -140,105 +125,67 @@ async function protectLastSuperAdmin(
 
   if ((count ?? 0) <= 1) {
     throw new Error(
-      "Impossible : vous ne pouvez pas supprimer ou désactiver le dernier super administrateur actif.",
+      "Impossible : cette opération supprimerait ou désactiverait le dernier super administrateur actif.",
     );
   }
 }
 
 /* ============================================================
-   5. FONCTION PRINCIPALE
+   4. VERIFICATION DE L'ORGANISATION
    ============================================================ */
 
-Deno.serve(async (req: Request) => {
-  /* OPTIONS : CORS */
+async function checkOrganization(
+  admin: any,
+  organizationId: string,
+) {
+  const { data, error } = await admin
+    .from("organizations")
+    .select("id")
+    .eq("id", organizationId)
+    .maybeSingle();
 
-  if (req.method === "OPTIONS") {
-    return new Response("ok", {
-      headers: CORS_HEADERS,
-    });
+  if (error || !data) {
+    throw new Error("Organisation introuvable.");
   }
 
+  return data;
+}
+
+/* ============================================================
+   5. TRAITEMENT DES ACTIONS ADMINISTRATIVES
+   ============================================================ */
+
+async function handleAdminAction(
+  req: Request,
+  ctx: any,
+) {
   if (req.method !== "POST") {
     return errorResponse("Méthode non autorisée.", 405);
   }
 
-  /* Vérification des secrets */
-
-  if (
-    !SUPABASE_URL ||
-    !SUPABASE_ANON_KEY ||
-    !SUPABASE_SERVICE_ROLE_KEY
-  ) {
-    return errorResponse(
-      "Configuration Supabase incomplète. Vérifiez les secrets de la fonction.",
-      500,
-    );
-  }
-
   try {
-    /* ========================================================
-       6. AUTHENTIFICATION DE L'ADMINISTRATEUR
-       ======================================================== */
+    /* --------------------------------------------------------
+       IDENTITE DE L'UTILISATEUR AUTHENTIFIE
+       -------------------------------------------------------- */
 
-    const authorization = req.headers.get("Authorization");
+    const callerId = ctx.userClaims?.id;
 
-    if (!authorization?.startsWith("Bearer ")) {
+    if (!callerId) {
       return errorResponse(
-        "Authentification obligatoire.",
+        "Utilisateur authentifié introuvable.",
         401,
       );
     }
 
-    const token = authorization.substring(7).trim();
+    /* --------------------------------------------------------
+       CLIENT ADMINISTRATIF SERVEUR
+       -------------------------------------------------------- */
 
-    if (!token) {
-      return errorResponse("Jeton invalide.", 401);
-    }
+    const admin = ctx.supabaseAdmin;
 
-    const authClient = createClient(
-      SUPABASE_URL,
-      SUPABASE_ANON_KEY,
-      {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-        },
-        global: {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      },
-    );
-
-    const { data: authData, error: authError } =
-      await authClient.auth.getUser(token);
-
-    if (authError || !authData.user) {
-      return errorResponse(
-        "Session invalide ou expirée.",
-        401,
-      );
-    }
-
-    const callerId = authData.user.id;
-
-    /* Client administratif : serveur uniquement */
-
-    const admin = createClient(
-      SUPABASE_URL,
-      SUPABASE_SERVICE_ROLE_KEY,
-      {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-        },
-      },
-    );
-
-    /* ========================================================
-       7. VERIFICATION DU ROLE SUPER ADMIN
-       ======================================================== */
+    /* --------------------------------------------------------
+       VERIFICATION DU SUPER ADMINISTRATEUR
+       -------------------------------------------------------- */
 
     const { data: caller, error: callerError } = await admin
       .from("profiles")
@@ -258,16 +205,16 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    /* ========================================================
-       8. LECTURE DE LA DEMANDE
-       ======================================================== */
+    /* --------------------------------------------------------
+       LECTURE DE LA REQUETE
+       -------------------------------------------------------- */
 
     let body: Record<string, unknown>;
 
     try {
       body = await req.json();
     } catch {
-      return errorResponse("Corps de requête JSON invalide.");
+      return errorResponse("Corps JSON invalide.");
     }
 
     if (
@@ -275,7 +222,7 @@ Deno.serve(async (req: Request) => {
       typeof body !== "object" ||
       Array.isArray(body)
     ) {
-      return errorResponse("Données de requête invalides.");
+      return errorResponse("Données invalides.");
     }
 
     const action = requiredString(
@@ -284,7 +231,7 @@ Deno.serve(async (req: Request) => {
     );
 
     /* ========================================================
-       9. CREATION ET INVITATION D'UN UTILISATEUR
+       ACTION 1 : CREATION ET INVITATION
        ======================================================== */
 
     if (action === "create_user") {
@@ -312,7 +259,7 @@ Deno.serve(async (req: Request) => {
         throw new Error("Adresse email invalide.");
       }
 
-      if (!validRole(globalRole)) {
+      if (!validGlobalRole(globalRole)) {
         throw new Error("Rôle global invalide.");
       }
 
@@ -320,23 +267,11 @@ Deno.serve(async (req: Request) => {
         organizationId &&
         !validMembershipRole(membershipRole)
       ) {
-        throw new Error(
-          "Rôle d'organisation invalide.",
-        );
+        throw new Error("Rôle d'organisation invalide.");
       }
 
       if (organizationId) {
-        const { data: organization, error } = await admin
-          .from("organizations")
-          .select("id")
-          .eq("id", organizationId)
-          .maybeSingle();
-
-        if (error || !organization) {
-          throw new Error(
-            "Organisation introuvable.",
-          );
-        }
+        await checkOrganization(admin, organizationId);
       }
 
       const { data: invitation, error: inviteError } =
@@ -349,7 +284,7 @@ Deno.serve(async (req: Request) => {
           },
         );
 
-      if (inviteError || !invitation.user) {
+      if (inviteError || !invitation?.user) {
         throw new Error(
           inviteError?.message ??
             "Impossible d'inviter cet utilisateur.",
@@ -361,20 +296,20 @@ Deno.serve(async (req: Request) => {
       try {
         /* Le trigger handle_new_user doit créer le profil. */
 
-        const { data: profile, error: profileReadError } =
+        const { data: profile, error: readError } =
           await admin
             .from("profiles")
             .select("id")
             .eq("id", newUserId)
             .maybeSingle();
 
-        if (profileReadError || !profile) {
+        if (readError || !profile) {
           throw new Error(
-            "Le profil n'a pas été créé. Vérifiez le trigger handle_new_user.",
+            "Profil non créé. Vérifiez le trigger handle_new_user.",
           );
         }
 
-        const { error: profileError } = await admin
+        const { error: updateError } = await admin
           .from("profiles")
           .update({
             full_name: fullName,
@@ -383,8 +318,8 @@ Deno.serve(async (req: Request) => {
           })
           .eq("id", newUserId);
 
-        if (profileError) {
-          throw new Error(profileError.message);
+        if (updateError) {
+          throw new Error(updateError.message);
         }
 
         if (organizationId) {
@@ -402,22 +337,19 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        return response({
+        return jsonResponse({
           success: true,
           message: "Utilisateur invité avec succès.",
           user_id: newUserId,
         });
       } catch (creationError) {
-        /* Annulation de l'invitation si création incomplète. */
-
         await admin.auth.admin.deleteUser(newUserId);
-
         throw creationError;
       }
     }
 
     /* ========================================================
-       10. MODIFICATION D'UN PROFIL
+       ACTION 2 : MODIFICATION DU PROFIL
        ======================================================== */
 
     if (action === "update_user") {
@@ -433,7 +365,7 @@ Deno.serve(async (req: Request) => {
 
       const globalRole = body.global_role;
 
-      if (!validRole(globalRole)) {
+      if (!validGlobalRole(globalRole)) {
         throw new Error("Rôle global invalide.");
       }
 
@@ -466,7 +398,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      return response({
+      return jsonResponse({
         success: true,
         message: "Profil modifié avec succès.",
         user: data,
@@ -474,7 +406,7 @@ Deno.serve(async (req: Request) => {
     }
 
     /* ========================================================
-       11. ACTIVATION / DESACTIVATION D'UN COMPTE
+       ACTION 3 : ACTIVATION / DESACTIVATION
        ======================================================== */
 
     if (action === "set_user_active") {
@@ -514,7 +446,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      return response({
+      return jsonResponse({
         success: true,
         message: body.active
           ? "Compte activé."
@@ -524,7 +456,7 @@ Deno.serve(async (req: Request) => {
     }
 
     /* ========================================================
-       12. SUPPRESSION D'UN UTILISATEUR
+       ACTION 4 : SUPPRESSION D'UN UTILISATEUR
        ======================================================== */
 
     if (action === "delete_user") {
@@ -547,11 +479,11 @@ Deno.serve(async (req: Request) => {
 
       if (error) {
         throw new Error(
-          `Suppression impossible : ${error.message}. Vérifiez les contraintes de clés étrangères.`,
+          `Suppression impossible : ${error.message}`,
         );
       }
 
-      return response({
+      return jsonResponse({
         success: true,
         message: "Utilisateur supprimé.",
         user_id: userId,
@@ -559,7 +491,7 @@ Deno.serve(async (req: Request) => {
     }
 
     /* ========================================================
-       13. MODIFICATION D'UNE APPARTENANCE
+       ACTION 5 : MODIFICATION D'UNE APPARTENANCE
        ======================================================== */
 
     if (action === "update_membership") {
@@ -587,16 +519,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const { data: organization, error: orgError } =
-        await admin
-          .from("organizations")
-          .select("id")
-          .eq("id", organizationId)
-          .maybeSingle();
-
-      if (orgError || !organization) {
-        throw new Error("Organisation introuvable.");
-      }
+      await checkOrganization(admin, organizationId);
 
       const { data, error } = await admin
         .from("organization_members")
@@ -613,12 +536,11 @@ Deno.serve(async (req: Request) => {
 
       if (error || !data) {
         throw new Error(
-          error?.message ??
-            "Appartenance introuvable.",
+          error?.message ?? "Appartenance introuvable.",
         );
       }
 
-      return response({
+      return jsonResponse({
         success: true,
         message: "Appartenance modifiée.",
         membership: data,
@@ -626,7 +548,7 @@ Deno.serve(async (req: Request) => {
     }
 
     /* ========================================================
-       14. SUPPRESSION D'UNE APPARTENANCE
+       ACTION 6 : SUPPRESSION D'UNE APPARTENANCE
        ======================================================== */
 
     if (action === "delete_membership") {
@@ -643,9 +565,7 @@ Deno.serve(async (req: Request) => {
           .maybeSingle();
 
       if (readError || !membership) {
-        throw new Error(
-          "Appartenance introuvable.",
-        );
+        throw new Error("Appartenance introuvable.");
       }
 
       if (
@@ -685,7 +605,7 @@ Deno.serve(async (req: Request) => {
         throw new Error(error.message);
       }
 
-      return response({
+      return jsonResponse({
         success: true,
         message: "Appartenance supprimée.",
         membership_id: membershipId,
@@ -693,7 +613,7 @@ Deno.serve(async (req: Request) => {
     }
 
     /* ========================================================
-       15. ACTION INCONNUE
+       ACTION INCONNUE
        ======================================================== */
 
     return errorResponse(
@@ -713,4 +633,53 @@ Deno.serve(async (req: Request) => {
       400,
     );
   }
-});
+}
+
+/* ============================================================
+   6. AUTHENTIFICATION SUPABASE
+   ============================================================ */
+
+const authenticatedHandler = withSupabase(
+  { auth: "user" },
+  handleAdminAction,
+);
+
+/* ============================================================
+   7. POINT D'ENTREE EDGE FUNCTION
+   ============================================================ */
+
+export default {
+  fetch: async (req: Request) => {
+    if (req.method === "OPTIONS") {
+      return new Response("ok", {
+        headers: CORS_HEADERS,
+      });
+    }
+
+    try {
+      const result = await authenticatedHandler(req);
+
+      const headers = new Headers(result.headers);
+
+      for (const [key, value] of Object.entries(CORS_HEADERS)) {
+        headers.set(key, value);
+      }
+
+      return new Response(result.body, {
+        status: result.status,
+        statusText: result.statusText,
+        headers,
+      });
+    } catch (error) {
+      console.error("EDGE FUNCTION ERROR:", error);
+
+      return errorResponse(
+        error instanceof Error
+          ? error.message
+          : "Erreur interne de la fonction.",
+        500,
+      );
+    }
+  },
+};
+
