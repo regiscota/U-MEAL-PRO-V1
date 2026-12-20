@@ -5,7 +5,8 @@
 /* =====================================================
    U-MEAL PRO
    SERVICE WORKER
-   Version 12.0
+   Version 13.0
+
    Cache intelligent, mises à jour et mode hors connexion
    Importation universelle et contrôle qualité
    Compatible GitHub Pages et sous-dossiers
@@ -16,7 +17,10 @@
    1. CONFIGURATION
    ===================================================== */
 
-const CACHE_NAME = 'umeal-pro-v12';
+// IMPORTANT : incrémenter cette version à chaque mise à
+// jour importante du Service Worker ou de ses ressources.
+const SW_VERSION = '13.0';
+const CACHE_NAME = 'umeal-pro-v13';
 
 // Adresse de base réelle de l'application.
 // Compatible avec GitHub Pages et ses sous-dossiers.
@@ -96,7 +100,8 @@ async function cacheResource(cache, file) {
   } catch (error) {
     console.warn(
       'U-MEAL PRO : ressource non disponible :',
-      resourceUrl
+      resourceUrl,
+      error
     );
 
     return false;
@@ -111,6 +116,11 @@ async function cacheResource(cache, file) {
 self.addEventListener('install', event => {
   event.waitUntil(
     (async () => {
+      console.info(
+        'U-MEAL PRO : installation du Service Worker v' +
+        SW_VERSION
+      );
+
       const cache = await caches.open(CACHE_NAME);
 
       // Mise en cache indépendante des ressources.
@@ -140,7 +150,7 @@ self.addEventListener('install', event => {
         )
       );
 
-      // Activation rapide de la nouvelle version.
+      // Active rapidement la nouvelle version.
       await self.skipWaiting();
     })()
   );
@@ -169,10 +179,14 @@ self.addEventListener('activate', event => {
           )
       );
 
+      // Prend immédiatement le contrôle des pages ouvertes.
       await self.clients.claim();
 
       console.info(
-        'U-MEAL PRO : service worker v12.0 activé.'
+        'U-MEAL PRO : Service Worker v' +
+        SW_VERSION +
+        ' activé. Cache : ' +
+        CACHE_NAME
       );
     })()
   );
@@ -299,6 +313,7 @@ async function handleNetworkFirst(request) {
   const cache = await caches.open(CACHE_NAME);
 
   try {
+    // Demande une ressource actualisée au réseau.
     const response = await fetch(request, {
       cache: 'no-cache'
     });
@@ -313,6 +328,7 @@ async function handleNetworkFirst(request) {
     return response;
 
   } catch (error) {
+    // En cas de coupure, utilise la dernière version en cache.
     const cachedResponse = await cache.match(request);
 
     if (cachedResponse) {
@@ -455,7 +471,7 @@ self.addEventListener('fetch', event => {
 
 /* =====================================================
    FIN DU SERVICE WORKER
-   U-MEAL PRO VERSION 12.0
+   U-MEAL PRO VERSION 13.0
    ===================================================== */
 
 
