@@ -4,11 +4,12 @@
 /* =========================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 7.1
+   Version 7.2.0
    SUPABASE AUTH + MULTI-ORGANISATIONS
    SUPABASE CRUD + INDEXEDDB CACHE
    ISOLATION DES DONNEES PAR ORGANISATION
    PROTECTION DES DONNEES HISTORIQUES NON IDENTIFIEES
+   GESTION COMPLETE DES ORGANISATIONS
    ========================================================= */
 
 (function () {
@@ -43,7 +44,7 @@
 
   const UM = window.UM = window.UM || {};
 
-  UM.VERSION = '7.1.0';
+  UM.VERSION = '7.2.0';
   UM.SEED = SEED;
 
   UM.STORES = [
@@ -1310,22 +1311,9 @@
         throw new Error('Ce compte est désactivé.');
       }
 
-      let organizations = [];
       let memberships = [];
 
-      if (profile.global_role === 'super_admin') {
-        const result = await client
-          .from('organizations')
-          .select('*')
-          .eq('active', true);
-
-        if (result.error) {
-          throw result.error;
-        }
-
-        organizations = result.data || [];
-
-      } else {
+      if (profile.global_role !== 'super_admin') {
         const membershipResult = await client
           .from('organization_members')
           .select('*')
@@ -1337,26 +1325,6 @@
         }
 
         memberships = membershipResult.data || [];
-
-        const organizationIds = memberships
-          .map(function (item) {
-            return item.organization_id;
-          })
-          .filter(Boolean);
-
-        if (organizationIds.length > 0) {
-          const organizationResult = await client
-            .from('organizations')
-            .select('*')
-            .in('id', organizationIds)
-            .eq('active', true);
-
-          if (organizationResult.error) {
-            throw organizationResult.error;
-          }
-
-          organizations = organizationResult.data || [];
-        }
       }
 
       const user = {
@@ -1369,38 +1337,14 @@
       };
 
       UM.state.user = user;
-      UM.state.organizations = organizations;
       UM.state.memberships = memberships;
+      UM.state.organizations = [];
 
-      const savedOrganizationId =
-        UM.safeSessionGet('UM_ACTIVE_ORGANIZATION');
-
-      let selectedOrganization = null;
-
-      if (savedOrganizationId) {
-        selectedOrganization = organizations.find(function (org) {
-          return org.id === savedOrganizationId;
-        }) || null;
-      }
-
-      if (!selectedOrganization && organizations.length === 1) {
-        selectedOrganization = organizations[0];
-      }
-
-      UM.state.organization = selectedOrganization;
-
-      if (selectedOrganization) {
-        UM.safeSessionSet(
-          'UM_ACTIVE_ORGANIZATION',
-          selectedOrganization.id
-        );
-      } else {
-        UM.safeSessionRemove('UM_ACTIVE_ORGANIZATION');
-      }
+      await UM.refreshOrganizations();
 
       await UM.log('profile_loaded', {
         user_id: user.id,
-        organizations_count: organizations.length
+        organizations_count: UM.state.organizations.length
       });
 
       return user;
@@ -1610,6 +1554,353 @@
     return UM.state.organization;
   };
 
+  /*
+   * Actualise la liste des organisations depuis Supabase.
+   *
+   * Super Administrateur :
+   * - charge les organisations actives et inactives.
+   *
+   * Utilisateur ordinaire :
+   * - charge uniquement ses organisations accessibles et actives.
+   *
+   * Aucune liste locale n'est utilisée comme source de vérité.
+   */
+
+  UM.refreshOrganizations = async function () {
+    if (!UM.state.user) {
+      throw new Error(
+        'Connexion requise pour actualiser les organisations.'
+      );
+    }
+
+    if (!UM.state.online) {
+      throw new Error(
+        'Connexion Internet requise pour actualiser les organisations.'
+      );
+    }
+
+    const client = UM.getSupabase();
+    let organizations = [];
+
+    if (UM.isSuper()) {
+      const result = await client
+        .from('organizations')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (result.error) {
+        UM.state.lastError = UM.errorMessage(result.error);
+        throw result.error;
+      }
+
+      organizations = result.data || [];
+
+    } else {
+      const membershipResult = await client
+        .from('organization_members')
+        .select('*')
+        .eq('user_id', UM.state.user.id)
+        .eq('active', true);
+
+      if (membershipResult.error) {
+        UM.state.lastError = UM.errorMessage(membershipResult.error);
+        throw membershipResult.error;
+      }
+
+      const memberships = membershipResult.data || [];
+
+      UM.state.memberships = memberships;
+
+      const organizationIds = memberships
+        .map(function (item) {
+          return item.organization_id;
+        })
+        .filter(Boolean);
+
+      if (organizationIds.length > 0) {
+        const organizationResult = await client
+          .from('organizations')
+          .select('*')
+          .in('id', organizationIds)
+          .eq('active', true)
+          .order('created_at', { ascending: false });
+
+        if (organizationResult.error) {
+          UM.state.lastError = UM.errorMessage(
+            organizationResult.error
+          );
+
+          throw organizationResult.error;
+        }
+
+        organizations = organizationResult.data || [];
+      }
+    }
+
+    UM.state.organizations = organizations;
+
+    const previousId = UM.state.organization
+      ? UM.state.organization.id
+      : UM.safeSessionGet('UM_ACTIVE_ORGANIZATION');
+
+    let selected = organizations.find(function (org) {
+      return org.id === previousId && org.active === true;
+    }) || null;
+
+    if (!selected && organizations.length === 1 &&
+        organizations[0].active === true) {
+      selected = organizations[0];
+    }
+
+    UM.state.organization = selected;
+
+    if (selected) {
+      UM.safeSessionSet(
+        'UM_ACTIVE_ORGANIZATION',
+        selected.id
+      );
+    } else {
+      UM.safeSessionRemove('UM_ACTIVE_ORGANIZATION');
+    }
+
+    UM.state.lastError = null;
+
+    return UM.organizations();
+  };
+
+  /*
+   * Vérifie les droits et la connexion avant toute
+   * opération administrative sur les organisations.
+   */
+
+  UM.requireSuperOnline = function () {
+    if (!UM.state.user) {
+      throw new Error('Vous devez être connecté.');
+    }
+
+    if (!UM.isSuper()) {
+      throw new Error(
+        'Seul le Super Administrateur peut gérer les organisations.'
+      );
+    }
+
+    if (!UM.state.online) {
+      throw new Error(
+        'Connexion Internet requise pour gérer les organisations.'
+      );
+    }
+
+    return UM.getSupabase();
+  };
+
+  /*
+   * Prépare uniquement les colonnes autorisées de la table.
+   * Les identifiants et les champs système ne sont pas modifiables
+   * par les formulaires ordinaires.
+   */
+
+  UM.prepareOrganizationPayload = function (data, includeActive) {
+    if (!data || typeof data !== 'object') {
+      throw new Error('Informations de l’organisation invalides.');
+    }
+
+    const payload = {};
+
+    const allowedFields = [
+      'name',
+      'code',
+      'description',
+      'logo_path',
+      'website',
+      'email',
+      'phone',
+      'address',
+      'country'
+    ];
+
+    allowedFields.forEach(function (field) {
+      if (data[field] !== undefined) {
+        const value = data[field];
+
+        payload[field] = value === null
+          ? null
+          : String(value).trim();
+      }
+    });
+
+    if (payload.name !== undefined) {
+      if (!payload.name) {
+        throw new Error('Le nom de l’organisation est obligatoire.');
+      }
+    }
+
+    if (payload.code !== undefined && payload.code === '') {
+      payload.code = null;
+    }
+
+    if (payload.email !== undefined && payload.email) {
+      const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+      if (!emailPattern.test(payload.email)) {
+        throw new Error('Adresse e-mail de l’organisation invalide.');
+      }
+    }
+
+    if (includeActive && data.active !== undefined) {
+      if (typeof data.active !== 'boolean') {
+        throw new Error('La valeur du statut doit être vraie ou fausse.');
+      }
+
+      payload.active = data.active;
+    }
+
+    return payload;
+  };
+
+  /*
+   * Création réelle d'une organisation dans Supabase.
+   */
+
+  UM.createOrg = async function (data) {
+    const client = UM.requireSuperOnline();
+
+    const payload = UM.prepareOrganizationPayload(data, false);
+
+    if (!payload.name) {
+      throw new Error('Le nom de l’organisation est obligatoire.');
+    }
+
+    payload.created_by = UM.state.user.id;
+    payload.active = true;
+
+    const result = await client
+      .from('organizations')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (result.error) {
+      UM.state.lastError = UM.errorMessage(result.error);
+      throw result.error;
+    }
+
+    await UM.refreshOrganizations();
+
+    await UM.log('organization_created', {
+      organization_id: result.data.id,
+      organization_name: result.data.name
+    });
+
+    UM.state.lastError = null;
+
+    return result.data;
+  };
+
+  /*
+   * Modification des informations d'une organisation.
+   * L'identifiant, le créateur et les dates système sont protégés.
+   */
+
+  UM.updateOrg = async function (organizationId, changes) {
+    if (!organizationId) {
+      throw new Error('Identifiant de l’organisation manquant.');
+    }
+
+    const client = UM.requireSuperOnline();
+
+    const payload = UM.prepareOrganizationPayload(changes, false);
+
+    if (Object.keys(payload).length === 0) {
+      throw new Error('Aucune modification à enregistrer.');
+    }
+
+    payload.updated_at = UM.now();
+
+    const result = await client
+      .from('organizations')
+      .update(payload)
+      .eq('id', organizationId)
+      .select('*')
+      .maybeSingle();
+
+    if (result.error) {
+      UM.state.lastError = UM.errorMessage(result.error);
+      throw result.error;
+    }
+
+    if (!result.data) {
+      throw new Error(
+        'Modification impossible : organisation introuvable ou droits insuffisants.'
+      );
+    }
+
+    await UM.refreshOrganizations();
+
+    await UM.log('organization_updated', {
+      organization_id: organizationId,
+      changed_fields: Object.keys(payload)
+    });
+
+    UM.state.lastError = null;
+
+    return result.data;
+  };
+
+  /*
+   * Activation ou désactivation d'une organisation.
+   * La désactivation n'efface aucune donnée.
+   */
+
+  UM.setOrgActive = async function (organizationId, active) {
+    if (!organizationId) {
+      throw new Error('Identifiant de l’organisation manquant.');
+    }
+
+    if (typeof active !== 'boolean') {
+      throw new Error('Le statut doit être true ou false.');
+    }
+
+    const client = UM.requireSuperOnline();
+
+    const result = await client
+      .from('organizations')
+      .update({
+        active: active,
+        updated_at: UM.now()
+      })
+      .eq('id', organizationId)
+      .select('*')
+      .maybeSingle();
+
+    if (result.error) {
+      UM.state.lastError = UM.errorMessage(result.error);
+      throw result.error;
+    }
+
+    if (!result.data) {
+      throw new Error(
+        'Changement de statut impossible : organisation introuvable ou droits insuffisants.'
+      );
+    }
+
+    await UM.refreshOrganizations();
+
+    await UM.log(
+      active ? 'organization_activated' : 'organization_deactivated',
+      {
+        organization_id: organizationId
+      }
+    );
+
+    UM.state.lastError = null;
+
+    return result.data;
+  };
+
+  /*
+   * Sélection d'une organisation active uniquement.
+   */
+
   UM.switchOrg = async function (organizationId) {
     const organization = UM.state.organizations.find(function (item) {
       return item.id === organizationId;
@@ -1617,6 +1908,12 @@
 
     if (!organization) {
       throw new Error('Organisation inaccessible ou introuvable.');
+    }
+
+    if (organization.active !== true) {
+      throw new Error(
+        'Cette organisation est inactive et ne peut pas être sélectionnée.'
+      );
     }
 
     const previousOrganization = UM.state.organization
@@ -1635,11 +1932,6 @@
       organization_id: organization.id
     });
 
-    /*
-     * Les modules peuvent écouter cet événement
-     * pour actualiser leurs interfaces.
-     */
-
     window.dispatchEvent(new CustomEvent('um:organizationChanged', {
       detail: {
         previousOrganizationId: previousOrganization,
@@ -1649,23 +1941,6 @@
     }));
 
     return organization;
-  };
-
-  UM.createOrg = async function (data) {
-    if (!UM.isSuper()) {
-      throw new Error(
-        'Seul un super administrateur peut créer une organisation.'
-      );
-    }
-
-    if (!data || !data.name) {
-      throw new Error('Le nom de l’organisation est obligatoire.');
-    }
-
-    throw new Error(
-      'La création d’organisation sera activée après validation ' +
-      'du schéma et des politiques Supabase correspondantes.'
-    );
   };
 
   /* =====================================================
