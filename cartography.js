@@ -1,25 +1,28 @@
+
 /* =====================================================
    U-MEAL PRO
-   CARTOGRAPHIE INTERACTIVE
-   Version 2.2
+   CARTOGRAPHIE INTERACTIVE MULTI-SOURCES
+   Version 2.3.0
    Leaflet + OpenStreetMap
 
-   CORRECTIONS ET AMELIORATIONS :
-   - Correction de la synchronisation des générations
-   - Bouton réel de nouvelle tentative
-   - Gestion renforcée du chargement Leaflet
-   - Vérification de l'organisation après chargement
-   - Protection contre les données d'une ancienne organisation
-   - Marqueurs différenciés par statut
-   - Reconnaissance renforcée des statuts
-   - Filtres dynamiques
-   - Fiches détaillées des projets
-   - Statistiques géographiques
-   - Validation stricte des coordonnées GPS
-   - Isolation des données par organisation
-   - Protection contre les changements de page
-   - Adaptation ordinateur et téléphone
-   - Aucune position fictive
+   SOURCES :
+   - Projets
+   - Bénéficiaires
+   - Activités
+   - Groupements
+   - Missions
+   - Distributions
+   - Enregistrements / données Kobo (records)
+
+   PROTECTIONS :
+   - Isolation stricte par organisation
+   - Aucune position GPS fictive
+   - Validation stricte des coordonnées
+   - Protection contre les changements d'organisation
+   - Chargement indépendant des sources
+   - Conservation des données locales
+   - Aucune suppression de données
+   - Aucune modification de Supabase
    ===================================================== */
 
 (function () {
@@ -33,7 +36,7 @@
     );
   }
 
-  const VERSION = '2.2';
+  const VERSION = '2.3.0';
 
   const LEAFLET_JS =
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
@@ -52,6 +55,87 @@
     grey: '#78818A',
     white: '#FFFFFF'
   };
+
+  const SOURCE_DEFINITIONS = [
+    {
+      key: 'projects',
+      label: 'Projets',
+      singular: 'Projet',
+      color: COLORS.green,
+      titleFields: ['name', 'title', 'project_name', 'nom'],
+      enabled: true
+    },
+    {
+      key: 'beneficiaries',
+      label: 'Bénéficiaires',
+      singular: 'Bénéficiaire',
+      color: COLORS.blue,
+      titleFields: [
+        'name',
+        'full_name',
+        'beneficiary_name',
+        'nom',
+        'nom_complet'
+      ],
+      enabled: true
+    },
+    {
+      key: 'activities',
+      label: 'Activités',
+      singular: 'Activité',
+      color: COLORS.brown,
+      titleFields: ['name', 'title', 'activity_name', 'nom'],
+      enabled: true
+    },
+    {
+      key: 'groups',
+      label: 'Groupements',
+      singular: 'Groupement',
+      color: COLORS.burgundy,
+      titleFields: [
+        'name',
+        'group_name',
+        'nom_groupement',
+        'nom'
+      ],
+      enabled: true
+    },
+    {
+      key: 'missions',
+      label: 'Missions',
+      singular: 'Mission',
+      color: '#7255A3',
+      titleFields: ['name', 'title', 'mission_name', 'nom'],
+      enabled: true
+    },
+    {
+      key: 'distributions',
+      label: 'Distributions',
+      singular: 'Distribution',
+      color: '#B07827',
+      titleFields: [
+        'name',
+        'title',
+        'distribution_name',
+        'nom'
+      ],
+      enabled: true
+    },
+    {
+      key: 'records',
+      label: 'Enregistrements / Kobo',
+      singular: 'Enregistrement',
+      color: '#287C75',
+      titleFields: [
+        'title',
+        'name',
+        'form_title',
+        'form_name',
+        'label'
+      ],
+      enabled: true
+    }
+  ];
 
   const STATUS_COLORS = {
     ongoing: COLORS.green,
@@ -73,8 +157,6 @@
     planned: COLORS.brown,
     planifie: COLORS.brown,
     planifiee: COLORS.brown,
-    planned_project: COLORS.brown,
-    planned_status: COLORS.brown,
     pending: COLORS.brown,
     en_attente: COLORS.brown,
 
@@ -102,11 +184,11 @@
      ================================================= */
 
   function loadMapStyles() {
-    if (
-      document.querySelector(
-        'link[data-umeal-leaflet="true"]'
-      )
-    ) {
+    const existing = document.querySelector(
+      'link[data-umeal-leaflet="true"]'
+    );
+
+    if (existing) {
       return;
     }
 
@@ -137,6 +219,14 @@
         'script[data-umeal-leaflet="true"]'
       );
 
+      function cleanupFailedScript() {
+        if (script && script.parentNode) {
+          script.remove();
+        }
+
+        leafletPromise = null;
+      }
+
       function handleSuccess() {
         if (window.L) {
           if (script) {
@@ -148,7 +238,7 @@
           return;
         }
 
-        leafletPromise = null;
+        cleanupFailedScript();
 
         reject(
           new Error('La bibliothèque Leaflet est indisponible.')
@@ -170,11 +260,6 @@
       }
 
       if (script) {
-        if (window.L) {
-          resolve(window.L);
-          return;
-        }
-
         if (script.dataset.umealFailed === 'true') {
           script.remove();
           script = null;
@@ -236,7 +321,7 @@
       .umeal-map-summary {
         display: grid;
         grid-template-columns:
-          repeat(auto-fit, minmax(150px, 1fr));
+          repeat(auto-fit, minmax(145px, 1fr));
         gap: 12px;
         margin-bottom: 18px;
       }
@@ -287,7 +372,7 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
-        min-width: 210px;
+        min-width: 190px;
         flex: 1;
       }
 
@@ -389,13 +474,13 @@
         margin: 0 0 12px;
       }
 
-      .umeal-map-project-popup {
+      .umeal-map-popup {
         min-width: 210px;
-        max-width: 280px;
+        max-width: 290px;
         line-height: 1.6;
       }
 
-      .umeal-map-project-popup strong {
+      .umeal-map-popup strong {
         color: #356B35;
         font-size: 14px;
       }
@@ -416,7 +501,7 @@
         color: #FFFFFF;
       }
 
-      .umeal-project-marker {
+      .umeal-map-marker {
         width: 30px;
         height: 30px;
         display: flex;
@@ -428,7 +513,7 @@
         box-shadow: 0 2px 7px rgba(0,0,0,.35);
       }
 
-      .umeal-project-marker span {
+      .umeal-map-marker span {
         display: block;
         width: 8px;
         height: 8px;
@@ -452,6 +537,16 @@
         background: #F7F9F6;
         border-radius: 9px;
         font-size: 13px;
+      }
+
+      .umeal-map-source-status {
+        margin-top: 12px;
+        padding: 10px 12px;
+        background: #F7F9F6;
+        border-radius: 8px;
+        color: #666666;
+        font-size: 12px;
+        line-height: 1.6;
       }
 
       @media (max-width: 600px) {
@@ -483,7 +578,7 @@
   }
 
   /* =================================================
-     4. OUTILS DE DONNÉES
+     4. OUTILS GÉNÉRAUX
      ================================================= */
 
   function safeValue(value) {
@@ -498,6 +593,26 @@
     return String(value).trim();
   }
 
+  function firstValue(record, fields) {
+    if (!record || typeof record !== 'object') {
+      return null;
+    }
+
+    for (const field of fields) {
+      const value = record[field];
+
+      if (
+        value !== null &&
+        value !== undefined &&
+        String(value).trim() !== ''
+      ) {
+        return value;
+      }
+    }
+
+    return null;
+  }
+
   function normalizeText(value) {
     return String(value || '')
       .trim()
@@ -507,12 +622,15 @@
       .replace(/[\s-]+/g, '_');
   }
 
-  function getProjectStatus(project) {
+  function getRecordStatus(record) {
     return normalizeText(
-      project.status ||
-      project.statut ||
-      project.project_status ||
-      'unknown'
+      firstValue(record, [
+        'status',
+        'statut',
+        'project_status',
+        'activity_status',
+        'mission_status'
+      ]) || 'unknown'
     );
   }
 
@@ -537,8 +655,6 @@
       planned: 'Planifié',
       planifie: 'Planifié',
       planifiee: 'Planifiée',
-      planned_project: 'Planifié',
-      planned_status: 'Planifié',
       pending: 'En attente',
       en_attente: 'En attente',
 
@@ -564,59 +680,33 @@
     return STATUS_COLORS[status] || COLORS.grey;
   }
 
-  function getCoordinates(project) {
-    const rawLatitude =
-      project.latitude ??
-      project.lat;
-
-    const rawLongitude =
-      project.longitude ??
-      project.lng ??
-      project.lon;
-
-    if (
-      rawLatitude === null ||
-      rawLatitude === undefined ||
-      String(rawLatitude).trim() === '' ||
-      rawLongitude === null ||
-      rawLongitude === undefined ||
-      String(rawLongitude).trim() === ''
-    ) {
+  function getOrganizationId(record) {
+    if (!record || typeof record !== 'object') {
       return null;
     }
 
-    const latitude = Number(rawLatitude);
-    const longitude = Number(rawLongitude);
+    const value =
+      record.organization_id ||
+      record.organizationId ||
+      record.orgId ||
+      record.org_id;
 
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude)
-    ) {
-      return null;
-    }
-
-    if (
-      latitude < -90 ||
-      latitude > 90 ||
-      longitude < -180 ||
-      longitude > 180
-    ) {
-      return null;
-    }
-
-    return [latitude, longitude];
+    return value === null || value === undefined
+      ? null
+      : String(value);
   }
 
-  function belongsToOrganization(project, orgId) {
-    const projectOrgId =
-      project.organization_id ||
-      project.organizationId ||
-      project.orgId;
+  function belongsToOrganization(record, organizationId) {
+    const recordOrgId = getOrganizationId(record);
 
-    return (
-      projectOrgId !== null &&
-      projectOrgId !== undefined &&
-      String(projectOrgId) === String(orgId)
+    /*
+     * Sécurité : une donnée sans organisation identifiable
+     * n'est jamais affichée sur la carte.
+     */
+    return Boolean(
+      recordOrgId &&
+      organizationId &&
+      recordOrgId === String(organizationId)
     );
   }
 
@@ -634,24 +724,486 @@
       : null;
   }
 
-  async function loadProjects(orgId) {
-    if (!orgId) {
-      return [];
-    }
-
-    const rows = await UM.all('projects');
-
-    return (rows || []).filter(function (project) {
-      return belongsToOrganization(project, orgId);
-    });
+  function isCurrentRender(token, organizationId) {
+    return (
+      token === activeMapToken &&
+      getActiveOrganizationId() === String(organizationId)
+    );
   }
 
   /* =================================================
-     5. STATISTIQUES
+     5. EXTRACTION ET VALIDATION DES COORDONNÉES GPS
+     ================================================= */
+
+  function validateCoordinates(latitude, longitude) {
+    if (
+      latitude === null ||
+      latitude === undefined ||
+      longitude === null ||
+      longitude === undefined ||
+      String(latitude).trim() === '' ||
+      String(longitude).trim() === ''
+    ) {
+      return null;
+    }
+
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng)
+    ) {
+      return null;
+    }
+
+    if (
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return null;
+    }
+
+    /*
+     * Rejette les coordonnées nulles, qui ne constituent
+     * généralement pas une position GPS exploitable.
+     */
+    if (lat === 0 && lng === 0) {
+      return null;
+    }
+
+    return [lat, lng];
+  }
+
+  function parseCoordinateValue(value, key) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    if (Array.isArray(value)) {
+      if (value.length < 2) {
+        return null;
+      }
+
+      /*
+       * Les champs GeoJSON utilisent [longitude, latitude].
+       * Les tableaux geopoint Kobo sont généralement [latitude, longitude].
+       */
+      if (
+        String(key || '').toLowerCase().includes('geojson')
+      ) {
+        return validateCoordinates(value[1], value[0]);
+      }
+
+      return validateCoordinates(value[0], value[1]);
+    }
+
+    if (typeof value === 'object') {
+      const latitude =
+        value.latitude ??
+        value.lat ??
+        value.latitud ??
+        value.y;
+
+      const longitude =
+        value.longitude ??
+        value.lng ??
+        value.lon ??
+        value.long ??
+        value.x;
+
+      if (
+        latitude !== undefined &&
+        longitude !== undefined
+      ) {
+        return validateCoordinates(latitude, longitude);
+      }
+
+      if (
+        value.coordinates &&
+        Array.isArray(value.coordinates)
+      ) {
+        return validateCoordinates(
+          value.coordinates[1],
+          value.coordinates[0]
+        );
+      }
+
+      return null;
+    }
+
+    if (typeof value === 'string') {
+      const normalized = value.trim();
+
+      if (!normalized) {
+        return null;
+      }
+
+      /*
+       * Formats acceptés :
+       * "6.6111 20.9394"
+       * "6.6111,20.9394"
+       * "6.6111 20.9394 0 10" (format geopoint Kobo)
+       */
+      const parts = normalized
+        .replace(/;/g, ' ')
+        .replace(/,/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+
+      if (parts.length < 2) {
+        return null;
+      }
+
+      return validateCoordinates(parts[0], parts[1]);
+    }
+
+    return null;
+  }
+
+  function findCoordinates(record) {
+    if (!record || typeof record !== 'object') {
+      return null;
+    }
+
+    /*
+     * 1. Coordonnées directement sur l'enregistrement.
+     */
+    const direct = validateCoordinates(
+      record.latitude ??
+      record.lat,
+      record.longitude ??
+      record.lng ??
+      record.lon ??
+      record.long
+    );
+
+    if (direct) {
+      return direct;
+    }
+
+    /*
+     * 2. Champs GPS connus.
+     */
+    const directGeoFields = [
+      'geopoint',
+      'geo_point',
+      'gps',
+      'coordinates',
+      'coordinate',
+      'position',
+      'location_gps',
+      'gps_location',
+      'point_gps',
+      'localisation_gps',
+      'coordonnees_gps',
+      'geojson'
+    ];
+
+    for (const field of directGeoFields) {
+      if (record[field] !== undefined) {
+        const parsed = parseCoordinateValue(
+          record[field],
+          field
+        );
+
+        if (parsed) {
+          return parsed;
+        }
+      }
+    }
+
+    /*
+     * 3. Recherche dans les structures imbriquées courantes.
+     * La recherche est limitée aux conteneurs connus pour
+     * éviter de parcourir arbitrairement tous les objets.
+     */
+    const nestedFields = [
+      'data',
+      'answers',
+      'payload',
+      'metadata',
+      'fields',
+      'values',
+      'response',
+      'submission',
+      'form_data',
+      'geolocation',
+      'location',
+      'gps_data',
+      'attributes'
+    ];
+
+    for (const field of nestedFields) {
+      const nested = record[field];
+
+      if (
+        nested &&
+        typeof nested === 'object'
+      ) {
+        const found = findCoordinates(nested);
+
+        if (found) {
+          return found;
+        }
+      }
+    }
+
+    /*
+     * 4. Recherche dans les champs de formulaire.
+     * Certains imports Kobo utilisent des noms de questions
+     * personnalisés pour le geopoint.
+     */
+    const keys = Object.keys(record);
+
+    for (const key of keys) {
+      const normalizedKey = normalizeText(key);
+
+      const isGeoField =
+        normalizedKey.includes('geopoint') ||
+        normalizedKey.includes('geo_point') ||
+        normalizedKey.includes('gps') ||
+        normalizedKey.includes('coordonnees') ||
+        normalizedKey.includes('coordinates') ||
+        normalizedKey.includes('localisation_gps') ||
+        normalizedKey.includes('position_gps');
+
+      if (!isGeoField) {
+        continue;
+      }
+
+      const parsed = parseCoordinateValue(
+        record[key],
+        normalizedKey
+      );
+
+      if (parsed) {
+        return parsed;
+      }
+    }
+
+    return null;
+  }
+
+  /* =================================================
+     6. NORMALISATION DES SOURCES
+     ================================================= */
+
+  function getSourceDefinition(sourceKey) {
+    return SOURCE_DEFINITIONS.find(function (source) {
+      return source.key === sourceKey;
+    }) || null;
+  }
+
+  function getRecordTitle(record, source) {
+    const value = firstValue(
+      record,
+      source.titleFields
+    );
+
+    if (value !== null) {
+      return String(value);
+    }
+
+    if (record.id) {
+      return source.singular + ' #' +
+        String(record.id).slice(0, 8);
+    }
+
+    return source.singular + ' sans nom';
+  }
+
+  function getRecordLocation(record) {
+    return [
+      record.locality,
+      record.localite,
+      record.site,
+      record.commune,
+      record.sub_prefecture,
+      record.prefecture,
+      record.region
+    ].filter(function (value) {
+      return (
+        value !== null &&
+        value !== undefined &&
+        String(value).trim() !== ''
+      );
+    }).map(String).join(' · ');
+  }
+
+  function normalizeFeature(record, source, organizationId) {
+    if (
+      !record ||
+      typeof record !== 'object' ||
+      !belongsToOrganization(record, organizationId)
+    ) {
+      return null;
+    }
+
+    const coordinates = findCoordinates(record);
+
+    if (!coordinates) {
+      return null;
+    }
+
+    const status = getRecordStatus(record);
+
+    return {
+      id: String(
+        record.id ||
+        record.uuid ||
+        record._id ||
+        source.key + '-' + Math.random().toString(36).slice(2)
+      ),
+
+      sourceKey: source.key,
+      sourceLabel: source.label,
+      sourceColor: source.color,
+      title: getRecordTitle(record, source),
+      code: firstValue(record, [
+        'code',
+        'project_code',
+        'beneficiary_code',
+        'group_code',
+        'activity_code',
+        'reference'
+      ]),
+      status: status,
+      statusLabel: getStatusLabel(status),
+      coordinates: coordinates,
+      location: getRecordLocation(record),
+      region: record.region || null,
+      prefecture: record.prefecture || null,
+      locality:
+        record.locality ||
+        record.localite ||
+        record.site ||
+        null,
+      date:
+        record.date ||
+        record.activity_date ||
+        record.mission_date ||
+        record.created_at ||
+        record.createdAt ||
+        null,
+      record: record
+    };
+  }
+
+  /* =================================================
+     7. CHARGEMENT INDÉPENDANT DES SOURCES
+     ================================================= */
+
+  async function loadSource(source, organizationId) {
+    if (
+      !source ||
+      !source.key ||
+      typeof UM.all !== 'function'
+    ) {
+      return {
+        source: source ? source.key : 'inconnue',
+        rows: [],
+        error: 'Moteur de données indisponible.'
+      };
+    }
+
+    try {
+      const rows = await UM.all(source.key);
+
+      const safeRows = Array.isArray(rows)
+        ? rows.filter(function (record) {
+            return belongsToOrganization(
+              record,
+              organizationId
+            );
+          })
+        : [];
+
+      return {
+        source: source.key,
+        rows: safeRows,
+        error: null
+      };
+
+    } catch (error) {
+      return {
+        source: source.key,
+        rows: [],
+        error: error && error.message
+          ? error.message
+          : 'Source indisponible.'
+      };
+    }
+  }
+
+  async function loadAllSources(organizationId) {
+    const results = await Promise.all(
+      SOURCE_DEFINITIONS
+        .filter(function (source) {
+          return source.enabled;
+        })
+        .map(function (source) {
+          return loadSource(source, organizationId);
+        })
+    );
+
+    const features = [];
+    const sourceStats = {};
+    const errors = [];
+
+    results.forEach(function (result) {
+      const source = getSourceDefinition(result.source);
+
+      if (!source) {
+        return;
+      }
+
+      let locatedCount = 0;
+
+      result.rows.forEach(function (record) {
+        const feature = normalizeFeature(
+          record,
+          source,
+          organizationId
+        );
+
+        if (feature) {
+          features.push(feature);
+          locatedCount++;
+        }
+      });
+
+      sourceStats[source.key] = {
+        label: source.label,
+        total: result.rows.length,
+        located: locatedCount,
+        color: source.color
+      };
+
+      if (result.error) {
+        errors.push(
+          source.label + ' : ' + result.error
+        );
+      }
+    });
+
+    return {
+      features: features,
+      sourceStats: sourceStats,
+      errors: errors
+    };
+  }
+
+  /* =================================================
+     8. STATISTIQUES
      ================================================= */
 
   function mapStat(label, value) {
     const box = document.createElement('div');
+
     box.className = 'umeal-map-stat';
 
     const title = document.createElement('small');
@@ -666,105 +1218,90 @@
   }
 
   /* =================================================
-     6. FICHE POPUP DU PROJET
+     9. FICHE POPUP
      ================================================= */
 
-  function createProjectPopup(project) {
+  function createFeaturePopup(feature) {
     const wrapper = document.createElement('div');
-    wrapper.className = 'umeal-map-project-popup';
+
+    wrapper.className = 'umeal-map-popup';
 
     const title = document.createElement('strong');
+    title.textContent = safeValue(feature.title);
 
-    title.textContent = safeValue(
-      project.name ||
-      project.title ||
-      project.project_name
-    );
+    const source = document.createElement('div');
+
+    source.className = 'umeal-map-popup-line';
+    source.textContent = 'Source : ' + feature.sourceLabel;
 
     const code = document.createElement('div');
-    code.className = 'umeal-map-popup-line';
 
-    code.textContent =
-      'Code : ' + safeValue(project.code);
+    code.className = 'umeal-map-popup-line';
+    code.textContent = 'Code : ' + safeValue(feature.code);
 
     const region = document.createElement('div');
-    region.className = 'umeal-map-popup-line';
 
-    region.textContent =
-      'Région : ' + safeValue(project.region);
+    region.className = 'umeal-map-popup-line';
+    region.textContent = 'Région : ' +
+      safeValue(feature.region);
 
     const prefecture = document.createElement('div');
-    prefecture.className = 'umeal-map-popup-line';
 
-    prefecture.textContent =
-      'Préfecture : ' + safeValue(project.prefecture);
+    prefecture.className = 'umeal-map-popup-line';
+    prefecture.textContent = 'Préfecture : ' +
+      safeValue(feature.prefecture);
 
     const locality = document.createElement('div');
+
     locality.className = 'umeal-map-popup-line';
+    locality.textContent = 'Localité : ' +
+      safeValue(feature.locality || feature.location);
 
-    locality.textContent =
-      'Localité : ' +
-      safeValue(
-        project.locality ||
-        project.localite ||
-        project.location
-      );
+    const date = document.createElement('div');
 
-    const startDate = document.createElement('div');
-    startDate.className = 'umeal-map-popup-line';
+    date.className = 'umeal-map-popup-line';
+    date.textContent = 'Date : ' +
+      safeValue(feature.date);
 
-    startDate.textContent =
-      'Début : ' +
-      safeValue(
-        project.start_date ||
-        project.startDate
-      );
+    const status = document.createElement('span');
 
-    const endDate = document.createElement('div');
-    endDate.className = 'umeal-map-popup-line';
+    status.className = 'umeal-map-popup-status';
+    status.textContent = feature.statusLabel;
 
-    endDate.textContent =
-      'Fin : ' +
-      safeValue(
-        project.end_date ||
-        project.endDate
-      );
-
-    const status = getProjectStatus(project);
-
-    const statusBadge = document.createElement('span');
-    statusBadge.className = 'umeal-map-popup-status';
-    statusBadge.textContent = getStatusLabel(status);
-
-    statusBadge.style.backgroundColor =
-      getStatusColor(status);
+    status.style.backgroundColor =
+      getStatusColor(feature.status);
 
     wrapper.append(
       title,
+      source,
       code,
       region,
       prefecture,
       locality,
-      startDate,
-      endDate,
-      statusBadge
+      date,
+      status
     );
 
     return wrapper;
   }
 
   /* =================================================
-     7. MARQUEURS PERSONNALISÉS
+     10. MARQUEURS
      ================================================= */
 
-  function createProjectIcon(L, project) {
-    const status = getProjectStatus(project);
-    const color = getStatusColor(status);
-
+  function createFeatureIcon(L, feature) {
     const marker = document.createElement('div');
 
-    marker.className = 'umeal-project-marker';
-    marker.style.backgroundColor = color;
+    marker.className = 'umeal-map-marker';
+
+    /*
+     * La couleur de la source est utilisée par défaut.
+     * Les statuts reconnus utilisent leur couleur de statut.
+     */
+    const statusColor = STATUS_COLORS[feature.status];
+
+    marker.style.backgroundColor =
+      statusColor || feature.sourceColor;
 
     const center = document.createElement('span');
 
@@ -780,7 +1317,7 @@
   }
 
   /* =================================================
-     8. LÉGENDE
+     11. LÉGENDE
      ================================================= */
 
   function createLegendItem(label, color) {
@@ -794,7 +1331,6 @@
     dot.style.backgroundColor = color;
 
     const text = document.createElement('span');
-
     text.textContent = label;
 
     item.append(dot, text);
@@ -807,19 +1343,105 @@
 
     legend.className = 'umeal-map-legend';
 
-    legend.append(
-      createLegendItem('En cours / Actif', COLORS.green),
-      createLegendItem('Terminé', COLORS.blue),
-      createLegendItem('Planifié / En attente', COLORS.brown),
-      createLegendItem('Suspendu / En pause', COLORS.burgundy),
-      createLegendItem('Autre statut', COLORS.grey)
-    );
+    SOURCE_DEFINITIONS.forEach(function (source) {
+      legend.appendChild(
+        createLegendItem(
+          source.label,
+          source.color
+        )
+      );
+    });
 
     container.appendChild(legend);
   }
 
   /* =================================================
-     9. OUTILS DE CARTE
+     12. FILTRES
+     ================================================= */
+
+  function buildSelectFilter(labelText, ariaLabel, options) {
+    const wrapper = document.createElement('div');
+
+    wrapper.className = 'umeal-map-filter';
+
+    const label = document.createElement('label');
+    label.textContent = labelText;
+
+    const select = document.createElement('select');
+
+    select.setAttribute('aria-label', ariaLabel);
+
+    options.forEach(function (item) {
+      const option = document.createElement('option');
+
+      option.value = item.value;
+      option.textContent = item.label;
+
+      select.appendChild(option);
+    });
+
+    wrapper.append(label, select);
+
+    return {
+      wrapper: wrapper,
+      select: select
+    };
+  }
+
+  function buildSourceFilter() {
+    const options = [
+      {
+        value: '',
+        label: 'Toutes les sources'
+      }
+    ];
+
+    SOURCE_DEFINITIONS.forEach(function (source) {
+      options.push({
+        value: source.key,
+        label: source.label
+      });
+    });
+
+    return buildSelectFilter(
+      'Filtrer par source',
+      'Filtrer les données par source',
+      options
+    );
+  }
+
+  function buildStatusFilter(features) {
+    const statuses = Array.from(
+      new Set(
+        features.map(function (feature) {
+          return feature.status;
+        })
+      )
+    ).sort();
+
+    const options = [
+      {
+        value: '',
+        label: 'Tous les statuts'
+      }
+    ];
+
+    statuses.forEach(function (status) {
+      options.push({
+        value: status,
+        label: getStatusLabel(status)
+      });
+    });
+
+    return buildSelectFilter(
+      'Filtrer par statut',
+      'Filtrer les données par statut',
+      options
+    );
+  }
+
+  /* =================================================
+     13. OUTILS DE CARTE
      ================================================= */
 
   function fitMapToMarkers(map, markerLayer) {
@@ -838,31 +1460,35 @@
   }
 
   function removeActiveMap() {
-    if (activeMap) {
-      try {
-        activeMap.remove();
-      } catch (error) {
-        console.warn(
-          'U-MEAL PRO : nettoyage de la carte.',
-          error
-        );
-      }
-
-      activeMap = null;
+    if (!activeMap) {
+      return;
     }
+
+    try {
+      activeMap.remove();
+    } catch (error) {
+      console.warn(
+        'U-MEAL PRO : nettoyage de la carte.',
+        error
+      );
+    }
+
+    activeMap = null;
   }
 
   /* =================================================
-     10. CONSTRUCTION DE LA CARTE
+     14. CONSTRUCTION DE LA CARTE
      ================================================= */
 
   async function renderInteractiveMap(
     container,
-    projects,
-    filterSelect,
+    features,
+    sourceFilter,
+    statusFilter,
     resultCount,
     fitButton,
-    renderToken
+    renderToken,
+    organizationId
   ) {
     loadMapStyles();
     installMapStyles();
@@ -879,7 +1505,7 @@
     async function initializeMap() {
       if (
         !mapContainer.isConnected ||
-        renderToken !== activeMapToken
+        !isCurrentRender(renderToken, organizationId)
       ) {
         return;
       }
@@ -902,7 +1528,7 @@
 
         if (
           !mapContainer.isConnected ||
-          renderToken !== activeMapToken
+          !isCurrentRender(renderToken, organizationId)
         ) {
           return;
         }
@@ -933,17 +1559,21 @@
         const markerLayer =
           L.featureGroup().addTo(map);
 
-        function getVisibleProjects() {
-          const selectedStatus = filterSelect.value;
+        function getVisibleFeatures() {
+          const selectedSource = sourceFilter.value;
+          const selectedStatus = statusFilter.value;
 
-          return projects.filter(function (project) {
-            if (!getCoordinates(project)) {
+          return features.filter(function (feature) {
+            if (
+              selectedSource &&
+              feature.sourceKey !== selectedSource
+            ) {
               return false;
             }
 
             if (
               selectedStatus &&
-              getProjectStatus(project) !== selectedStatus
+              feature.status !== selectedStatus
             ) {
               return false;
             }
@@ -955,53 +1585,49 @@
         function updateMarkers() {
           if (
             !mapContainer.isConnected ||
-            renderToken !== activeMapToken
+            !isCurrentRender(renderToken, organizationId)
           ) {
             return;
           }
 
           markerLayer.clearLayers();
 
-          const visibleProjects = getVisibleProjects();
+          const visibleFeatures = getVisibleFeatures();
 
-          visibleProjects.forEach(function (project) {
-            const coordinates = getCoordinates(project);
-
-            if (!coordinates) {
-              return;
-            }
-
-            const marker = L.marker(coordinates, {
-              icon: createProjectIcon(L, project),
-
-              title: safeValue(
-                project.name ||
-                project.title ||
-                project.project_name
-              ),
-
-              alt: 'Projet : ' +
-                safeValue(project.name)
-            });
+          visibleFeatures.forEach(function (feature) {
+            const marker = L.marker(
+              feature.coordinates,
+              {
+                icon: createFeatureIcon(L, feature),
+                title: safeValue(feature.title),
+                alt: feature.sourceLabel + ' : ' +
+                  safeValue(feature.title)
+              }
+            );
 
             marker.bindPopup(
-              createProjectPopup(project)
+              createFeaturePopup(feature)
             );
 
             marker.addTo(markerLayer);
           });
 
           resultCount.textContent =
-            visibleProjects.length +
-            ' projet(s) affiché(s) sur la carte';
+            visibleFeatures.length +
+            ' élément(s) affiché(s) sur la carte';
 
           fitButton.disabled =
-            visibleProjects.length === 0;
+            visibleFeatures.length === 0;
 
           fitMapToMarkers(map, markerLayer);
         }
 
-        filterSelect.addEventListener(
+        sourceFilter.addEventListener(
+          'change',
+          updateMarkers
+        );
+
+        statusFilter.addEventListener(
           'change',
           updateMarkers
         );
@@ -1011,7 +1637,7 @@
           function () {
             if (
               !mapContainer.isConnected ||
-              renderToken !== activeMapToken
+              !isCurrentRender(renderToken, organizationId)
             ) {
               return;
             }
@@ -1025,7 +1651,7 @@
         requestAnimationFrame(function () {
           if (
             mapContainer.isConnected &&
-            renderToken === activeMapToken
+            isCurrentRender(renderToken, organizationId)
           ) {
             map.invalidateSize();
           }
@@ -1039,7 +1665,7 @@
 
         if (
           !mapContainer.isConnected ||
-          renderToken !== activeMapToken
+          !isCurrentRender(renderToken, organizationId)
         ) {
           return;
         }
@@ -1070,13 +1696,14 @@
           function () {
             if (
               !mapContainer.isConnected ||
-              renderToken !== activeMapToken
+              !isCurrentRender(renderToken, organizationId)
             ) {
               return;
             }
 
             retryButton.disabled = true;
-            retryButton.textContent = 'Nouvelle tentative...';
+            retryButton.textContent =
+              'Nouvelle tentative...';
 
             initializeMap();
           }
@@ -1092,56 +1719,44 @@
   }
 
   /* =================================================
-     11. FILTRES
+     15. AFFICHAGE DES STATISTIQUES PAR SOURCE
      ================================================= */
 
-  function buildStatusFilter(projects) {
+  function createSourceStatistics(sourceStats) {
     const wrapper = document.createElement('div');
 
-    wrapper.className = 'umeal-map-filter';
+    wrapper.className = 'umeal-map-note';
 
-    const label = document.createElement('label');
+    const title = document.createElement('strong');
 
-    label.textContent =
-      'Filtrer les projets par statut';
+    title.textContent =
+      'Disponibilité des données géographiques';
 
-    const select = document.createElement('select');
+    wrapper.appendChild(title);
 
-    select.setAttribute(
-      'aria-label',
-      'Filtrer les projets par statut'
-    );
+    const list = document.createElement('div');
 
-    const allOption = document.createElement('option');
+    list.style.marginTop = '8px';
 
-    allOption.value = '';
-    allOption.textContent = 'Tous les statuts';
+    SOURCE_DEFINITIONS.forEach(function (source) {
+      const stats = sourceStats[source.key];
 
-    select.appendChild(allOption);
+      const line = document.createElement('div');
 
-    const statuses = Array.from(
-      new Set(projects.map(getProjectStatus))
-    ).sort();
+      line.textContent = source.label + ' : ' +
+        (stats ? stats.located : 0) +
+        ' position(s) GPS';
 
-    statuses.forEach(function (status) {
-      const option = document.createElement('option');
-
-      option.value = status;
-      option.textContent = getStatusLabel(status);
-
-      select.appendChild(option);
+      list.appendChild(line);
     });
 
-    wrapper.append(label, select);
+    wrapper.appendChild(list);
 
-    return {
-      wrapper: wrapper,
-      select: select
-    };
+    return wrapper;
   }
 
   /* =================================================
-     12. MODULE CARTOGRAPHIE
+     16. MODULE CARTOGRAPHIE
      ================================================= */
 
   const originalPage = UM.pages.cartographie;
@@ -1150,10 +1765,6 @@
     title: 'Cartographie',
 
     async render(container) {
-      /*
-       * Une nouvelle génération est créée à chaque rendu.
-       * Toutes les opérations précédentes deviennent obsolètes.
-       */
       const renderToken = ++activeMapToken;
 
       removeActiveMap();
@@ -1174,7 +1785,7 @@
       const description = document.createElement('p');
 
       description.textContent =
-        'Visualisation géographique et suivi des projets de votre organisation.';
+        'Visualisation géographique des projets, bénéficiaires, activités, groupements, missions, distributions et enregistrements de votre organisation.';
 
       heading.append(title, description);
 
@@ -1199,56 +1810,50 @@
           return;
         }
 
-        /*
-         * L'identifiant de l'organisation est conservé
-         * pendant toute l'opération de chargement.
-         */
         const organizationId = String(organization.id);
 
-        const projects = await loadProjects(organizationId);
+        const result = await loadAllSources(organizationId);
 
-        /*
-         * Vérification du rendu et de l'organisation
-         * après le chargement asynchrone.
-         */
         if (
           !loading.isConnected ||
-          renderToken !== activeMapToken
+          !isCurrentRender(renderToken, organizationId)
         ) {
-          return;
-        }
-
-        if (
-          getActiveOrganizationId() !== organizationId
-        ) {
-          loading.textContent =
-            'L’organisation active a changé. Actualisez cette page pour afficher ses données.';
-
           return;
         }
 
         loading.remove();
 
-        const locatedProjects =
-          projects.filter(function (project) {
-            return getCoordinates(project) !== null;
-          });
+        const features = result.features;
+        const sourceStats = result.sourceStats;
+
+        const totalRecords = Object.keys(sourceStats)
+          .reduce(function (total, key) {
+            return total + sourceStats[key].total;
+          }, 0);
 
         const summary = document.createElement('div');
 
         summary.className = 'umeal-map-summary';
 
         summary.append(
-          mapStat('Total des projets', projects.length),
-
           mapStat(
-            'Projets géolocalisés',
-            locatedProjects.length
+            'Sources consultées',
+            Object.keys(sourceStats).length
           ),
 
           mapStat(
-            'Projets sans coordonnées',
-            projects.length - locatedProjects.length
+            'Enregistrements accessibles',
+            totalRecords
+          ),
+
+          mapStat(
+            'Positions GPS valides',
+            features.length
+          ),
+
+          mapStat(
+            'Données sans GPS exploitable',
+            Math.max(0, totalRecords - features.length)
           )
         );
 
@@ -1269,25 +1874,31 @@
 
         note.className = 'umeal-map-note';
 
-        if (locatedProjects.length > 0) {
+        if (features.length > 0) {
           note.textContent =
-            locatedProjects.length +
-            ' projet(s) possèdent des coordonnées GPS valides. ' +
-            'Les marqueurs représentent uniquement les positions enregistrées.';
+            features.length +
+            ' élément(s) possèdent des coordonnées GPS valides. ' +
+            'Les marqueurs représentent uniquement les positions réellement enregistrées dans les sources accessibles.';
         } else {
           note.textContent =
-            'Aucun projet ne possède actuellement de coordonnées GPS exploitables. ' +
+            'Aucune position GPS exploitable n’a été trouvée dans les sources consultées. ' +
             'La carte sera centrée sur la République centrafricaine. ' +
             'Aucune position fictive ne sera affichée.';
         }
 
         panel.appendChild(note);
 
+        panel.appendChild(
+          createSourceStatistics(sourceStats)
+        );
+
         const toolbar = document.createElement('div');
 
         toolbar.className = 'umeal-map-toolbar';
 
-        const filter = buildStatusFilter(projects);
+        const sourceFilter = buildSourceFilter();
+
+        const statusFilter = buildStatusFilter(features);
 
         const fitButton =
           document.createElement('button');
@@ -1298,8 +1909,7 @@
         fitButton.textContent =
           'Recentrer la carte';
 
-        fitButton.disabled =
-          locatedProjects.length === 0;
+        fitButton.disabled = features.length === 0;
 
         const resultCount =
           document.createElement('span');
@@ -1308,11 +1918,12 @@
           'umeal-map-result-count';
 
         resultCount.textContent =
-          locatedProjects.length +
-          ' projet(s) géolocalisé(s)';
+          features.length +
+          ' élément(s) géolocalisé(s)';
 
         toolbar.append(
-          filter.wrapper,
+          sourceFilter.wrapper,
+          statusFilter.wrapper,
           fitButton,
           resultCount
         );
@@ -1331,22 +1942,32 @@
 
         container.appendChild(mapSection);
 
+        if (result.errors.length > 0) {
+          const warning = document.createElement('div');
+
+          warning.className = 'umeal-map-source-status';
+
+          warning.textContent =
+            'Certaines sources n’ont pas pu être consultées : ' +
+            result.errors.join(' | ');
+
+          container.appendChild(warning);
+        }
+
         await renderInteractiveMap(
           mapSection,
-          projects,
-          filter.select,
+          features,
+          sourceFilter.select,
+          statusFilter.select,
           resultCount,
           fitButton,
-          renderToken
+          renderToken,
+          organizationId
         );
 
-        /*
-         * Le jeton reste identique pendant toute
-         * l'initialisation de la carte.
-         */
         if (
           !container.isConnected ||
-          renderToken !== activeMapToken
+          !isCurrentRender(renderToken, organizationId)
         ) {
           return;
         }
@@ -1359,17 +1980,16 @@
 
         source.textContent =
           'Fond cartographique : OpenStreetMap. ' +
-          'Données : projets de l’organisation active dans U-MEAL PRO.';
+          'Données : magasins accessibles dans U-MEAL PRO pour l’organisation active. ' +
+          'Les données sans organisation identifiable ou sans coordonnées GPS valides sont exclues.';
 
         container.appendChild(source);
 
-        if (originalPage) {
-          console.info(
-            'U-MEAL PRO : cartographie interactive v' +
-            VERSION +
-            ' chargée.'
-          );
-        }
+        console.info(
+          'U-MEAL PRO : cartographie multi-sources v' +
+          VERSION +
+          ' chargée.'
+        );
 
       } catch (error) {
         console.error(
@@ -1379,20 +1999,20 @@
 
         if (
           loading.isConnected &&
-          renderToken === activeMapToken
+          isCurrentRender(renderToken, getActiveOrganizationId())
         ) {
           loading.className = 'umeal-map-error';
 
           loading.textContent =
             'Impossible de charger les données cartographiques. ' +
-            'Vérifiez les données de l’organisation et réessayez.';
+            'Vérifiez l’organisation active et réessayez.';
         }
       }
     }
   };
 
   console.log(
-    'U-MEAL PRO : module cartographique v' +
+    'U-MEAL PRO : module cartographique multi-sources v' +
     VERSION +
     ' préparé.'
   );
