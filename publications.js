@@ -1,19 +1,20 @@
 /* ============================================================
    U-MEAL PRO
    MODULE PUBLICATIONS
-   VERSION 2.0.0
+   VERSION 2.0.1
    GESTION LOCALE + SUPABASE + VALIDATION + PUBLICATION PUBLIQUE
 
-   Fonctionnalités :
-   - Conservation et migration des données V1
-   - Création et modification des publications
-   - Synchronisation Supabase
-   - Fonctionnement local hors connexion
-   - Workflow de validation
-   - Gestion des organisations et projets
-   - Association des médias de la médiathèque
-   - Consultation publique contrôlée
-   - Recherche, filtres et statistiques
+   Corrections V2.0.1 :
+   - Protection contre les données nulles ou mal formées
+   - Normalisation systématique des tableaux
+   - Compatibilité avec les rôles de core.js V7.3.0
+   - Chargement local même hors connexion
+   - Migration V1 sécurisée
+   - Sauvegarde correcte des médias associés
+   - Association Supabase sans contrainte upsert obligatoire
+   - Conservation des médias locaux en attente de synchronisation
+   - Synchronisation plus robuste
+   - API publique protégée
    ============================================================ */
 
 (function () {
@@ -24,7 +25,7 @@
     return;
   }
 
-  const VERSION = '2.0.0';
+  const VERSION = '2.0.1';
   const TABLE = 'publications';
   const MEDIA_TABLE = 'publication_media';
   const PUBLIC_VIEW = 'public_publications';
@@ -81,6 +82,22 @@
      OUTILS GÉNÉRAUX
      ============================================================ */
 
+  function asArray(value) {
+    return Array.isArray(value) ? value : [];
+  }
+
+  function safeObject(value) {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value
+      : {};
+  }
+
+  function safeString(value, fallback = '') {
+    return value === null || value === undefined
+      ? fallback
+      : String(value);
+  }
+
   function escapeHTML(value) {
     return String(value ?? '').replace(/[&<>"']/g, char => ({
       '&': '&amp;',
@@ -104,7 +121,11 @@
 
   function getSupabase() {
     if (typeof UM.getSupabase === 'function') {
-      return UM.getSupabase();
+      try {
+        return UM.getSupabase() || null;
+      } catch (error) {
+        console.warn('Publications : client Supabase indisponible.', error);
+      }
     }
 
     return window.supabaseClient || null;
@@ -137,19 +158,20 @@
     return org?.id ||
       UM.state?.organizationId ||
       UM.state?.activeOrganizationId ||
+      UM.state?.active_organization_id ||
       null;
   }
 
   function getUser() {
-    return UM.state?.user || null;
+    return safeObject(UM.state?.user);
   }
 
   function getUserId() {
-    return getUser()?.id || null;
+    return getUser()?.id || UM.state?.profile?.id || null;
   }
 
   function getProfile() {
-    return UM.state?.profile || {};
+    return safeObject(UM.state?.profile);
   }
 
   function getUserName() {
@@ -165,10 +187,23 @@
 
   function getRole() {
     const profile = getProfile();
+    const user = getUser();
+    const memberships = asArray(UM.state?.memberships);
+
+    const organizationId = getOrganizationId();
+
+    const activeMembership = memberships.find(item =>
+      item &&
+      item.status !== 'inactive' &&
+      (!organizationId || item.organization_id === organizationId)
+    );
 
     return String(
       profile.global_role ||
       profile.platform_role ||
+      user.global_role ||
+      user.platform_role ||
+      activeMembership?.role ||
       UM.state?.membership?.role ||
       UM.state?.role ||
       ''
@@ -176,7 +211,14 @@
   }
 
   function isSuperAdmin() {
-    return getRole() === 'super_admin';
+    const profile = getProfile();
+    const user = getUser();
+
+    return getRole() === 'super_admin' ||
+      profile.global_role === 'super_admin' ||
+      profile.platform_role === 'super_admin' ||
+      user.global_role === 'super_admin' ||
+      user.platform_role === 'super_admin';
   }
 
   function isAdmin() {
@@ -189,7 +231,7 @@
   }
 
   function canCreate() {
-    return !['observer'].includes(getRole());
+    return getRole() !== 'observer';
   }
 
   function canDelete() {
@@ -245,15 +287,19 @@
   }
 
   function typeLabel(value) {
-    return TYPES.find(item => item.value === value)?.label || value || 'Publication';
+    return TYPES.find(item => item.value === value)?.label ||
+      value ||
+      'Publication';
   }
 
   function statusLabel(value) {
-    return STATUSES.find(item => item.value === value)?.label || value;
+    return STATUSES.find(item => item.value === value)?.label || value || '';
   }
 
   function visibilityLabel(value) {
-    return VISIBILITIES.find(item => item.value === value)?.label || value;
+    return VISIBILITIES.find(item => item.value === value)?.label ||
+      value ||
+      '';
   }
 
   function typeIcon(value) {
@@ -272,14 +318,17 @@
 
   function safeJSON(value, fallback) {
     try {
-      return JSON.parse(value);
+      const parsed = JSON.parse(value);
+      return parsed === null || parsed === undefined ? fallback : parsed;
     } catch (_) {
       return fallback;
     }
   }
 
   function getProjectName(projectId) {
-    const project = state.projects.find(item => item.id === projectId);
+    const projects = asArray(state.projects);
+    const project = projects.find(item => item && item.id === projectId);
+
     return project?.name || project?.title || '';
   }
 
@@ -287,16 +336,43 @@
     return 'um-pub-status-' + String(status || 'draft');
   }
 
+  function normalizeMediaIds(ids) {
+    return [...new Set(asArray(ids)
+      .filter(id => id !== null && id !== undefined && String(id).trim() !== '')
+      .map(id => String(id)))];
+  }
+
   /* ============================================================
      STOCKAGE LOCAL ET MIGRATION V1
      ============================================================ */
 
   function readLocal() {
-    return safeJSON(localStorage.getItem(localKey()), []);
+    try {
+      const raw = localStorage.getItem(localKey());
+      const parsed = safeJSON(raw, []);
+
+      return asArray(parsed).filter(item =>
+        item && typeof item === 'object' && item.id
+      );
+    } catch (error) {
+      console.warn('Publications : lecture locale impossible.', error);
+      return [];
+    }
   }
 
   function writeLocal(records) {
-    localStorage.setItem(localKey(), JSON.stringify(records));
+    const safeRecords = asArray(records).filter(item =>
+      item && typeof item === 'object' && item.id
+    );
+
+    try {
+      localStorage.setItem(localKey(), JSON.stringify(safeRecords));
+      return true;
+    } catch (error) {
+      console.error('Publications : écriture locale impossible.', error);
+      state.error = 'Stockage local indisponible ou espace insuffisant.';
+      return false;
+    }
   }
 
   function mapLegacyType(value) {
@@ -345,18 +421,33 @@
   }
 
   function migrateLegacyRecords() {
-    const legacy = safeJSON(localStorage.getItem(legacyKey()), []);
+    let legacy = [];
 
-    if (!Array.isArray(legacy) || !legacy.length) return [];
+    try {
+      legacy = asArray(
+        safeJSON(localStorage.getItem(legacyKey()), [])
+      );
+    } catch (error) {
+      console.warn('Publications : migration V1 indisponible.', error);
+      return [];
+    }
+
+    if (!legacy.length) return [];
 
     const current = readLocal();
+
     const existingLegacyIds = new Set(
-      current.map(item => item.metadata?.legacy_id).filter(Boolean)
+      current
+        .map(item => safeObject(item.metadata).legacy_id)
+        .filter(Boolean)
+        .map(String)
     );
 
     const migrated = [];
 
     legacy.forEach(old => {
+      if (!old || typeof old !== 'object') return;
+
       const legacyId = String(old.id || old.publication_code || '');
 
       if (legacyId && existingLegacyIds.has(legacyId)) return;
@@ -386,7 +477,7 @@
         archived_at: null,
         rejection_reason: null,
         featured_image_path: null,
-        tags: Array.isArray(old.tags) ? old.tags : [],
+        tags: asArray(old.tags),
         metadata: {
           legacy_id: legacyId || null,
           legacy_project_name: old.project || '',
@@ -404,8 +495,8 @@
     });
 
     if (migrated.length) {
-      const combined = [...current, ...migrated];
-      writeLocal(combined);
+      writeLocal([...current, ...migrated]);
+
       notify(
         `${migrated.length} ancienne(s) publication(s) récupérée(s).`,
         'success'
@@ -421,34 +512,40 @@
 
   async function loadProjects() {
     const client = getSupabase();
+    const organizationId = getOrganizationId();
 
-    if (!client || !isOnline()) {
-      state.projects = [];
-      return;
+    if (!client || !isOnline() || !organizationId) {
+      state.projects = asArray(state.projects);
+      return state.projects;
     }
 
     try {
       const { data, error } = await client
         .from('projects')
         .select('id, name, title, organization_id')
-        .eq('organization_id', getOrganizationId())
+        .eq('organization_id', organizationId)
         .order('created_at', { ascending: false });
 
       if (error) throw error;
 
-      state.projects = data || [];
+      state.projects = asArray(data);
     } catch (error) {
       console.warn('Publications : chargement des projets', error);
-      state.projects = [];
+      state.projects = asArray(state.projects);
     }
+
+    return state.projects;
   }
 
   async function loadMedia() {
     try {
-      if (UM.mediaLibrary &&
-          typeof UM.mediaLibrary.getFiles === 'function') {
-        state.media = UM.mediaLibrary.getFiles() || [];
-        return;
+      if (
+        UM.mediaLibrary &&
+        typeof UM.mediaLibrary.getFiles === 'function'
+      ) {
+        const result = await Promise.resolve(UM.mediaLibrary.getFiles());
+        state.media = asArray(result);
+        return state.media;
       }
 
       state.media = [];
@@ -456,18 +553,36 @@
       console.warn('Publications : médiathèque indisponible', error);
       state.media = [];
     }
+
+    return state.media;
   }
 
   function mediaName(file) {
-    return file.original_name || file.name || 'Fichier';
+    return file.original_name ||
+      file.file_name ||
+      file.name ||
+      'Fichier';
   }
 
   function mediaPath(file) {
     return file.storage_path || file.path || null;
   }
 
+  function mediaIdentifier(file, index = 0) {
+    return String(
+      file.id ||
+      mediaPath(file) ||
+      file.local_id ||
+      index
+    );
+  }
+
   function mediaType(file) {
-    const mime = String(file.mime_type || file.type || '').toLowerCase();
+    const mime = String(
+      file.mime_type ||
+      file.type ||
+      ''
+    ).toLowerCase();
 
     if (mime.startsWith('image/')) return 'image';
     if (mime.startsWith('video/')) return 'video';
@@ -483,16 +598,19 @@
   }
 
   function renderMediaOptions(selectedIds = []) {
-    if (!state.media.length) {
-      return '<option value="">Aucun fichier disponible dans la médiathèque</option>';
+    const media = asArray(state.media);
+    const selected = normalizeMediaIds(selectedIds);
+
+    if (!media.length) {
+      return '<option value="" disabled>Aucun fichier disponible dans la médiathèque</option>';
     }
 
-    return state.media.map((file, index) => {
-      const id = file.id || mediaPath(file) || String(index);
-      const selected = selectedIds.includes(String(id)) ? 'selected' : '';
+    return media.map((file, index) => {
+      const id = mediaIdentifier(file, index);
+      const isSelected = selected.includes(id) ? 'selected' : '';
 
       return `
-        <option value="${escapeHTML(id)}" ${selected}>
+        <option value="${escapeHTML(id)}" ${isSelected}>
           ${escapeHTML(mediaName(file))}
         </option>
       `;
@@ -505,43 +623,52 @@
 
   async function loadCloudPublications() {
     const client = getSupabase();
+    const organizationId = getOrganizationId();
 
-    if (!client || !isOnline() || !getOrganizationId()) {
+    if (!client || !isOnline() || !organizationId) {
       return [];
     }
 
     const { data, error } = await client
       .from(TABLE)
       .select('*')
-      .eq('organization_id', getOrganizationId())
+      .eq('organization_id', organizationId)
       .order('created_at', { ascending: false });
 
     if (error) throw error;
 
-    const records = data || [];
+    const records = asArray(data).map(record => ({
+      ...record,
+      metadata: safeObject(record.metadata),
+      tags: asArray(record.tags)
+    }));
 
     if (records.length) {
-      const ids = records.map(item => item.id);
+      const ids = records.map(item => item.id).filter(Boolean);
 
-      const { data: mediaRows, error: mediaError } = await client
-        .from(MEDIA_TABLE)
-        .select('*')
-        .in('publication_id', ids);
+      if (ids.length) {
+        const { data: mediaRows, error: mediaError } = await client
+          .from(MEDIA_TABLE)
+          .select('*')
+          .in('publication_id', ids);
 
-      if (mediaError) {
-        console.warn('Publications : médias associés', mediaError);
-      } else {
-        const mediaMap = new Map();
+        if (mediaError) {
+          console.warn('Publications : médias associés', mediaError);
+        } else {
+          const mediaMap = new Map();
 
-        (mediaRows || []).forEach(item => {
-          const list = mediaMap.get(item.publication_id) || [];
-          list.push(item);
-          mediaMap.set(item.publication_id, list);
-        });
+          asArray(mediaRows).forEach(item => {
+            if (!item || !item.publication_id) return;
 
-        records.forEach(item => {
-          item.media = mediaMap.get(item.id) || [];
-        });
+            const list = mediaMap.get(item.publication_id) || [];
+            list.push(item);
+            mediaMap.set(item.publication_id, list);
+          });
+
+          records.forEach(item => {
+            item.media = mediaMap.get(item.id) || [];
+          });
+        }
       }
     }
 
@@ -553,7 +680,7 @@
 
     if (!client || !isOnline()) {
       state.publicPublications = [];
-      return;
+      return [];
     }
 
     try {
@@ -564,28 +691,45 @@
 
       if (error) throw error;
 
-      state.publicPublications = data || [];
+      state.publicPublications = asArray(data);
     } catch (error) {
       console.warn('Consultation publique indisponible', error);
       state.publicPublications = [];
     }
+
+    return state.publicPublications;
   }
 
   function mergeRecords(localRecords, cloudRecords) {
+    const local = asArray(localRecords);
+    const cloud = asArray(cloudRecords);
     const map = new Map();
 
-    cloudRecords.forEach(record => {
-      map.set(record.id, record);
+    cloud.forEach(record => {
+      if (record && record.id) {
+        map.set(record.id, record);
+      }
     });
 
-    localRecords.forEach(record => {
-      const cloud = map.get(record.id);
+    local.forEach(record => {
+      if (!record || !record.id) return;
 
-      if (!cloud || record._sync_pending) {
+      const cloudRecord = map.get(record.id);
+
+      if (!cloudRecord || record._sync_pending) {
         map.set(record.id, {
-          ...cloud,
+          ...cloudRecord,
           ...record,
-          media: record.media || cloud?.media || []
+          metadata: {
+            ...safeObject(cloudRecord?.metadata),
+            ...safeObject(record.metadata)
+          },
+          tags: asArray(record.tags).length
+            ? asArray(record.tags)
+            : asArray(cloudRecord?.tags),
+          media: asArray(record.media).length
+            ? asArray(record.media)
+            : asArray(cloudRecord?.media)
         });
       }
     });
@@ -608,8 +752,14 @@
 
       const localRecords = readLocal();
 
+      // Les données locales restent disponibles hors connexion.
+      state.publications = localRecords;
+
+      await loadProjects();
+      await loadMedia();
+
       if (!isOnline()) {
-        state.publications = localRecords;
+        state.publicPublications = asArray(state.publicPublications);
         return;
       }
 
@@ -618,15 +768,21 @@
       state.publications = mergeRecords(localRecords, cloudRecords);
 
       await loadPublicPublications();
-      await loadProjects();
-      await loadMedia();
 
       writeLocal(state.publications);
     } catch (error) {
-      state.error = error.message || 'Impossible de charger les publications.';
+      state.error = error.message ||
+        'Impossible de charger les publications.';
+
       state.publications = readLocal();
+
       console.error('Publications : chargement', error);
     } finally {
+      state.publications = asArray(state.publications);
+      state.projects = asArray(state.projects);
+      state.media = asArray(state.media);
+      state.publicPublications = asArray(state.publicPublications);
+
       state.loading = false;
       state.initialized = true;
       refresh();
@@ -668,9 +824,9 @@
       .filter(Boolean);
 
     const metadata = {
-      ...(existing?.metadata || {}),
+      ...safeObject(existing?.metadata),
       location: String(formData.location || '').trim(),
-      media_ids: Array.from(formData.media_ids || [])
+      media_ids: normalizeMediaIds(formData.media_ids)
     };
 
     return {
@@ -693,15 +849,18 @@
       submitted_at: existing?.submitted_at || null,
       approved_at: existing?.approved_at || null,
       published_at: existing?.published_at || null,
-      scheduled_at: formData.scheduled_at || null,
+      scheduled_at: formData.scheduled_at || existing?.scheduled_at || null,
       archived_at: existing?.archived_at || null,
       rejection_reason: existing?.rejection_reason || null,
-      featured_image_path: formData.featured_image_path || null,
+      featured_image_path: formData.featured_image_path ||
+        existing?.featured_image_path ||
+        null,
       tags,
       metadata,
       created_at: existing?.created_at || now,
       updated_at: now,
-      _sync_pending: true
+      _sync_pending: true,
+      media: asArray(existing?.media)
     };
   }
 
@@ -710,6 +869,10 @@
      ============================================================ */
 
   function saveLocalRecord(record) {
+    if (!record || !record.id) {
+      throw new Error('Publication invalide : identifiant manquant.');
+    }
+
     const records = readLocal();
     const index = records.findIndex(item => item.id === record.id);
 
@@ -720,17 +883,26 @@
     }
 
     writeLocal(records);
+    state.publications = mergeRecords(records, []);
+
+    return record;
   }
 
   function removeLocalRecord(id) {
     const records = readLocal().filter(item => item.id !== id);
     writeLocal(records);
+    state.publications = records;
   }
 
   function cleanForCloud(record) {
     const copy = { ...record };
+
     delete copy._sync_pending;
     delete copy.media;
+
+    // Les identifiants de médias locaux sont conservés dans metadata.
+    copy.metadata = safeObject(copy.metadata);
+
     return copy;
   }
 
@@ -751,28 +923,34 @@
 
     if (error) throw error;
 
+    if (!data) {
+      throw new Error('Supabase n’a retourné aucune publication sauvegardée.');
+    }
+
     return data;
   }
 
   async function savePublication(formData) {
     if (!canCreate()) {
       notify('Tu ne disposes pas des droits nécessaires.', 'error');
-      return;
+      return null;
     }
 
     if (!getOrganizationId()) {
       notify('Sélectionne une organisation avant de continuer.', 'error');
-      return;
+      return null;
     }
 
-    const existing = state.publications.find(item =>
+    const publications = asArray(state.publications);
+
+    const existing = publications.find(item =>
       item.id === state.editingId
-    );
+    ) || null;
 
     if (existing && !isAdmin() &&
         existing.created_by !== getUserId()) {
       notify('Tu ne peux pas modifier cette publication.', 'error');
-      return;
+      return null;
     }
 
     const record = makePublicationPayload(formData, existing);
@@ -780,28 +958,42 @@
 
     if (errors.length) {
       notify(errors.join(' '), 'error');
-      return;
+      return null;
     }
 
     state.saving = true;
     refresh();
 
+    let savedRecord = null;
+
     try {
-      saveLocalRecord(record);
+      // 1. Sauvegarde locale prioritaire.
+      savedRecord = {
+        ...record,
+        _sync_pending: true
+      };
 
-      if (isOnline()) {
+      saveLocalRecord(savedRecord);
+
+      // 2. Tentative de sauvegarde cloud.
+      if (isOnline() && getSupabase()) {
         try {
-          const cloudRecord = await saveCloudRecord(record);
+          const cloudRecord = await saveCloudRecord(savedRecord);
 
-          const synced = {
+          savedRecord = {
             ...cloudRecord,
+            metadata: {
+              ...safeObject(cloudRecord.metadata),
+              ...safeObject(record.metadata)
+            },
             _sync_pending: false,
-            media: record.media || []
+            media: asArray(record.media)
           };
 
-          saveLocalRecord(synced);
+          saveLocalRecord(savedRecord);
         } catch (cloudError) {
           console.warn('Sauvegarde locale conservée :', cloudError);
+
           notify(
             'Publication enregistrée localement. Synchronisation en attente.',
             'warning'
@@ -814,13 +1006,24 @@
         );
       }
 
+      // 3. Association des médias AVANT la fermeture du formulaire.
+      const selectedMediaIds = normalizeMediaIds(formData.media_ids);
+
+      if (selectedMediaIds.length && isOnline() && getSupabase()) {
+        await savePublicationMedia(savedRecord.id, selectedMediaIds);
+      }
+
+      // 4. Rechargement et fermeture après sauvegarde.
       state.editingId = null;
-      closeEditor();
       await loadPublications();
 
       notify('Publication enregistrée.', 'success');
+
+      return savedRecord;
     } catch (error) {
+      console.error('Publications : sauvegarde', error);
       notify(error.message || 'Enregistrement impossible.', 'error');
+      return null;
     } finally {
       state.saving = false;
       refresh();
@@ -855,10 +1058,26 @@
         try {
           const cloudRecord = await saveCloudRecord(record);
 
-          saveLocalRecord({
+          const syncedRecord = {
             ...cloudRecord,
-            _sync_pending: false
-          });
+            metadata: {
+              ...safeObject(cloudRecord.metadata),
+              ...safeObject(record.metadata)
+            },
+            _sync_pending: false,
+            media: asArray(record.media)
+          };
+
+          saveLocalRecord(syncedRecord);
+
+          // Synchronisation des médias sélectionnés après création cloud.
+          const selectedIds = normalizeMediaIds(
+            safeObject(record.metadata).media_ids
+          );
+
+          if (selectedIds.length) {
+            await savePublicationMedia(record.id, selectedIds);
+          }
 
           success++;
         } catch (error) {
@@ -884,22 +1103,48 @@
   async function savePublicationMedia(publicationId, selectedIds) {
     const client = getSupabase();
 
-    if (!client || !isOnline()) return;
+    if (!client || !isOnline() || !publicationId) {
+      return false;
+    }
 
-    const selected = state.media.filter(file => {
-      const key = String(file.id || mediaPath(file));
-      return selectedIds.includes(key);
-    });
+    const ids = normalizeMediaIds(selectedIds);
+    const media = asArray(state.media);
+
+    const selected = media.filter((file, index) =>
+      ids.includes(mediaIdentifier(file, index))
+    );
+
+    if (!selected.length) return true;
+
+    // Lecture des associations déjà présentes.
+    const { data: existingRows, error: readError } = await client
+      .from(MEDIA_TABLE)
+      .select('publication_id, storage_path')
+      .eq('publication_id', publicationId);
+
+    if (readError) {
+      console.warn('Lecture des médias associés impossible :', readError);
+    }
+
+    const existingPaths = new Set(
+      asArray(existingRows)
+        .map(row => row.storage_path)
+        .filter(Boolean)
+    );
+
+    const rowsToInsert = [];
 
     for (let index = 0; index < selected.length; index++) {
       const file = selected[index];
       const path = mediaPath(file);
 
-      if (!path) continue;
+      // Les fichiers locaux sans chemin Supabase restent dans metadata.media_ids.
+      // Ils seront associés après leur synchronisation dans la médiathèque.
+      if (!path || existingPaths.has(path)) continue;
 
-      const row = {
+      rowsToInsert.push({
         publication_id: publicationId,
-        storage_bucket: BUCKET,
+        storage_bucket: file.storage_bucket || BUCKET,
         storage_path: path,
         file_name: mediaName(file),
         file_type: mediaType(file),
@@ -908,18 +1153,22 @@
         sort_order: index,
         is_cover: index === 0,
         created_by: getUserId()
-      };
-
-      const { error } = await client
-        .from(MEDIA_TABLE)
-        .upsert(row, {
-          onConflict: 'publication_id,storage_path'
-        });
-
-      if (error) {
-        console.warn('Association média non enregistrée :', error);
-      }
+      });
     }
+
+    if (!rowsToInsert.length) return true;
+
+    // Insert évite de dépendre d'une contrainte unique spécifique.
+    const { error: insertError } = await client
+      .from(MEDIA_TABLE)
+      .insert(rowsToInsert);
+
+    if (insertError) {
+      console.warn('Association média non enregistrée :', insertError);
+      return false;
+    }
+
+    return true;
   }
 
   async function getMediaURL(media) {
@@ -944,7 +1193,7 @@
      ============================================================ */
 
   async function changeStatus(id, nextStatus, reason = '') {
-    const record = state.publications.find(item => item.id === id);
+    const record = asArray(state.publications).find(item => item.id === id);
 
     if (!record) {
       notify('Publication introuvable.', 'error');
@@ -956,7 +1205,10 @@
 
     if (nextStatus === 'submitted') {
       if (record.status !== 'draft' && record.status !== 'rejected') {
-        notify('Cette publication ne peut pas être soumise dans son état actuel.', 'warning');
+        notify(
+          'Cette publication ne peut pas être soumise dans son état actuel.',
+          'warning'
+        );
         return;
       }
 
@@ -1002,12 +1254,12 @@
         return;
       }
 
-      if (!reason.trim()) {
+      if (!String(reason || '').trim()) {
         notify('Le motif du rejet est obligatoire.', 'warning');
         return;
       }
 
-      updated.rejection_reason = reason.trim();
+      updated.rejection_reason = String(reason).trim();
       updated.approved_by = null;
       updated.approved_at = null;
     }
@@ -1028,14 +1280,21 @@
     saveLocalRecord(updated);
 
     try {
-      if (isOnline()) {
+      if (isOnline() && getSupabase()) {
         const cloud = await saveCloudRecord(updated);
-        saveLocalRecord({ ...cloud, _sync_pending: false });
+
+        saveLocalRecord({
+          ...cloud,
+          _sync_pending: false
+        });
       }
 
       await loadPublications();
+
       notify(`Statut modifié : ${statusLabel(nextStatus)}.`, 'success');
     } catch (error) {
+      console.warn('Modification cloud différée :', error);
+
       notify(
         'Modification enregistrée localement. Synchronisation en attente.',
         'warning'
@@ -1044,7 +1303,7 @@
   }
 
   async function deletePublication(id) {
-    const record = state.publications.find(item => item.id === id);
+    const record = asArray(state.publications).find(item => item.id === id);
 
     if (!record) return;
 
@@ -1071,7 +1330,11 @@
 
         if (error) {
           saveLocalRecord({ ...record, _sync_pending: true });
-          notify('Suppression cloud refusée. Donnée locale restaurée.', 'error');
+
+          notify(
+            'Suppression cloud refusée. Donnée locale restaurée.',
+            'error'
+          );
           return;
         }
       }
@@ -1086,7 +1349,7 @@
      ============================================================ */
 
   function getFilteredPublications() {
-    let records = [...state.publications];
+    let records = [...asArray(state.publications)];
 
     if (state.activeTab !== 'all') {
       records = records.filter(item => item.status === state.activeTab);
@@ -1102,7 +1365,7 @@
       );
     }
 
-    const query = state.search.trim().toLowerCase();
+    const query = String(state.search || '').trim().toLowerCase();
 
     if (query) {
       records = records.filter(item => {
@@ -1111,7 +1374,7 @@
           item.summary,
           item.content,
           item.author_name,
-          ...(item.tags || [])
+          ...asArray(item.tags)
         ].join(' ').toLowerCase();
 
         return text.includes(query);
@@ -1122,7 +1385,7 @@
   }
 
   function getStatistics() {
-    const records = state.publications;
+    const records = asArray(state.publications);
 
     return {
       total: records.length,
@@ -1408,7 +1671,6 @@
       }
 
       .um-pub-field { min-width:0; }
-
       .um-pub-field.full { grid-column:1/-1; }
 
       .um-pub-field label {
@@ -1570,7 +1832,8 @@
   function renderCard(record) {
     const canEdit = isAdmin() || record.created_by === getUserId();
 
-    const editButton = canEdit && ['draft', 'rejected'].includes(record.status)
+    const editButton = canEdit &&
+      ['draft', 'rejected'].includes(record.status)
       ? `<button type="button" data-pub-action="edit" data-id="${escapeHTML(record.id)}">Modifier</button>`
       : '';
 
@@ -1667,7 +1930,9 @@
 
   function renderEditor(record = null) {
     const item = record || {};
-    const selectedMedia = item.metadata?.media_ids || [];
+    const selectedMedia = normalizeMediaIds(
+      safeObject(item.metadata).media_ids
+    );
 
     return `
       <section class="um-pub-editor" id="um-pub-editor">
@@ -1705,7 +1970,7 @@
               <label for="pub-project">Projet associé</label>
               <select class="um-pub-select" id="pub-project" name="project_id">
                 <option value="">Aucun projet</option>
-                ${state.projects.map(project => `
+                ${asArray(state.projects).map(project => `
                   <option
                     value="${escapeHTML(project.id)}"
                     ${item.project_id === project.id ? 'selected' : ''}>
@@ -1764,7 +2029,7 @@
                 class="um-pub-input"
                 id="pub-location"
                 name="location"
-                value="${escapeHTML(item.metadata?.location || '')}"
+                value="${escapeHTML(safeObject(item.metadata).location || '')}"
                 placeholder="Ville, localité...">
             </div>
 
@@ -1774,7 +2039,7 @@
                 class="um-pub-input"
                 id="pub-tags"
                 name="tags"
-                value="${escapeHTML((item.tags || []).join(', '))}"
+                value="${escapeHTML(asArray(item.tags).join(', '))}"
                 placeholder="Projet, activité, résultats...">
               <small>Séparer les mots-clés par des virgules.</small>
             </div>
@@ -1819,6 +2084,8 @@
   }
 
   function openDetail(record) {
+    if (!record) return;
+
     closeDetail();
 
     const modal = document.createElement('div');
@@ -1854,8 +2121,10 @@
     document.body.appendChild(modal);
 
     modal.addEventListener('click', event => {
-      if (event.target === modal ||
-          event.target.closest('[data-pub-detail-close]')) {
+      if (
+        event.target === modal ||
+        event.target.closest('[data-pub-detail-close]')
+      ) {
         closeDetail();
       }
     });
@@ -1881,11 +2150,11 @@
 
       if (error) throw error;
 
-      if (!data?.length) return;
+      if (!asArray(data).length) return;
 
       const cards = [];
 
-      for (const media of data) {
+      for (const media of asArray(data)) {
         const url = await getMediaURL(media);
 
         if (!url) continue;
@@ -1896,7 +2165,7 @@
           element = `
             <img
               src="${escapeHTML(url)}"
-              alt="${escapeHTML(media.alt_text || media.file_name)}"
+              alt="${escapeHTML(media.alt_text || media.file_name || '')}"
               style="max-width:100%;max-height:350px;border-radius:9px;margin:8px 0">
           `;
         } else if (media.file_type === 'video') {
@@ -1912,7 +2181,7 @@
           element = `
             <p>
               <a href="${escapeHTML(url)}" target="_blank" rel="noopener">
-                ${escapeHTML(media.file_name)}
+                ${escapeHTML(media.file_name || 'Ouvrir le fichier')}
               </a>
             </p>
           `;
@@ -1921,7 +2190,9 @@
         cards.push(element);
       }
 
-      container.innerHTML = cards.join('');
+      if (container.isConnected) {
+        container.innerHTML = cards.join('');
+      }
     } catch (error) {
       console.warn('Médias de la publication indisponibles', error);
     }
@@ -1937,7 +2208,7 @@
   }
 
   function editPublication(id) {
-    const record = state.publications.find(item => item.id === id);
+    const record = asArray(state.publications).find(item => item.id === id);
 
     if (!record) return;
 
@@ -1985,7 +2256,7 @@
      ============================================================ */
 
   function renderPublicPage() {
-    const records = state.publicPublications;
+    const records = asArray(state.publicPublications);
 
     if (!records.length) {
       return `
@@ -2020,7 +2291,7 @@
   }
 
   async function openPublicDetail(id) {
-    const record = state.publicPublications.find(item => item.id === id);
+    const record = asArray(state.publicPublications).find(item => item.id === id);
 
     if (record) {
       openDetail(record);
@@ -2029,7 +2300,7 @@
 
     const client = getSupabase();
 
-    if (!client) return;
+    if (!client || !isOnline()) return;
 
     try {
       const { data, error } = await client
@@ -2053,12 +2324,16 @@
   function render() {
     if (!rootElement || !rootElement.isConnected) return;
 
+    state.publications = asArray(state.publications);
+    state.publicPublications = asArray(state.publicPublications);
+    state.projects = asArray(state.projects);
+    state.media = asArray(state.media);
+
     const editorRecord = state.publications.find(item =>
       item.id === state.editingId
     );
 
     const isPublicTab = state.activeTab === 'public';
-
     const records = getFilteredPublications();
 
     const content = isPublicTab
@@ -2189,17 +2464,12 @@
       form.addEventListener('submit', async event => {
         event.preventDefault();
 
+        if (state.saving) return;
+
         const data = collectFormData(form);
 
+        // savePublication gère désormais elle-même l'association des médias.
         await savePublication(data);
-
-        const current = state.publications.find(item =>
-          item.id === state.editingId
-        );
-
-        if (current && data.media_ids.length) {
-          await savePublicationMedia(current.id, data.media_ids);
-        }
       });
     }
 
@@ -2214,6 +2484,7 @@
     rootElement.querySelector('#um-pub-search')?.addEventListener('input', event => {
       state.search = event.target.value;
       const position = event.target.selectionStart;
+
       render();
 
       const input = rootElement.querySelector('#um-pub-search');
@@ -2242,9 +2513,12 @@
         switch (action) {
           case 'new':
             if (!canCreate()) return;
+
             state.editingId = null;
+
             await loadProjects();
             await loadMedia();
+
             render();
             break;
 
@@ -2259,7 +2533,10 @@
             break;
 
           case 'view': {
-            const record = state.publications.find(item => item.id === id);
+            const record = asArray(state.publications).find(item =>
+              item.id === id
+            );
+
             if (record) openDetail(record);
             break;
           }
@@ -2300,7 +2577,9 @@
           case 'public':
             state.activeTab = 'public';
             state.editingId = null;
+
             await loadPublicPublications();
+
             render();
             break;
         }
@@ -2343,17 +2622,39 @@
 
   window.addEventListener('online', async () => {
     state.online = true;
+
     await syncPending();
     await loadPublications();
   });
 
   window.addEventListener('offline', () => {
     state.online = false;
-    notify('Connexion Internet interrompue. Les données locales restent accessibles.', 'warning');
+
+    notify(
+      'Connexion Internet interrompue. Les données locales restent accessibles.',
+      'warning'
+    );
   });
 
   window.addEventListener('um:mediaSyncCompleted', async () => {
     await loadMedia();
+
+    // Après synchronisation des fichiers, réessayer les associations en attente.
+    if (isOnline()) {
+      const pendingRecords = readLocal();
+
+      for (const record of pendingRecords) {
+        const mediaIds = normalizeMediaIds(
+          safeObject(record.metadata).media_ids
+        );
+
+        if (mediaIds.length && !record._sync_pending) {
+          await savePublicationMedia(record.id, mediaIds);
+        }
+      }
+    }
+
+    refresh();
   });
 
   /* ============================================================
@@ -2366,11 +2667,11 @@
   UM.publications = {
     version: VERSION,
 
-    getAll: () => [...state.publications],
+    getAll: () => [...asArray(state.publications)],
 
-    getPublications: () => [...state.publications],
+    getPublications: () => [...asArray(state.publications)],
 
-    getPublic: () => [...state.publicPublications],
+    getPublic: () => [...asArray(state.publicPublications)],
 
     getStatistics,
 
@@ -2394,7 +2695,7 @@
       return savePublication(data);
     },
 
-    changeStatus: changeStatus,
+    changeStatus,
 
     delete: deletePublication,
 
