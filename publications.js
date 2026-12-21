@@ -1,18 +1,25 @@
+
 /* ============================================================
    U-MEAL PRO
    MODULE PUBLICATIONS
-   VERSION 2.0.2
+   VERSION 2.0.3
+
    GESTION LOCALE + SUPABASE + VALIDATION + PUBLICATION PUBLIQUE
 
-   Corrections V2.0.2 :
-   - Correction de l'ouverture du formulaire de création
-   - Distinction entre création et modification
-   - Sélection des médias par cases à cocher
-   - Conservation des identifiants des médias sélectionnés
-   - Association des médias après synchronisation
-   - Reprise des associations en attente
+   Corrections V2.0.3 :
+   - Sauvegarde locale vérifiée avant confirmation
+   - Synchronisation robuste des publications
+   - Gestion des suppressions hors connexion
+   - Conservation des suppressions en attente
+   - Synchronisation des associations médias
+   - Suppression des associations des médias décochés
+   - Gestion des sélections vides
+   - Reprise des associations en attente, même sans média sélectionné
+   - Prévention des doublons d'associations
+   - Conservation des médias non encore synchronisés
    - Conservation du fonctionnement hors connexion
-   - Conservation des données locales et migration V1
+   - Conservation de la migration V1
+   - Conservation de l'interface et du workflow
    ============================================================ */
 
 (function () {
@@ -23,7 +30,7 @@
     return;
   }
 
-  const VERSION = '2.0.2';
+  const VERSION = '2.0.3';
   const TABLE = 'publications';
   const MEDIA_TABLE = 'publication_media';
   const PUBLIC_VIEW = 'public_publications';
@@ -144,6 +151,7 @@
     if (typeof UM.organization === 'function') {
       try {
         const org = UM.organization();
+
         if (org && org.id) return org;
       } catch (_) {}
     }
@@ -232,8 +240,9 @@
     return getRole() !== 'observer';
   }
 
-  function canDelete() {
-    return isAdmin();
+  function canDelete(record) {
+    return isAdmin() ||
+      (!!record && record.created_by === getUserId());
   }
 
   function isOnline() {
@@ -247,6 +256,11 @@
 
   function legacyKey() {
     return 'umeal_publications_v1_' +
+      (getOrganizationId() || 'sans-organisation');
+  }
+
+  function deletedKey() {
+    return 'umeal_publications_deleted_v2_' +
       (getOrganizationId() || 'sans-organisation');
   }
 
@@ -317,7 +331,10 @@
   function safeJSON(value, fallback) {
     try {
       const parsed = JSON.parse(value);
-      return parsed === null || parsed === undefined ? fallback : parsed;
+
+      return parsed === null || parsed === undefined
+        ? fallback
+        : parsed;
     } catch (_) {
       return fallback;
     }
@@ -337,8 +354,76 @@
 
   function normalizeMediaIds(ids) {
     return [...new Set(asArray(ids)
-      .filter(id => id !== null && id !== undefined && String(id).trim() !== '')
+      .filter(id =>
+        id !== null &&
+        id !== undefined &&
+        String(id).trim() !== ''
+      )
       .map(id => String(id)))];
+  }
+
+  /* ============================================================
+     GESTION DES SUPPRESSIONS EN ATTENTE
+     Les identifiants restent enregistrés localement jusqu'à ce
+     que Supabase confirme la suppression.
+     ============================================================ */
+
+  function readDeletedIds() {
+    try {
+      const parsed = safeJSON(
+        localStorage.getItem(deletedKey()),
+        []
+      );
+
+      return normalizeMediaIds(parsed);
+    } catch (error) {
+      console.warn(
+        'Publications : lecture des suppressions en attente impossible.',
+        error
+      );
+
+      return [];
+    }
+  }
+
+  function writeDeletedIds(ids) {
+    try {
+      localStorage.setItem(
+        deletedKey(),
+        JSON.stringify(normalizeMediaIds(ids))
+      );
+
+      return true;
+    } catch (error) {
+      console.error(
+        'Publications : sauvegarde des suppressions en attente impossible.',
+        error
+      );
+
+      state.error = 'Impossible de conserver une suppression en attente.';
+      return false;
+    }
+  }
+
+  function addDeletedId(id) {
+    if (!id) return false;
+
+    const ids = readDeletedIds();
+
+    if (!ids.includes(String(id))) {
+      ids.push(String(id));
+    }
+
+    return writeDeletedIds(ids);
+  }
+
+  function removeDeletedId(id) {
+    if (!id) return false;
+
+    const ids = readDeletedIds()
+      .filter(item => item !== String(id));
+
+    return writeDeletedIds(ids);
   }
 
   /* ============================================================
@@ -351,7 +436,9 @@
       const parsed = safeJSON(raw, []);
 
       return asArray(parsed).filter(item =>
-        item && typeof item === 'object' && item.id
+        item &&
+        typeof item === 'object' &&
+        item.id
       );
     } catch (error) {
       console.warn('Publications : lecture locale impossible.', error);
@@ -361,14 +448,24 @@
 
   function writeLocal(records) {
     const safeRecords = asArray(records).filter(item =>
-      item && typeof item === 'object' && item.id
+      item &&
+      typeof item === 'object' &&
+      item.id
     );
 
     try {
-      localStorage.setItem(localKey(), JSON.stringify(safeRecords));
+      localStorage.setItem(
+        localKey(),
+        JSON.stringify(safeRecords)
+      );
+
       return true;
     } catch (error) {
-      console.error('Publications : écriture locale impossible.', error);
+      console.error(
+        'Publications : écriture locale impossible.',
+        error
+      );
+
       state.error = 'Stockage local indisponible ou espace insuffisant.';
       return false;
     }
@@ -427,7 +524,11 @@
         safeJSON(localStorage.getItem(legacyKey()), [])
       );
     } catch (error) {
-      console.warn('Publications : migration V1 indisponible.', error);
+      console.warn(
+        'Publications : migration V1 indisponible.',
+        error
+      );
+
       return [];
     }
 
@@ -447,7 +548,11 @@
     legacy.forEach(old => {
       if (!old || typeof old !== 'object') return;
 
-      const legacyId = String(old.id || old.publication_code || '');
+      const legacyId = String(
+        old.id ||
+        old.publication_code ||
+        ''
+      );
 
       if (legacyId && existingLegacyIds.has(legacyId)) return;
 
@@ -460,7 +565,9 @@
         slug: slugify(old.title || 'publication'),
         summary: old.summary || '',
         content: old.content || '',
-        publication_type: mapLegacyType(old.publication_type || old.category),
+        publication_type: mapLegacyType(
+          old.publication_type || old.category
+        ),
         status: mapLegacyStatus(old.status),
         language: old.language || 'fr',
         visibility: old.visibility || 'public',
@@ -494,12 +601,14 @@
     });
 
     if (migrated.length) {
-      writeLocal([...current, ...migrated]);
+      const saved = writeLocal([...current, ...migrated]);
 
-      notify(
-        `${migrated.length} ancienne(s) publication(s) récupérée(s).`,
-        'success'
-      );
+      if (saved) {
+        notify(
+          `${migrated.length} ancienne(s) publication(s) récupérée(s).`,
+          'success'
+        );
+      }
     }
 
     return migrated;
@@ -542,14 +651,21 @@
         UM.mediaLibrary &&
         typeof UM.mediaLibrary.getFiles === 'function'
       ) {
-        const result = await Promise.resolve(UM.mediaLibrary.getFiles());
+        const result = await Promise.resolve(
+          UM.mediaLibrary.getFiles()
+        );
+
         state.media = asArray(result);
         return state.media;
       }
 
       state.media = [];
     } catch (error) {
-      console.warn('Publications : médiathèque indisponible', error);
+      console.warn(
+        'Publications : médiathèque indisponible',
+        error
+      );
+
       state.media = [];
     }
 
@@ -572,8 +688,10 @@
       file.id ||
       file.local_id ||
       file.localId ||
+      file.original_id ||
+      file.originalId ||
       mediaPath(file) ||
-      index
+      `media-index-${index}`
     );
   }
 
@@ -590,9 +708,17 @@
 
     const name = mediaName(file).toLowerCase();
 
-    if (/\.(jpg|jpeg|png|gif|webp|bmp)$/i.test(name)) return 'image';
-    if (/\.(mp4|mov|avi|webm|mkv)$/i.test(name)) return 'video';
-    if (/\.(mp3|wav|ogg|m4a)$/i.test(name)) return 'audio';
+    if (/\.(jpg|jpeg|png|gif|webp|bmp)$/i.test(name)) {
+      return 'image';
+    }
+
+    if (/\.(mp4|mov|avi|webm|mkv)$/i.test(name)) {
+      return 'video';
+    }
+
+    if (/\.(mp3|wav|ogg|m4a)$/i.test(name)) {
+      return 'audio';
+    }
 
     return 'document';
   }
@@ -645,16 +771,19 @@
 
     return media.map((file, index) => {
       const id = mediaIdentifier(file, index);
+
       const checked = selected.some(selectedId =>
         mediaMatchesIdentifier(file, selectedId, index)
       );
 
       const kind = mediaType(file);
+
       const icon = kind === 'image' ? '🖼️' :
         kind === 'video' ? '🎬' :
         kind === 'audio' ? '🎵' : '📄';
 
       const path = mediaPath(file);
+
       const availability = path
         ? 'Synchronisé'
         : 'En attente de synchronisation';
@@ -666,11 +795,14 @@
             name="media_ids"
             value="${escapeHTML(id)}"
             ${checked ? 'checked' : ''}>
+
           <span class="um-pub-media-icon">${icon}</span>
+
           <span class="um-pub-media-info">
             <strong>${escapeHTML(mediaName(file))}</strong>
             <small>${escapeHTML(availability)}</small>
           </span>
+
           <span class="um-pub-media-check" aria-hidden="true">✓</span>
         </label>
       `;
@@ -697,14 +829,22 @@
 
     if (error) throw error;
 
-    const records = asArray(data).map(record => ({
-      ...record,
-      metadata: safeObject(record.metadata),
-      tags: asArray(record.tags)
-    }));
+    // Les publications supprimées localement ne doivent pas réapparaître
+    // avant que leur suppression cloud ait été confirmée.
+    const deletedIds = new Set(readDeletedIds());
+
+    const records = asArray(data)
+      .filter(record => !deletedIds.has(String(record.id)))
+      .map(record => ({
+        ...record,
+        metadata: safeObject(record.metadata),
+        tags: asArray(record.tags)
+      }));
 
     if (records.length) {
-      const ids = records.map(item => item.id).filter(Boolean);
+      const ids = records
+        .map(item => item.id)
+        .filter(Boolean);
 
       if (ids.length) {
         const { data: mediaRows, error: mediaError } = await client
@@ -713,7 +853,10 @@
           .in('publication_id', ids);
 
         if (mediaError) {
-          console.warn('Publications : médias associés', mediaError);
+          console.warn(
+            'Publications : médias associés',
+            mediaError
+          );
         } else {
           const mediaMap = new Map();
 
@@ -721,6 +864,7 @@
             if (!item || !item.publication_id) return;
 
             const list = mediaMap.get(item.publication_id) || [];
+
             list.push(item);
             mediaMap.set(item.publication_id, list);
           });
@@ -753,7 +897,11 @@
 
       state.publicPublications = asArray(data);
     } catch (error) {
-      console.warn('Consultation publique indisponible', error);
+      console.warn(
+        'Consultation publique indisponible',
+        error
+      );
+
       state.publicPublications = [];
     }
 
@@ -763,16 +911,22 @@
   function mergeRecords(localRecords, cloudRecords) {
     const local = asArray(localRecords);
     const cloud = asArray(cloudRecords);
+    const deletedIds = new Set(readDeletedIds());
     const map = new Map();
 
     cloud.forEach(record => {
-      if (record && record.id) {
+      if (
+        record &&
+        record.id &&
+        !deletedIds.has(String(record.id))
+      ) {
         map.set(record.id, record);
       }
     });
 
     local.forEach(record => {
       if (!record || !record.id) return;
+      if (deletedIds.has(String(record.id))) return;
 
       const cloudRecord = map.get(record.id);
 
@@ -784,12 +938,23 @@
             ...safeObject(cloudRecord?.metadata),
             ...safeObject(record.metadata)
           },
-          tags: asArray(record.tags).length
-            ? asArray(record.tags)
+          tags: Array.isArray(record.tags)
+            ? record.tags
             : asArray(cloudRecord?.tags),
           media: asArray(record.media).length
             ? asArray(record.media)
             : asArray(cloudRecord?.media)
+        });
+      } else {
+        map.set(record.id, {
+          ...cloudRecord,
+          metadata: {
+            ...safeObject(record.metadata),
+            ...safeObject(cloudRecord.metadata)
+          },
+          media: asArray(cloudRecord.media).length
+            ? asArray(cloudRecord.media)
+            : asArray(record.media)
         });
       }
     });
@@ -805,36 +970,52 @@
 
     state.loading = true;
     state.error = null;
+
     refresh();
 
     try {
       migrateLegacyRecords();
 
       const localRecords = readLocal();
-      state.publications = localRecords;
+
+      state.publications = localRecords.filter(record =>
+        !readDeletedIds().includes(String(record.id))
+      );
 
       await loadProjects();
       await loadMedia();
 
       if (!isOnline()) {
-        state.publicPublications = asArray(state.publicPublications);
+        state.publicPublications = asArray(
+          state.publicPublications
+        );
+
         return;
       }
 
       const cloudRecords = await loadCloudPublications();
 
-      state.publications = mergeRecords(localRecords, cloudRecords);
+      state.publications = mergeRecords(
+        localRecords,
+        cloudRecords
+      );
 
       await loadPublicPublications();
 
+      // Ne pas écraser les données locales si l'écriture échoue.
       writeLocal(state.publications);
     } catch (error) {
       state.error = error.message ||
         'Impossible de charger les publications.';
 
-      state.publications = readLocal();
+      state.publications = readLocal().filter(record =>
+        !readDeletedIds().includes(String(record.id))
+      );
 
-      console.error('Publications : chargement', error);
+      console.error(
+        'Publications : chargement',
+        error
+      );
     } finally {
       state.publications = asArray(state.publications);
       state.projects = asArray(state.projects);
@@ -843,9 +1024,12 @@
 
       state.loading = false;
       state.initialized = true;
+
       refresh();
     }
-  }  /* ============================================================
+  }
+
+  /* ============================================================
      VALIDATION DES DONNÉES
      ============================================================ */
 
@@ -860,11 +1044,15 @@
       errors.push('Le contenu est obligatoire.');
     }
 
-    if (!TYPES.some(item => item.value === data.publication_type)) {
+    if (!TYPES.some(item =>
+      item.value === data.publication_type
+    )) {
       errors.push('Le type de publication est invalide.');
     }
 
-    if (!VISIBILITIES.some(item => item.value === data.visibility)) {
+    if (!VISIBILITIES.some(item =>
+      item.value === data.visibility
+    )) {
       errors.push('La visibilité est invalide.');
     }
 
@@ -882,7 +1070,11 @@
     const metadata = {
       ...safeObject(existing?.metadata),
       location: String(formData.location || '').trim(),
-      media_ids: normalizeMediaIds(formData.media_ids)
+      media_ids: normalizeMediaIds(formData.media_ids),
+
+      // Ce marqueur permet de reprendre les associations même
+      // lorsque l'utilisateur a décoché tous les médias.
+      media_associations_pending: true
     };
 
     return {
@@ -905,7 +1097,9 @@
       submitted_at: existing?.submitted_at || null,
       approved_at: existing?.approved_at || null,
       published_at: existing?.published_at || null,
-      scheduled_at: formData.scheduled_at || existing?.scheduled_at || null,
+      scheduled_at: formData.scheduled_at ||
+        existing?.scheduled_at ||
+        null,
       archived_at: existing?.archived_at || null,
       rejection_reason: existing?.rejection_reason || null,
       featured_image_path: formData.featured_image_path ||
@@ -926,11 +1120,15 @@
 
   function saveLocalRecord(record) {
     if (!record || !record.id) {
-      throw new Error('Publication invalide : identifiant manquant.');
+      throw new Error(
+        'Publication invalide : identifiant manquant.'
+      );
     }
 
     const records = readLocal();
-    const index = records.findIndex(item => item.id === record.id);
+    const index = records.findIndex(item =>
+      item.id === record.id
+    );
 
     if (index >= 0) {
       records[index] = record;
@@ -938,16 +1136,30 @@
       records.unshift(record);
     }
 
-    writeLocal(records);
+    if (!writeLocal(records)) {
+      throw new Error(
+        'La publication n’a pas pu être enregistrée sur cet appareil.'
+      );
+    }
+
     state.publications = mergeRecords(records, []);
 
     return record;
   }
 
   function removeLocalRecord(id) {
-    const records = readLocal().filter(item => item.id !== id);
-    writeLocal(records);
+    const records = readLocal().filter(item =>
+      item.id !== id
+    );
+
+    if (!writeLocal(records)) {
+      throw new Error(
+        'Impossible de supprimer la publication du stockage local.'
+      );
+    }
+
     state.publications = records;
+    return true;
   }
 
   function cleanForCloud(record) {
@@ -965,7 +1177,9 @@
     const client = getSupabase();
 
     if (!client || !isOnline()) {
-      throw new Error('Connexion Internet ou Supabase indisponible.');
+      throw new Error(
+        'Connexion Internet ou Supabase indisponible.'
+      );
     }
 
     const payload = cleanForCloud(record);
@@ -979,20 +1193,105 @@
     if (error) throw error;
 
     if (!data) {
-      throw new Error('Supabase n’a retourné aucune publication sauvegardée.');
+      throw new Error(
+        'Supabase n’a retourné aucune publication sauvegardée.'
+      );
     }
 
     return data;
   }
 
+  /* ============================================================
+     SYNCHRONISATION DE L'ÉTAT DES ASSOCIATIONS
+     ============================================================ */
+
+  async function finalizeMediaAssociations(record) {
+    if (!record || !record.id) return false;
+
+    const metadata = safeObject(record.metadata);
+
+    const mediaIds = normalizeMediaIds(metadata.media_ids);
+
+    const associated = await savePublicationMedia(
+      record.id,
+      mediaIds
+    );
+
+    if (!associated) {
+      return false;
+    }
+
+    const updated = {
+      ...record,
+      metadata: {
+        ...metadata,
+        media_ids: mediaIds,
+        media_associations_pending: false
+      },
+      _sync_pending: false,
+      updated_at: new Date().toISOString()
+    };
+
+    // Enregistrer d'abord le résultat localement.
+    saveLocalRecord(updated);
+
+    // Puis mettre à jour le marqueur dans Supabase.
+    // Si cette seconde opération échoue, le marqueur local
+    // reste à true pour permettre une nouvelle tentative.
+    try {
+      const cloud = await saveCloudRecord(updated);
+
+      const finalRecord = {
+        ...cloud,
+        metadata: {
+          ...safeObject(cloud.metadata),
+          ...safeObject(updated.metadata)
+        },
+        _sync_pending: false,
+        media: asArray(updated.media)
+      };
+
+      saveLocalRecord(finalRecord);
+
+      return true;
+    } catch (error) {
+      console.warn(
+        'Publications : état des associations non confirmé dans Supabase.',
+        error
+      );
+
+      // Conserver le marqueur d'attente local.
+      const pendingRecord = {
+        ...updated,
+        metadata: {
+          ...safeObject(updated.metadata),
+          media_associations_pending: true
+        },
+        _sync_pending: false
+      };
+
+      saveLocalRecord(pendingRecord);
+
+      return false;
+    }
+  }
+
   async function savePublication(formData) {
     if (!canCreate()) {
-      notify('Tu ne disposes pas des droits nécessaires.', 'error');
+      notify(
+        'Tu ne disposes pas des droits nécessaires.',
+        'error'
+      );
+
       return null;
     }
 
     if (!getOrganizationId()) {
-      notify('Sélectionne une organisation avant de continuer.', 'error');
+      notify(
+        'Sélectionne une organisation avant de continuer.',
+        'error'
+      );
+
       return null;
     }
 
@@ -1002,13 +1301,24 @@
       item.id === state.editingId
     ) || null;
 
-    if (existing && !isAdmin() &&
-        existing.created_by !== getUserId()) {
-      notify('Tu ne peux pas modifier cette publication.', 'error');
+    if (
+      existing &&
+      !isAdmin() &&
+      existing.created_by !== getUserId()
+    ) {
+      notify(
+        'Tu ne peux pas modifier cette publication.',
+        'error'
+      );
+
       return null;
     }
 
-    const record = makePublicationPayload(formData, existing);
+    const record = makePublicationPayload(
+      formData,
+      existing
+    );
+
     const errors = validatePublication(record);
 
     if (errors.length) {
@@ -1018,10 +1328,12 @@
 
     state.saving = true;
     state.error = null;
+
     refresh();
 
     let savedRecord = null;
     let cloudSaved = false;
+    let mediaSaved = false;
 
     try {
       // 1. Sauvegarde locale prioritaire.
@@ -1050,60 +1362,63 @@
           saveLocalRecord(savedRecord);
           cloudSaved = true;
         } catch (cloudError) {
-          console.warn('Sauvegarde locale conservée :', cloudError);
-
-          notify(
-            'Publication enregistrée localement. Synchronisation en attente.',
-            'warning'
+          console.warn(
+            'Sauvegarde locale conservée :',
+            cloudError
           );
         }
-      } else {
-        notify(
-          'Publication enregistrée sur cet appareil. Elle sera synchronisée au retour de la connexion.',
-          'success'
-        );
       }
 
-      // 3. Associer les médias uniquement si la publication existe dans le cloud.
-      const selectedMediaIds = normalizeMediaIds(formData.media_ids);
-
-      if (
-        cloudSaved &&
-        selectedMediaIds.length &&
-        isOnline() &&
-        getSupabase()
-      ) {
+      // 3. Synchronisation des médias.
+      // Appel également lorsque la liste est vide afin de supprimer
+      // les anciennes associations si l'utilisateur les a décochées.
+      if (cloudSaved && isOnline() && getSupabase()) {
         await loadMedia();
 
-        const associationsSaved = await savePublicationMedia(
-          savedRecord.id,
-          selectedMediaIds
+        mediaSaved = await finalizeMediaAssociations(
+          savedRecord
         );
 
-        if (!associationsSaved) {
-          console.warn(
-            'Publications : association des médias en attente de reprise.'
-          );
-        }
+        savedRecord = readLocal().find(item =>
+          item.id === savedRecord.id
+        ) || savedRecord;
       }
 
-      // 4. Fermer le formulaire uniquement après sauvegarde locale réussie.
+      // 4. Fermeture du formulaire après sauvegarde locale réussie.
       state.editorOpen = false;
       state.editingId = null;
 
       await loadPublications();
 
-      notify(
-        cloudSaved
-          ? 'Publication enregistrée et synchronisée.'
-          : 'Publication enregistrée. Synchronisation en attente.',
-        cloudSaved ? 'success' : 'warning'
-      );
+      if (!cloudSaved) {
+        notify(
+          'Publication enregistrée localement. Synchronisation en attente.',
+          'warning'
+        );
+      } else if (!mediaSaved) {
+        notify(
+          'Publication synchronisée. Les associations médias restent en attente de synchronisation.',
+          'warning'
+        );
+      } else {
+        notify(
+          'Publication enregistrée et synchronisée.',
+          'success'
+        );
+      }
 
       return savedRecord;
     } catch (error) {
-      console.error('Publications : sauvegarde', error);
-      notify(error.message || 'Enregistrement impossible.', 'error');
+      console.error(
+        'Publications : sauvegarde',
+        error
+      );
+
+      notify(
+        error.message || 'Enregistrement impossible.',
+        'error'
+      );
+
       return null;
     } finally {
       state.saving = false;
@@ -1111,22 +1426,77 @@
     }
   }
 
+  /* ============================================================
+     SYNCHRONISATION DES SUPPRESSIONS
+     ============================================================ */
+
+  async function syncPendingDeletions() {
+    if (!isOnline()) return {
+      success: 0,
+      failed: 0
+    };
+
+    const client = getSupabase();
+
+    if (!client) return {
+      success: 0,
+      failed: readDeletedIds().length
+    };
+
+    const ids = readDeletedIds();
+
+    let success = 0;
+    let failed = 0;
+
+    for (const id of ids) {
+      try {
+        const { error } = await client
+          .from(TABLE)
+          .delete()
+          .eq('id', id)
+          .eq('organization_id', getOrganizationId());
+
+        if (error) throw error;
+
+        // Supabase a confirmé la suppression.
+        if (!removeDeletedId(id)) {
+          failed++;
+          continue;
+        }
+
+        success++;
+      } catch (error) {
+        failed++;
+
+        console.warn(
+          'Suppression cloud en attente :',
+          id,
+          error
+        );
+      }
+    }
+
+    return {
+      success,
+      failed
+    };
+  }
+
+  /* ============================================================
+     SYNCHRONISATION DES PUBLICATIONS EN ATTENTE
+     ============================================================ */
+
   async function syncPending() {
     if (state.syncing || !isOnline()) return;
-
-    const pending = readLocal().filter(item => item._sync_pending);
-
-    if (!pending.length) {
-      // Même sans publication en attente, on vérifie les associations média.
-      await retryPendingMediaAssociations();
-      notify('Aucune publication en attente de synchronisation.', 'info');
-      return;
-    }
 
     const client = getSupabase();
 
     if (!client) {
-      notify('Connexion Supabase indisponible.', 'error');
+      notify(
+        'Connexion Supabase indisponible.',
+        'error'
+      );
+
       return;
     }
 
@@ -1135,9 +1505,26 @@
 
     let success = 0;
     let failed = 0;
+    let mediaSuccess = 0;
+    let mediaFailed = 0;
+    let deletionSuccess = 0;
+    let deletionFailed = 0;
 
     try {
       await loadMedia();
+
+      // 1. Traiter les suppressions en attente en premier.
+      const deletionResult = await syncPendingDeletions();
+
+      deletionSuccess = deletionResult.success;
+      deletionFailed = deletionResult.failed;
+
+      // 2. Synchroniser les publications en attente.
+      const pending = readLocal().filter(record =>
+        record &&
+        record.id &&
+        record._sync_pending
+      );
 
       for (const record of pending) {
         try {
@@ -1153,44 +1540,75 @@
             media: asArray(record.media)
           };
 
+          // Sauvegarder le statut cloud localement.
           saveLocalRecord(syncedRecord);
 
-          // Association des médias après synchronisation de la publication.
-          const selectedIds = normalizeMediaIds(
-            safeObject(record.metadata).media_ids
-          );
+          success++;
 
-          if (selectedIds.length) {
-            const associated = await savePublicationMedia(
-              record.id,
-              selectedIds
+          // 3. Traiter les associations si elles sont en attente.
+          const metadata = safeObject(syncedRecord.metadata);
+
+          const needsMediaSync =
+            metadata.media_associations_pending === true ||
+            normalizeMediaIds(metadata.media_ids).length > 0;
+
+          if (needsMediaSync) {
+            const mediaDone = await finalizeMediaAssociations(
+              syncedRecord
             );
 
-            if (!associated) {
-              console.warn(
-                'Publications : association média différée pour',
-                record.id
-              );
+            if (mediaDone) {
+              mediaSuccess++;
+            } else {
+              mediaFailed++;
             }
           }
-
-          success++;
         } catch (error) {
           failed++;
-          console.error('Synchronisation publication :', error);
+
+          console.error(
+            'Synchronisation publication :',
+            record.id,
+            error
+          );
         }
       }
 
-      // Deuxième tentative pour les associations restées en attente.
-      await retryPendingMediaAssociations();
+      // 4. Reprendre aussi les associations en attente
+      // des publications déjà synchronisées.
+      const retryResult = await retryPendingMediaAssociations();
+
+      mediaSuccess += retryResult.success;
+      mediaFailed += retryResult.failed;
+    } catch (error) {
+      failed++;
+
+      console.error(
+        'Publications : synchronisation générale',
+        error
+      );
     } finally {
       state.syncing = false;
+
       await loadPublications();
 
+      const messages = [
+        `${success} publication(s) synchronisée(s)`,
+        `${failed} échec(s)`,
+        `${deletionSuccess} suppression(s) confirmée(s)`,
+        `${deletionFailed} suppression(s) en attente`,
+        `${mediaSuccess} association(s) média traitée(s)`,
+        `${mediaFailed} association(s) média en attente`
+      ];
+
       notify(
-        `${success} publication(s) synchronisée(s), ${failed} échec(s).`,
-        failed ? 'warning' : 'success'
+        messages.join(' · '),
+        failed || deletionFailed || mediaFailed
+          ? 'warning'
+          : 'success'
       );
+
+      refresh();
     }
   }
 
@@ -1208,83 +1626,152 @@
     const ids = normalizeMediaIds(selectedIds);
     const media = asArray(state.media);
 
-    if (!ids.length) return true;
-
+    // Résoudre tous les médias sélectionnés.
     const selected = [];
+    const unresolved = [];
 
     ids.forEach(identifier => {
       const file = findMediaByIdentifier(identifier);
 
-      if (file && !selected.includes(file)) {
+      if (!file) {
+        unresolved.push(identifier);
+        return;
+      }
+
+      if (!selected.includes(file)) {
         selected.push(file);
       }
     });
 
-    // Les fichiers non retrouvés ou non synchronisés restent référencés
-    // dans metadata.media_ids pour une tentative ultérieure.
-    if (!selected.length) return false;
+    // Ne jamais supprimer les anciennes associations si certains
+    // médias sélectionnés ne sont pas encore retrouvés.
+    if (unresolved.length) {
+      console.warn(
+        'Publications : médias non retrouvés dans la médiathèque.',
+        unresolved
+      );
 
-    // Lecture des associations déjà présentes.
-    const { data: existingRows, error: readError } = await client
-      .from(MEDIA_TABLE)
-      .select('publication_id, storage_path')
-      .eq('publication_id', publicationId);
-
-    if (readError) {
-      console.warn('Lecture des médias associés impossible :', readError);
       return false;
     }
 
-    const existingPaths = new Set(
-      asArray(existingRows)
-        .map(row => row.storage_path)
-        .filter(Boolean)
-    );
-
-    const rowsToInsert = [];
-    let pendingCount = 0;
+    const prepared = [];
 
     for (let index = 0; index < selected.length; index++) {
       const file = selected[index];
       const path = mediaPath(file);
 
+      // Un média local non encore synchronisé reste en attente.
       if (!path) {
-        pendingCount++;
-        continue;
+        console.info(
+          'Publications : média en attente de synchronisation.',
+          mediaName(file)
+        );
+
+        return false;
       }
 
-      if (existingPaths.has(path)) continue;
-
-      rowsToInsert.push({
+      prepared.push({
         publication_id: publicationId,
         storage_bucket: file.storage_bucket || BUCKET,
         storage_path: path,
         file_name: mediaName(file),
         file_type: mediaType(file),
         mime_type: file.mime_type || file.type || null,
-        file_size: Number(file.size || file.metadata?.size || 0),
+        file_size: Number(
+          file.size ||
+          file.metadata?.size ||
+          0
+        ),
         sort_order: index,
         is_cover: index === 0,
         created_by: getUserId()
       });
     }
 
-    if (rowsToInsert.length) {
-      const { error: insertError } = await client
-        .from(MEDIA_TABLE)
-        .insert(rowsToInsert);
+    // Lecture des associations existantes.
+    const { data: existingRows, error: readError } = await client
+      .from(MEDIA_TABLE)
+      .select('publication_id, storage_path')
+      .eq('publication_id', publicationId);
 
-      if (insertError) {
-        console.warn('Association média non enregistrée :', insertError);
+    if (readError) {
+      console.warn(
+        'Lecture des médias associés impossible :',
+        readError
+      );
+
+      return false;
+    }
+
+    const existing = asArray(existingRows);
+
+    const desiredPaths = new Set(
+      prepared.map(row => row.storage_path)
+    );
+
+    const existingPaths = new Set(
+      existing
+        .map(row => row.storage_path)
+        .filter(Boolean)
+    );
+
+    // 1. Retirer les associations qui ne sont plus sélectionnées.
+    // Si la liste est vide, toutes les associations de cette publication
+    // seront retirées.
+    const obsoletePaths = [...existingPaths].filter(path =>
+      !desiredPaths.has(path)
+    );
+
+    for (const path of obsoletePaths) {
+      const { error } = await client
+        .from(MEDIA_TABLE)
+        .delete()
+        .eq('publication_id', publicationId)
+        .eq('storage_path', path);
+
+      if (error) {
+        console.warn(
+          'Suppression d’une ancienne association impossible :',
+          path,
+          error
+        );
+
         return false;
       }
     }
 
-    return pendingCount === 0;
+    // 2. Insérer uniquement les associations manquantes.
+    const rowsToInsert = prepared.filter(row =>
+      !existingPaths.has(row.storage_path)
+    );
+
+    if (rowsToInsert.length) {
+      const { error } = await client
+        .from(MEDIA_TABLE)
+        .insert(rowsToInsert);
+
+      if (error) {
+        console.warn(
+          'Association média non enregistrée :',
+          error
+        );
+
+        return false;
+      }
+    }
+
+    return true;
   }
 
   async function retryPendingMediaAssociations() {
-    if (!isOnline() || !getSupabase()) return;
+    const result = {
+      success: 0,
+      failed: 0
+    };
+
+    if (!isOnline() || !getSupabase()) {
+      return result;
+    }
 
     await loadMedia();
 
@@ -1295,15 +1782,29 @@
     );
 
     for (const record of records) {
-      const mediaIds = normalizeMediaIds(
-        safeObject(record.metadata).media_ids
-      );
+      const metadata = safeObject(record.metadata);
 
-      if (!mediaIds.length) continue;
+      const mediaIds = normalizeMediaIds(metadata.media_ids);
+
+      // Ne pas ignorer une liste vide si le marqueur indique
+      // que les associations doivent être synchronisées.
+      const needsSync =
+        metadata.media_associations_pending === true ||
+        mediaIds.length > 0;
+
+      if (!needsSync) continue;
 
       try {
-        await savePublicationMedia(record.id, mediaIds);
+        const done = await finalizeMediaAssociations(record);
+
+        if (done) {
+          result.success++;
+        } else {
+          result.failed++;
+        }
       } catch (error) {
+        result.failed++;
+
         console.warn(
           'Nouvel essai d’association média impossible :',
           record.id,
@@ -1311,6 +1812,8 @@
         );
       }
     }
+
+    return result;
   }
 
   async function getMediaURL(media) {
@@ -1328,12 +1831,16 @@
     }
 
     return data?.signedUrl || null;
-  }  /* ============================================================
+  }
+
+  /* ============================================================
      WORKFLOW DE VALIDATION
      ============================================================ */
 
   async function changeStatus(id, nextStatus, reason = '') {
-    const record = asArray(state.publications).find(item => item.id === id);
+    const record = asArray(state.publications).find(item =>
+      item.id === id
+    );
 
     if (!record) {
       notify('Publication introuvable.', 'error');
@@ -1344,11 +1851,15 @@
     const updated = { ...record };
 
     if (nextStatus === 'submitted') {
-      if (record.status !== 'draft' && record.status !== 'rejected') {
+      if (
+        record.status !== 'draft' &&
+        record.status !== 'rejected'
+      ) {
         notify(
           'Cette publication ne peut pas être soumise dans son état actuel.',
           'warning'
         );
+
         return;
       }
 
@@ -1359,12 +1870,20 @@
 
     if (nextStatus === 'approved') {
       if (!canManageValidation()) {
-        notify('Seul un administrateur peut valider une publication.', 'error');
+        notify(
+          'Seul un administrateur peut valider une publication.',
+          'error'
+        );
+
         return;
       }
 
       if (record.status !== 'submitted') {
-        notify('Seule une publication soumise peut être validée.', 'warning');
+        notify(
+          'Seule une publication soumise peut être validée.',
+          'warning'
+        );
+
         return;
       }
 
@@ -1375,12 +1894,20 @@
 
     if (nextStatus === 'published') {
       if (!canManageValidation()) {
-        notify('Seul un administrateur peut publier.', 'error');
+        notify(
+          'Seul un administrateur peut publier.',
+          'error'
+        );
+
         return;
       }
 
       if (record.status !== 'approved') {
-        notify('La publication doit d’abord être validée.', 'warning');
+        notify(
+          'La publication doit d’abord être validée.',
+          'warning'
+        );
+
         return;
       }
 
@@ -1390,12 +1917,20 @@
 
     if (nextStatus === 'rejected') {
       if (!canManageValidation()) {
-        notify('Seul un administrateur peut rejeter une publication.', 'error');
+        notify(
+          'Seul un administrateur peut rejeter une publication.',
+          'error'
+        );
+
         return;
       }
 
       if (!String(reason || '').trim()) {
-        notify('Le motif du rejet est obligatoire.', 'warning');
+        notify(
+          'Le motif du rejet est obligatoire.',
+          'warning'
+        );
+
         return;
       }
 
@@ -1406,7 +1941,11 @@
 
     if (nextStatus === 'archived') {
       if (!canManageValidation()) {
-        notify('Seul un administrateur peut archiver une publication.', 'error');
+        notify(
+          'Seul un administrateur peut archiver une publication.',
+          'error'
+        );
+
         return;
       }
 
@@ -1417,76 +1956,133 @@
     updated.updated_at = now;
     updated._sync_pending = true;
 
-    saveLocalRecord(updated);
-
     try {
-      if (isOnline() && getSupabase()) {
-        const cloud = await saveCloudRecord(updated);
+      // Enregistrement local prioritaire.
+      saveLocalRecord(updated);
 
-        saveLocalRecord({
-          ...cloud,
-          metadata: {
-            ...safeObject(cloud.metadata),
-            ...safeObject(updated.metadata)
-          },
-          _sync_pending: false,
-          media: asArray(updated.media)
-        });
+      if (isOnline() && getSupabase()) {
+        try {
+          const cloud = await saveCloudRecord(updated);
+
+          saveLocalRecord({
+            ...cloud,
+            metadata: {
+              ...safeObject(cloud.metadata),
+              ...safeObject(updated.metadata)
+            },
+            _sync_pending: false,
+            media: asArray(updated.media)
+          });
+        } catch (error) {
+          console.warn(
+            'Modification cloud différée :',
+            error
+          );
+
+          notify(
+            'Modification enregistrée localement. Synchronisation en attente.',
+            'warning'
+          );
+
+          return;
+        }
       }
 
       await loadPublications();
 
-      notify(`Statut modifié : ${statusLabel(nextStatus)}.`, 'success');
+      notify(
+        `Statut modifié : ${statusLabel(nextStatus)}.`,
+        'success'
+      );
     } catch (error) {
-      console.warn('Modification cloud différée :', error);
+      console.error(
+        'Modification du statut impossible :',
+        error
+      );
 
       notify(
-        'Modification enregistrée localement. Synchronisation en attente.',
-        'warning'
+        error.message || 'Modification impossible.',
+        'error'
       );
     }
   }
 
+  /* ============================================================
+     SUPPRESSION DES PUBLICATIONS
+     ============================================================ */
+
   async function deletePublication(id) {
-    const record = asArray(state.publications).find(item => item.id === id);
+    const record = asArray(state.publications).find(item =>
+      item.id === id
+    );
 
     if (!record) return;
 
-    if (!canDelete() && record.created_by !== getUserId()) {
-      notify('Tu ne peux pas supprimer cette publication.', 'error');
+    if (!canDelete(record)) {
+      notify(
+        'Tu ne peux pas supprimer cette publication.',
+        'error'
+      );
+
       return;
     }
 
-    if (!window.confirm('Confirmer la suppression de cette publication ?')) {
+    if (!window.confirm(
+      'Confirmer la suppression de cette publication ?'
+    )) {
       return;
     }
 
-    removeLocalRecord(id);
+    // 1. Enregistrer d'abord la suppression en attente.
+    // Cela empêche la publication de réapparaître au chargement cloud.
+    if (!addDeletedId(id)) {
+      notify(
+        'Impossible de conserver la demande de suppression. La publication est conservée.',
+        'error'
+      );
 
-    if (isOnline()) {
-      const client = getSupabase();
+      return;
+    }
 
-      if (client) {
-        const { error } = await client
-          .from(TABLE)
-          .delete()
-          .eq('id', id)
-          .eq('organization_id', getOrganizationId());
+    // 2. Supprimer localement.
+    try {
+      removeLocalRecord(id);
+    } catch (error) {
+      // Annuler le marqueur si la suppression locale échoue.
+      removeDeletedId(id);
 
-        if (error) {
-          saveLocalRecord({ ...record, _sync_pending: true });
+      notify(
+        error.message || 'Suppression locale impossible.',
+        'error'
+      );
 
-          notify(
-            'Suppression cloud refusée. Donnée locale restaurée.',
-            'error'
-          );
-          return;
-        }
+      return;
+    }
+
+    // 3. En ligne, tenter immédiatement la suppression cloud.
+    if (isOnline() && getSupabase()) {
+      const deletionResult = await syncPendingDeletions();
+
+      if (deletionResult.failed > 0) {
+        await loadPublications();
+
+        notify(
+          'Publication supprimée de cet appareil. Suppression cloud en attente de synchronisation.',
+          'warning'
+        );
+
+        return;
       }
     }
 
     await loadPublications();
-    notify('Publication supprimée.', 'success');
+
+    notify(
+      isOnline()
+        ? 'Publication supprimée.'
+        : 'Publication supprimée localement. La suppression sera synchronisée au retour de la connexion.',
+      isOnline() ? 'success' : 'warning'
+    );
   }
 
   /* ============================================================
@@ -1497,11 +2093,15 @@
     let records = [...asArray(state.publications)];
 
     if (state.activeTab !== 'all') {
-      records = records.filter(item => item.status === state.activeTab);
+      records = records.filter(item =>
+        item.status === state.activeTab
+      );
     }
 
     if (state.statusFilter !== 'all') {
-      records = records.filter(item => item.status === state.statusFilter);
+      records = records.filter(item =>
+        item.status === state.statusFilter
+      );
     }
 
     if (state.typeFilter !== 'all') {
@@ -1510,7 +2110,9 @@
       );
     }
 
-    const query = String(state.search || '').trim().toLowerCase();
+    const query = String(state.search || '')
+      .trim()
+      .toLowerCase();
 
     if (query) {
       records = records.filter(item => {
@@ -1534,13 +2136,31 @@
 
     return {
       total: records.length,
-      draft: records.filter(item => item.status === 'draft').length,
-      submitted: records.filter(item => item.status === 'submitted').length,
-      approved: records.filter(item => item.status === 'approved').length,
-      published: records.filter(item => item.status === 'published').length,
-      rejected: records.filter(item => item.status === 'rejected').length,
-      archived: records.filter(item => item.status === 'archived').length,
-      pendingSync: records.filter(item => item._sync_pending).length
+      draft: records.filter(item =>
+        item.status === 'draft'
+      ).length,
+      submitted: records.filter(item =>
+        item.status === 'submitted'
+      ).length,
+      approved: records.filter(item =>
+        item.status === 'approved'
+      ).length,
+      published: records.filter(item =>
+        item.status === 'published'
+      ).length,
+      rejected: records.filter(item =>
+        item.status === 'rejected'
+      ).length,
+      archived: records.filter(item =>
+        item.status === 'archived'
+      ).length,
+      pendingSync: records.filter(item =>
+        item._sync_pending
+      ).length,
+      pendingMedia: records.filter(item =>
+        safeObject(item.metadata).media_associations_pending === true
+      ).length,
+      pendingDeletion: readDeletedIds().length
     };
   }
 
@@ -1549,7 +2169,9 @@
      ============================================================ */
 
   function injectStyles() {
-    if (document.getElementById('um-publications-styles')) return;
+    if (document.getElementById('um-publications-styles')) {
+      return;
+    }
 
     const style = document.createElement('style');
     style.id = 'um-publications-styles';
@@ -2014,14 +2636,17 @@
           <span>Total des publications</span>
           <strong>${stats.total}</strong>
         </div>
+
         <div class="um-pub-stat">
           <span>En attente de validation</span>
           <strong>${stats.submitted}</strong>
         </div>
+
         <div class="um-pub-stat">
           <span>Publications validées</span>
           <strong>${stats.approved}</strong>
         </div>
+
         <div class="um-pub-stat">
           <span>Publications publiées</span>
           <strong>${stats.published}</strong>
@@ -2060,63 +2685,108 @@
      ============================================================ */
 
   function renderCard(record) {
-    const canEdit = isAdmin() || record.created_by === getUserId();
+    const canEdit = isAdmin() ||
+      record.created_by === getUserId();
 
     const editButton = canEdit &&
       ['draft', 'rejected'].includes(record.status)
-      ? `<button type="button" data-pub-action="edit" data-id="${escapeHTML(record.id)}">Modifier</button>`
+      ? `
+        <button
+          type="button"
+          data-pub-action="edit"
+          data-id="${escapeHTML(record.id)}">
+          Modifier
+        </button>
+      `
       : '';
 
     let workflow = '';
 
-    if (record.status === 'draft' || record.status === 'rejected') {
+    if (
+      record.status === 'draft' ||
+      record.status === 'rejected'
+    ) {
       workflow += `
-        <button type="button" data-pub-action="submit" data-id="${escapeHTML(record.id)}">
+        <button
+          type="button"
+          data-pub-action="submit"
+          data-id="${escapeHTML(record.id)}">
           Soumettre
         </button>
       `;
     }
 
-    if (record.status === 'submitted' && canManageValidation()) {
+    if (
+      record.status === 'submitted' &&
+      canManageValidation()
+    ) {
       workflow += `
-        <button type="button" data-pub-action="approve" data-id="${escapeHTML(record.id)}">
+        <button
+          type="button"
+          data-pub-action="approve"
+          data-id="${escapeHTML(record.id)}">
           Valider
         </button>
-        <button type="button" data-pub-action="reject" data-id="${escapeHTML(record.id)}">
+
+        <button
+          type="button"
+          data-pub-action="reject"
+          data-id="${escapeHTML(record.id)}">
           Rejeter
         </button>
       `;
     }
 
-    if (record.status === 'approved' && canManageValidation()) {
+    if (
+      record.status === 'approved' &&
+      canManageValidation()
+    ) {
       workflow += `
-        <button type="button" data-pub-action="publish" data-id="${escapeHTML(record.id)}">
+        <button
+          type="button"
+          data-pub-action="publish"
+          data-id="${escapeHTML(record.id)}">
           Publier
         </button>
       `;
     }
 
-    if (record.status === 'published' && canManageValidation()) {
+    if (
+      record.status === 'published' &&
+      canManageValidation()
+    ) {
       workflow += `
-        <button type="button" data-pub-action="archive" data-id="${escapeHTML(record.id)}">
+        <button
+          type="button"
+          data-pub-action="archive"
+          data-id="${escapeHTML(record.id)}">
           Archiver
         </button>
       `;
     }
 
-    const deleteButton = canDelete()
-      ? `<button type="button" data-pub-action="delete" data-id="${escapeHTML(record.id)}">Supprimer</button>`
+    const deleteButton = canDelete(record)
+      ? `
+        <button
+          type="button"
+          data-pub-action="delete"
+          data-id="${escapeHTML(record.id)}">
+          Supprimer
+        </button>
+      `
       : '';
 
     const project = getProjectName(record.project_id);
 
     return `
       <article class="um-pub-card">
+
         <div class="um-pub-card-top">
           <span class="um-pub-type">
             ${typeIcon(record.publication_type)}
             ${escapeHTML(typeLabel(record.publication_type))}
           </span>
+
           <span class="um-pub-status ${statusClass(record.status)}">
             ${escapeHTML(statusLabel(record.status))}
           </span>
@@ -2125,7 +2795,10 @@
         <h3>${escapeHTML(record.title)}</h3>
 
         <div class="um-pub-summary">
-          ${escapeHTML(record.summary || String(record.content || '').substring(0, 190))}
+          ${escapeHTML(
+            record.summary ||
+            String(record.content || '').substring(0, 190)
+          )}
         </div>
 
         <div class="um-pub-meta">
@@ -2133,7 +2806,12 @@
           <span>📅 ${formatDate(record.created_at)}</span>
           ${project ? `<span>📁 ${escapeHTML(project)}</span>` : ''}
           <span>🔒 ${escapeHTML(visibilityLabel(record.visibility))}</span>
-          ${record._sync_pending ? '<span>⏳ Synchronisation en attente</span>' : ''}
+          ${record._sync_pending
+            ? '<span>⏳ Synchronisation en attente</span>'
+            : ''}
+          ${safeObject(record.metadata).media_associations_pending === true
+            ? '<span>📎 Médias en attente</span>'
+            : ''}
         </div>
 
         ${record.rejection_reason ? `
@@ -2143,13 +2821,18 @@
         ` : ''}
 
         <div class="um-pub-card-actions">
-          <button type="button" data-pub-action="view" data-id="${escapeHTML(record.id)}">
+          <button
+            type="button"
+            data-pub-action="view"
+            data-id="${escapeHTML(record.id)}">
             Consulter
           </button>
+
           ${editButton}
           ${workflow}
           ${deleteButton}
         </div>
+
       </article>
     `;
   }
@@ -2160,19 +2843,29 @@
 
   function renderEditor(record = null) {
     const item = record || {};
+
     const selectedMedia = normalizeMediaIds(
       safeObject(item.metadata).media_ids
     );
 
     return `
       <section class="um-pub-editor" id="um-pub-editor">
-        <h3>${record ? 'Modifier la publication' : 'Créer une publication'}</h3>
+
+        <h3>
+          ${record
+            ? 'Modifier la publication'
+            : 'Créer une publication'}
+        </h3>
 
         <form id="um-pub-form">
+
           <div class="um-pub-form-grid">
 
             <div class="um-pub-field full">
-              <label for="pub-title">Titre de la publication *</label>
+              <label for="pub-title">
+                Titre de la publication *
+              </label>
+
               <input
                 class="um-pub-input"
                 id="pub-title"
@@ -2184,8 +2877,15 @@
             </div>
 
             <div class="um-pub-field">
-              <label for="pub-type">Type de publication *</label>
-              <select class="um-pub-select" id="pub-type" name="publication_type">
+              <label for="pub-type">
+                Type de publication *
+              </label>
+
+              <select
+                class="um-pub-select"
+                id="pub-type"
+                name="publication_type">
+
                 ${TYPES.map(type => `
                   <option
                     value="${type.value}"
@@ -2193,13 +2893,22 @@
                     ${type.icon} ${type.label}
                   </option>
                 `).join('')}
+
               </select>
             </div>
 
             <div class="um-pub-field">
-              <label for="pub-project">Projet associé</label>
-              <select class="um-pub-select" id="pub-project" name="project_id">
+              <label for="pub-project">
+                Projet associé
+              </label>
+
+              <select
+                class="um-pub-select"
+                id="pub-project"
+                name="project_id">
+
                 <option value="">Aucun projet</option>
+
                 ${asArray(state.projects).map(project => `
                   <option
                     value="${escapeHTML(project.id)}"
@@ -2207,21 +2916,47 @@
                     ${escapeHTML(project.name || project.title || 'Projet')}
                   </option>
                 `).join('')}
+
               </select>
             </div>
 
             <div class="um-pub-field">
               <label for="pub-language">Langue</label>
-              <select class="um-pub-select" id="pub-language" name="language">
-                <option value="fr" ${item.language === 'fr' || !item.language ? 'selected' : ''}>Français</option>
-                <option value="en" ${item.language === 'en' ? 'selected' : ''}>Anglais</option>
-                <option value="sg" ${item.language === 'sg' ? 'selected' : ''}>Sango</option>
+
+              <select
+                class="um-pub-select"
+                id="pub-language"
+                name="language">
+
+                <option
+                  value="fr"
+                  ${item.language === 'fr' || !item.language ? 'selected' : ''}>
+                  Français
+                </option>
+
+                <option
+                  value="en"
+                  ${item.language === 'en' ? 'selected' : ''}>
+                  Anglais
+                </option>
+
+                <option
+                  value="sg"
+                  ${item.language === 'sg' ? 'selected' : ''}>
+                  Sango
+                </option>
+
               </select>
             </div>
 
             <div class="um-pub-field">
               <label for="pub-visibility">Visibilité</label>
-              <select class="um-pub-select" id="pub-visibility" name="visibility">
+
+              <select
+                class="um-pub-select"
+                id="pub-visibility"
+                name="visibility">
+
                 ${VISIBILITIES.map(itemVisibility => `
                   <option
                     value="${itemVisibility.value}"
@@ -2229,11 +2964,13 @@
                     ${itemVisibility.label}
                   </option>
                 `).join('')}
+
               </select>
             </div>
 
             <div class="um-pub-field full">
               <label for="pub-summary">Résumé</label>
+
               <textarea
                 class="um-pub-textarea"
                 id="pub-summary"
@@ -2244,7 +2981,10 @@
             </div>
 
             <div class="um-pub-field full">
-              <label for="pub-content">Contenu de la publication *</label>
+              <label for="pub-content">
+                Contenu de la publication *
+              </label>
+
               <textarea
                 class="um-pub-textarea"
                 id="pub-content"
@@ -2255,6 +2995,7 @@
 
             <div class="um-pub-field">
               <label for="pub-location">Lieu</label>
+
               <input
                 class="um-pub-input"
                 id="pub-location"
@@ -2265,31 +3006,43 @@
 
             <div class="um-pub-field">
               <label for="pub-tags">Mots-clés</label>
+
               <input
                 class="um-pub-input"
                 id="pub-tags"
                 name="tags"
                 value="${escapeHTML(asArray(item.tags).join(', '))}"
                 placeholder="Projet, activité, résultats...">
-              <small>Séparer les mots-clés par des virgules.</small>
+
+              <small>
+                Séparer les mots-clés par des virgules.
+              </small>
             </div>
 
             <div class="um-pub-field full">
-              <label>Associer des médias de la médiathèque</label>
+              <label>
+                Associer des médias de la médiathèque
+              </label>
 
-              <div class="um-pub-media-list" id="pub-media-list">
+              <div
+                class="um-pub-media-list"
+                id="pub-media-list">
+
                 ${renderMediaOptions(selectedMedia)}
+
               </div>
 
               <small>
-                Coche les photos, vidéos ou documents à associer à cette publication.
-                Les fichiers en attente de synchronisation seront associés ultérieurement.
+                Coche les photos, vidéos ou documents à associer
+                à cette publication. Les fichiers en attente de
+                synchronisation seront associés ultérieurement.
               </small>
             </div>
 
           </div>
 
           <div class="um-pub-form-actions">
+
             <button
               type="button"
               class="um-pub-btn um-pub-btn-secondary"
@@ -2301,13 +3054,19 @@
               type="submit"
               class="um-pub-btn um-pub-btn-primary"
               ${state.saving ? 'disabled' : ''}>
-              ${state.saving ? 'Enregistrement...' : 'Enregistrer'}
+              ${state.saving
+                ? 'Enregistrement...'
+                : 'Enregistrer'}
             </button>
+
           </div>
+
         </form>
       </section>
     `;
-  }  /* ============================================================
+  }
+
+  /* ============================================================
      CONSULTATION D'UNE PUBLICATION
      ============================================================ */
 
@@ -2321,12 +3080,19 @@
     closeDetail();
 
     const modal = document.createElement('div');
+
     modal.id = 'um-pub-detail';
     modal.className = 'um-pub-detail';
 
     modal.innerHTML = `
       <div class="um-pub-detail-window">
-        <button class="um-pub-detail-close" type="button" data-pub-detail-close>✕</button>
+
+        <button
+          class="um-pub-detail-close"
+          type="button"
+          data-pub-detail-close>
+          ✕
+        </button>
 
         <div class="um-pub-type">
           ${typeIcon(record.publication_type)}
@@ -2341,12 +3107,20 @@
         </div>
 
         ${record.summary ? `
-          <div class="um-pub-alert">${escapeHTML(record.summary)}</div>
+          <div class="um-pub-alert">
+            ${escapeHTML(record.summary)}
+          </div>
         ` : ''}
 
-        <div class="um-pub-detail-content">${escapeHTML(record.content || '')}</div>
+        <div class="um-pub-detail-content">
+          ${escapeHTML(record.content || '')}
+        </div>
 
-        <div id="um-pub-detail-media" style="margin-top:20px"></div>
+        <div
+          id="um-pub-detail-media"
+          style="margin-top:20px">
+        </div>
+
       </div>
     `;
 
@@ -2365,7 +3139,9 @@
   }
 
   async function loadDetailMedia(record) {
-    const container = document.getElementById('um-pub-detail-media');
+    const container = document.getElementById(
+      'um-pub-detail-media'
+    );
 
     if (!container || !record.id) return;
 
@@ -2412,7 +3188,10 @@
         } else {
           element = `
             <p>
-              <a href="${escapeHTML(url)}" target="_blank" rel="noopener">
+              <a
+                href="${escapeHTML(url)}"
+                target="_blank"
+                rel="noopener">
                 ${escapeHTML(media.file_name || 'Ouvrir le fichier')}
               </a>
             </p>
@@ -2426,7 +3205,10 @@
         container.innerHTML = cards.join('');
       }
     } catch (error) {
-      console.warn('Médias de la publication indisponibles', error);
+      console.warn(
+        'Médias de la publication indisponibles',
+        error
+      );
     }
   }
 
@@ -2437,12 +3219,17 @@
   function closeEditor() {
     state.editorOpen = false;
     state.editingId = null;
+
     render();
   }
 
   async function openNewPublication() {
     if (!canCreate()) {
-      notify('Tu ne disposes pas des droits nécessaires.', 'error');
+      notify(
+        'Tu ne disposes pas des droits nécessaires.',
+        'error'
+      );
+
       return;
     }
 
@@ -2462,7 +3249,9 @@
   }
 
   function editPublication(id) {
-    const record = asArray(state.publications).find(item => item.id === id);
+    const record = asArray(state.publications).find(item =>
+      item.id === id
+    );
 
     if (!record) {
       notify('Publication introuvable.', 'error');
@@ -2470,12 +3259,23 @@
     }
 
     if (!isAdmin() && record.created_by !== getUserId()) {
-      notify('Tu ne peux pas modifier cette publication.', 'error');
+      notify(
+        'Tu ne peux pas modifier cette publication.',
+        'error'
+      );
+
       return;
     }
 
-    if (!['draft', 'rejected'].includes(record.status) && !isAdmin()) {
-      notify('Cette publication n’est plus modifiable.', 'warning');
+    if (
+      !['draft', 'rejected'].includes(record.status) &&
+      !isAdmin()
+    ) {
+      notify(
+        'Cette publication n’est plus modifiable.',
+        'warning'
+      );
+
       return;
     }
 
@@ -2493,9 +3293,10 @@
   function collectFormData(form) {
     const formData = new FormData(form);
 
-    // Récupération des cases cochées, compatible mobile et ordinateur.
     const selectedMedia = Array.from(
-      form.querySelectorAll('input[name="media_ids"]:checked')
+      form.querySelectorAll(
+        'input[name="media_ids"]:checked'
+      )
     ).map(input => input.value);
 
     return {
@@ -2522,37 +3323,55 @@
     if (!records.length) {
       return `
         <div class="um-pub-empty">
-          <div style="font-size:35px;margin-bottom:10px">🌍</div>
-          <strong>Aucune publication publique disponible.</strong>
-          <p>Les publications validées et publiées apparaîtront ici.</p>
+          <div style="font-size:35px;margin-bottom:10px">
+            🌍
+          </div>
+
+          <strong>
+            Aucune publication publique disponible.
+          </strong>
+
+          <p>
+            Les publications validées et publiées apparaîtront ici.
+          </p>
         </div>
       `;
     }
 
     return records.map(record => `
       <article class="um-pub-public-card">
+
         <div class="um-pub-type">
           ${typeIcon(record.publication_type)}
           ${escapeHTML(typeLabel(record.publication_type))}
         </div>
+
         <h3>${escapeHTML(record.title)}</h3>
-        <p class="um-pub-summary">${escapeHTML(record.summary || '')}</p>
+
+        <p class="um-pub-summary">
+          ${escapeHTML(record.summary || '')}
+        </p>
+
         <div class="um-pub-meta">
           <span>📅 ${formatDate(record.published_at)}</span>
           <span>🌐 ${escapeHTML(record.language || 'fr')}</span>
         </div>
+
         <button
           type="button"
           class="um-pub-btn um-pub-btn-secondary"
           data-pub-public-view="${escapeHTML(record.id)}">
           Lire la publication
         </button>
+
       </article>
     `).join('');
   }
 
   async function openPublicDetail(id) {
-    const record = asArray(state.publicPublications).find(item => item.id === id);
+    const record = asArray(state.publicPublications).find(item =>
+      item.id === id
+    );
 
     if (record) {
       openDetail(record);
@@ -2574,7 +3393,10 @@
 
       if (data) openDetail(data);
     } catch (error) {
-      notify('Impossible de consulter cette publication.', 'error');
+      notify(
+        'Impossible de consulter cette publication.',
+        'error'
+      );
     }
   }
 
@@ -2591,7 +3413,9 @@
     state.media = asArray(state.media);
 
     const editorRecord = state.editingId
-      ? state.publications.find(item => item.id === state.editingId)
+      ? state.publications.find(item =>
+          item.id === state.editingId
+        )
       : null;
 
     const isPublicTab = state.activeTab === 'public';
@@ -2607,14 +3431,19 @@
         ${renderTabs()}
 
         <div class="um-pub-toolbar">
+
           <input
             class="um-pub-input um-pub-search"
             id="um-pub-search"
             placeholder="Rechercher une publication..."
             value="${escapeHTML(state.search)}">
 
-          <select class="um-pub-select um-pub-filter" id="um-pub-type-filter">
+          <select
+            class="um-pub-select um-pub-filter"
+            id="um-pub-type-filter">
+
             <option value="all">Tous les types</option>
+
             ${TYPES.map(type => `
               <option
                 value="${type.value}"
@@ -2622,10 +3451,15 @@
                 ${type.label}
               </option>
             `).join('')}
+
           </select>
 
-          <select class="um-pub-select um-pub-filter" id="um-pub-status-filter">
+          <select
+            class="um-pub-select um-pub-filter"
+            id="um-pub-status-filter">
+
             <option value="all">Tous les statuts</option>
+
             ${STATUSES.map(status => `
               <option
                 value="${status.value}"
@@ -2633,30 +3467,50 @@
                 ${status.label}
               </option>
             `).join('')}
+
           </select>
+
         </div>
 
         ${records.length
-          ? `<div class="um-pub-grid">${records.map(renderCard).join('')}</div>`
+          ? `
+            <div class="um-pub-grid">
+              ${records.map(renderCard).join('')}
+            </div>
+          `
           : `
             <div class="um-pub-empty">
-              <div style="font-size:35px;margin-bottom:10px">📰</div>
-              <strong>Aucune publication trouvée.</strong>
-              <p>Crée une publication ou modifie tes critères de recherche.</p>
+              <div style="font-size:35px;margin-bottom:10px">
+                📰
+              </div>
+
+              <strong>
+                Aucune publication trouvée.
+              </strong>
+
+              <p>
+                Crée une publication ou modifie tes critères de recherche.
+              </p>
             </div>
-          `}
+          `
+        }
       `;
 
     rootElement.innerHTML = `
       <div class="um-pub-page">
 
         <header class="um-pub-header">
+
           <div class="um-pub-title">
             <h2>📰 Publications</h2>
-            <p>Gestion, validation et diffusion des informations de l'organisation.</p>
+
+            <p>
+              Gestion, validation et diffusion des informations de l'organisation.
+            </p>
           </div>
 
           <div class="um-pub-actions">
+
             ${!isPublicTab && canCreate() ? `
               <button
                 type="button"
@@ -2678,24 +3532,37 @@
               class="um-pub-btn um-pub-btn-secondary"
               data-pub-action="sync"
               ${state.syncing ? 'disabled' : ''}>
-              ${state.syncing ? 'Synchronisation...' : '↻ Synchroniser'}
+              ${state.syncing
+                ? 'Synchronisation...'
+                : '↻ Synchroniser'}
             </button>
+
           </div>
+
         </header>
 
         ${state.error ? `
-          <div class="um-pub-alert">${escapeHTML(state.error)}</div>
+          <div class="um-pub-alert">
+            ${escapeHTML(state.error)}
+          </div>
         ` : ''}
 
         ${state.notice ? `
-          <div class="um-pub-alert">${escapeHTML(state.notice.message)}</div>
+          <div class="um-pub-alert">
+            ${escapeHTML(state.notice.message)}
+          </div>
         ` : ''}
 
         ${!isPublicTab ? renderStats() : ''}
 
-        ${state.loading ? `
-          <div class="um-pub-empty">Chargement des publications...</div>
-        ` : content}
+        ${state.loading
+          ? `
+            <div class="um-pub-empty">
+              Chargement des publications...
+            </div>
+          `
+          : content
+        }
 
         <div style="margin-top:20px;color:#849087;font-size:11px;text-align:right">
           U-MEAL PRO · Publications ${VERSION}
@@ -2737,33 +3604,44 @@
       button.addEventListener('click', () => {
         state.activeTab = button.dataset.pubTab;
         state.search = '';
+
         render();
       });
     });
 
-    rootElement.querySelector('#um-pub-search')?.addEventListener('input', event => {
-      state.search = event.target.value;
-      const position = event.target.selectionStart;
+    rootElement.querySelector('#um-pub-search')?.addEventListener(
+      'input',
+      event => {
+        state.search = event.target.value;
 
-      render();
+        const position = event.target.selectionStart;
 
-      const input = rootElement.querySelector('#um-pub-search');
+        render();
 
-      if (input) {
-        input.focus();
-        input.setSelectionRange(position, position);
+        const input = rootElement.querySelector('#um-pub-search');
+
+        if (input) {
+          input.focus();
+          input.setSelectionRange(position, position);
+        }
       }
-    });
+    );
 
-    rootElement.querySelector('#um-pub-type-filter')?.addEventListener('change', event => {
-      state.typeFilter = event.target.value;
-      render();
-    });
+    rootElement.querySelector('#um-pub-type-filter')?.addEventListener(
+      'change',
+      event => {
+        state.typeFilter = event.target.value;
+        render();
+      }
+    );
 
-    rootElement.querySelector('#um-pub-status-filter')?.addEventListener('change', event => {
-      state.statusFilter = event.target.value;
-      render();
-    });
+    rootElement.querySelector('#um-pub-status-filter')?.addEventListener(
+      'change',
+      event => {
+        state.statusFilter = event.target.value;
+        render();
+      }
+    );
 
     rootElement.querySelectorAll('[data-pub-action]').forEach(button => {
       button.addEventListener('click', async () => {
@@ -2816,6 +3694,7 @@
             if (reason !== null) {
               await changeStatus(id, 'rejected', reason);
             }
+
             break;
           }
 
@@ -2853,7 +3732,10 @@
 
   async function renderPublications(container) {
     if (!container) {
-      console.error('Publications : conteneur absent.');
+      console.error(
+        'Publications : conteneur absent.'
+      );
+
       return;
     }
 
@@ -2896,7 +3778,6 @@
   window.addEventListener('um:mediaSyncCompleted', async () => {
     await loadMedia();
 
-    // Réessayer les associations après la synchronisation de la Médiathèque.
     if (isOnline()) {
       await retryPendingMediaAssociations();
     }
@@ -2935,12 +3816,14 @@
     create: async data => {
       state.editingId = null;
       state.editorOpen = false;
+
       return savePublication(data);
     },
 
     update: async (id, data) => {
       state.editingId = id;
       state.editorOpen = false;
+
       return savePublication(data);
     },
 
@@ -2953,9 +3836,24 @@
     isOnline,
 
     getPendingCount: () => {
-      return readLocal().filter(item => item._sync_pending).length;
+      return readLocal().filter(item =>
+        item._sync_pending
+      ).length;
+    },
+
+    getPendingMediaCount: () => {
+      return readLocal().filter(item =>
+        safeObject(item.metadata).media_associations_pending === true
+      ).length;
+    },
+
+    getPendingDeletionCount: () => {
+      return readDeletedIds().length;
     }
   };
 
-  console.info(`U-MEAL PRO Publications ${VERSION} chargé.`);
+  console.info(
+    `U-MEAL PRO Publications ${VERSION} chargé.`
+  );
+
 })();
