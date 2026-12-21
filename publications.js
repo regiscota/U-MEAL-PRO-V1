@@ -1,20 +1,18 @@
 /* ============================================================
    U-MEAL PRO
    MODULE PUBLICATIONS
-   VERSION 2.0.1
+   VERSION 2.0.2
    GESTION LOCALE + SUPABASE + VALIDATION + PUBLICATION PUBLIQUE
 
-   Corrections V2.0.1 :
-   - Protection contre les données nulles ou mal formées
-   - Normalisation systématique des tableaux
-   - Compatibilité avec les rôles de core.js V7.3.0
-   - Chargement local même hors connexion
-   - Migration V1 sécurisée
-   - Sauvegarde correcte des médias associés
-   - Association Supabase sans contrainte upsert obligatoire
-   - Conservation des médias locaux en attente de synchronisation
-   - Synchronisation plus robuste
-   - API publique protégée
+   Corrections V2.0.2 :
+   - Correction de l'ouverture du formulaire de création
+   - Distinction entre création et modification
+   - Sélection des médias par cases à cocher
+   - Conservation des identifiants des médias sélectionnés
+   - Association des médias après synchronisation
+   - Reprise des associations en attente
+   - Conservation du fonctionnement hors connexion
+   - Conservation des données locales et migration V1
    ============================================================ */
 
 (function () {
@@ -25,7 +23,7 @@
     return;
   }
 
-  const VERSION = '2.0.1';
+  const VERSION = '2.0.2';
   const TABLE = 'publications';
   const MEDIA_TABLE = 'publication_media';
   const PUBLIC_VIEW = 'public_publications';
@@ -73,6 +71,7 @@
     error: null,
     notice: null,
     editingId: null,
+    editorOpen: false,
     initialized: false
   };
 
@@ -189,7 +188,6 @@
     const profile = getProfile();
     const user = getUser();
     const memberships = asArray(UM.state?.memberships);
-
     const organizationId = getOrganizationId();
 
     const activeMembership = memberships.find(item =>
@@ -326,8 +324,9 @@
   }
 
   function getProjectName(projectId) {
-    const projects = asArray(state.projects);
-    const project = projects.find(item => item && item.id === projectId);
+    const project = asArray(state.projects).find(item =>
+      item && item.id === projectId
+    );
 
     return project?.name || project?.title || '';
   }
@@ -571,8 +570,9 @@
   function mediaIdentifier(file, index = 0) {
     return String(
       file.id ||
-      mediaPath(file) ||
       file.local_id ||
+      file.localId ||
+      mediaPath(file) ||
       index
     );
   }
@@ -597,22 +597,82 @@
     return 'document';
   }
 
+  function mediaMatchesIdentifier(file, identifier, index) {
+    const wanted = String(identifier);
+
+    const candidates = [
+      file.id,
+      file.local_id,
+      file.localId,
+      file.original_id,
+      file.originalId,
+      file.storage_path,
+      file.path,
+      file.metadata?.local_id,
+      file.metadata?.localId,
+      file.metadata?.original_id,
+      mediaIdentifier(file, index)
+    ];
+
+    return candidates.some(value =>
+      value !== null &&
+      value !== undefined &&
+      String(value) === wanted
+    );
+  }
+
+  function findMediaByIdentifier(identifier) {
+    const media = asArray(state.media);
+
+    return media.find((file, index) =>
+      mediaMatchesIdentifier(file, identifier, index)
+    ) || null;
+  }
+
   function renderMediaOptions(selectedIds = []) {
     const media = asArray(state.media);
     const selected = normalizeMediaIds(selectedIds);
 
     if (!media.length) {
-      return '<option value="" disabled>Aucun fichier disponible dans la médiathèque</option>';
+      return `
+        <div class="um-pub-media-empty">
+          Aucun fichier disponible dans la médiathèque.
+          <br>
+          Ajoute d'abord des photos ou documents dans le module Médiathèque.
+        </div>
+      `;
     }
 
     return media.map((file, index) => {
       const id = mediaIdentifier(file, index);
-      const isSelected = selected.includes(id) ? 'selected' : '';
+      const checked = selected.some(selectedId =>
+        mediaMatchesIdentifier(file, selectedId, index)
+      );
+
+      const kind = mediaType(file);
+      const icon = kind === 'image' ? '🖼️' :
+        kind === 'video' ? '🎬' :
+        kind === 'audio' ? '🎵' : '📄';
+
+      const path = mediaPath(file);
+      const availability = path
+        ? 'Synchronisé'
+        : 'En attente de synchronisation';
 
       return `
-        <option value="${escapeHTML(id)}" ${isSelected}>
-          ${escapeHTML(mediaName(file))}
-        </option>
+        <label class="um-pub-media-item">
+          <input
+            type="checkbox"
+            name="media_ids"
+            value="${escapeHTML(id)}"
+            ${checked ? 'checked' : ''}>
+          <span class="um-pub-media-icon">${icon}</span>
+          <span class="um-pub-media-info">
+            <strong>${escapeHTML(mediaName(file))}</strong>
+            <small>${escapeHTML(availability)}</small>
+          </span>
+          <span class="um-pub-media-check" aria-hidden="true">✓</span>
+        </label>
       `;
     }).join('');
   }
@@ -751,8 +811,6 @@
       migrateLegacyRecords();
 
       const localRecords = readLocal();
-
-      // Les données locales restent disponibles hors connexion.
       state.publications = localRecords;
 
       await loadProjects();
@@ -787,9 +845,7 @@
       state.initialized = true;
       refresh();
     }
-  }
-
-  /* ============================================================
+  }  /* ============================================================
      VALIDATION DES DONNÉES
      ============================================================ */
 
@@ -900,7 +956,6 @@
     delete copy._sync_pending;
     delete copy.media;
 
-    // Les identifiants de médias locaux sont conservés dans metadata.
     copy.metadata = safeObject(copy.metadata);
 
     return copy;
@@ -962,9 +1017,11 @@
     }
 
     state.saving = true;
+    state.error = null;
     refresh();
 
     let savedRecord = null;
+    let cloudSaved = false;
 
     try {
       // 1. Sauvegarde locale prioritaire.
@@ -991,6 +1048,7 @@
           };
 
           saveLocalRecord(savedRecord);
+          cloudSaved = true;
         } catch (cloudError) {
           console.warn('Sauvegarde locale conservée :', cloudError);
 
@@ -1006,18 +1064,41 @@
         );
       }
 
-      // 3. Association des médias AVANT la fermeture du formulaire.
+      // 3. Associer les médias uniquement si la publication existe dans le cloud.
       const selectedMediaIds = normalizeMediaIds(formData.media_ids);
 
-      if (selectedMediaIds.length && isOnline() && getSupabase()) {
-        await savePublicationMedia(savedRecord.id, selectedMediaIds);
+      if (
+        cloudSaved &&
+        selectedMediaIds.length &&
+        isOnline() &&
+        getSupabase()
+      ) {
+        await loadMedia();
+
+        const associationsSaved = await savePublicationMedia(
+          savedRecord.id,
+          selectedMediaIds
+        );
+
+        if (!associationsSaved) {
+          console.warn(
+            'Publications : association des médias en attente de reprise.'
+          );
+        }
       }
 
-      // 4. Rechargement et fermeture après sauvegarde.
+      // 4. Fermer le formulaire uniquement après sauvegarde locale réussie.
+      state.editorOpen = false;
       state.editingId = null;
+
       await loadPublications();
 
-      notify('Publication enregistrée.', 'success');
+      notify(
+        cloudSaved
+          ? 'Publication enregistrée et synchronisée.'
+          : 'Publication enregistrée. Synchronisation en attente.',
+        cloudSaved ? 'success' : 'warning'
+      );
 
       return savedRecord;
     } catch (error) {
@@ -1036,6 +1117,8 @@
     const pending = readLocal().filter(item => item._sync_pending);
 
     if (!pending.length) {
+      // Même sans publication en attente, on vérifie les associations média.
+      await retryPendingMediaAssociations();
       notify('Aucune publication en attente de synchronisation.', 'info');
       return;
     }
@@ -1054,6 +1137,8 @@
     let failed = 0;
 
     try {
+      await loadMedia();
+
       for (const record of pending) {
         try {
           const cloudRecord = await saveCloudRecord(record);
@@ -1070,13 +1155,23 @@
 
           saveLocalRecord(syncedRecord);
 
-          // Synchronisation des médias sélectionnés après création cloud.
+          // Association des médias après synchronisation de la publication.
           const selectedIds = normalizeMediaIds(
             safeObject(record.metadata).media_ids
           );
 
           if (selectedIds.length) {
-            await savePublicationMedia(record.id, selectedIds);
+            const associated = await savePublicationMedia(
+              record.id,
+              selectedIds
+            );
+
+            if (!associated) {
+              console.warn(
+                'Publications : association média différée pour',
+                record.id
+              );
+            }
           }
 
           success++;
@@ -1085,6 +1180,9 @@
           console.error('Synchronisation publication :', error);
         }
       }
+
+      // Deuxième tentative pour les associations restées en attente.
+      await retryPendingMediaAssociations();
     } finally {
       state.syncing = false;
       await loadPublications();
@@ -1110,11 +1208,21 @@
     const ids = normalizeMediaIds(selectedIds);
     const media = asArray(state.media);
 
-    const selected = media.filter((file, index) =>
-      ids.includes(mediaIdentifier(file, index))
-    );
+    if (!ids.length) return true;
 
-    if (!selected.length) return true;
+    const selected = [];
+
+    ids.forEach(identifier => {
+      const file = findMediaByIdentifier(identifier);
+
+      if (file && !selected.includes(file)) {
+        selected.push(file);
+      }
+    });
+
+    // Les fichiers non retrouvés ou non synchronisés restent référencés
+    // dans metadata.media_ids pour une tentative ultérieure.
+    if (!selected.length) return false;
 
     // Lecture des associations déjà présentes.
     const { data: existingRows, error: readError } = await client
@@ -1124,6 +1232,7 @@
 
     if (readError) {
       console.warn('Lecture des médias associés impossible :', readError);
+      return false;
     }
 
     const existingPaths = new Set(
@@ -1133,14 +1242,18 @@
     );
 
     const rowsToInsert = [];
+    let pendingCount = 0;
 
     for (let index = 0; index < selected.length; index++) {
       const file = selected[index];
       const path = mediaPath(file);
 
-      // Les fichiers locaux sans chemin Supabase restent dans metadata.media_ids.
-      // Ils seront associés après leur synchronisation dans la médiathèque.
-      if (!path || existingPaths.has(path)) continue;
+      if (!path) {
+        pendingCount++;
+        continue;
+      }
+
+      if (existingPaths.has(path)) continue;
 
       rowsToInsert.push({
         publication_id: publicationId,
@@ -1156,19 +1269,48 @@
       });
     }
 
-    if (!rowsToInsert.length) return true;
+    if (rowsToInsert.length) {
+      const { error: insertError } = await client
+        .from(MEDIA_TABLE)
+        .insert(rowsToInsert);
 
-    // Insert évite de dépendre d'une contrainte unique spécifique.
-    const { error: insertError } = await client
-      .from(MEDIA_TABLE)
-      .insert(rowsToInsert);
-
-    if (insertError) {
-      console.warn('Association média non enregistrée :', insertError);
-      return false;
+      if (insertError) {
+        console.warn('Association média non enregistrée :', insertError);
+        return false;
+      }
     }
 
-    return true;
+    return pendingCount === 0;
+  }
+
+  async function retryPendingMediaAssociations() {
+    if (!isOnline() || !getSupabase()) return;
+
+    await loadMedia();
+
+    const records = readLocal().filter(record =>
+      record &&
+      record.id &&
+      !record._sync_pending
+    );
+
+    for (const record of records) {
+      const mediaIds = normalizeMediaIds(
+        safeObject(record.metadata).media_ids
+      );
+
+      if (!mediaIds.length) continue;
+
+      try {
+        await savePublicationMedia(record.id, mediaIds);
+      } catch (error) {
+        console.warn(
+          'Nouvel essai d’association média impossible :',
+          record.id,
+          error
+        );
+      }
+    }
   }
 
   async function getMediaURL(media) {
@@ -1186,9 +1328,7 @@
     }
 
     return data?.signedUrl || null;
-  }
-
-  /* ============================================================
+  }  /* ============================================================
      WORKFLOW DE VALIDATION
      ============================================================ */
 
@@ -1285,7 +1425,12 @@
 
         saveLocalRecord({
           ...cloud,
-          _sync_pending: false
+          metadata: {
+            ...safeObject(cloud.metadata),
+            ...safeObject(updated.metadata)
+          },
+          _sync_pending: false,
+          media: asArray(updated.media)
         });
       }
 
@@ -1473,6 +1618,11 @@
       }
 
       .um-pub-btn:hover { opacity:.86; }
+
+      .um-pub-btn:disabled {
+        opacity:.55;
+        cursor:not-allowed;
+      }
 
       .um-pub-stats {
         display:grid;
@@ -1698,6 +1848,85 @@
         margin-top:17px;
       }
 
+      .um-pub-media-list {
+        display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:9px;
+        margin-top:10px;
+      }
+
+      .um-pub-media-item {
+        display:flex !important;
+        align-items:center;
+        gap:10px;
+        min-width:0;
+        padding:11px;
+        margin:0 !important;
+        border:1px solid #e0e8e1;
+        border-radius:9px;
+        background:#fff;
+        cursor:pointer;
+        transition:border-color .15s,background .15s;
+      }
+
+      .um-pub-media-item:has(input:checked) {
+        border-color:var(--pub-green);
+        background:#f0f6ef;
+      }
+
+      .um-pub-media-item input {
+        width:18px;
+        height:18px;
+        flex:0 0 18px;
+        accent-color:var(--pub-green);
+        cursor:pointer;
+      }
+
+      .um-pub-media-icon {
+        font-size:20px;
+        flex:0 0 auto;
+      }
+
+      .um-pub-media-info {
+        display:flex;
+        flex-direction:column;
+        gap:4px;
+        min-width:0;
+        flex:1;
+      }
+
+      .um-pub-media-info strong {
+        font-size:12px;
+        color:#34443a;
+        overflow-wrap:anywhere;
+      }
+
+      .um-pub-media-info small {
+        font-size:10px;
+        color:#7a887e;
+        font-weight:400;
+      }
+
+      .um-pub-media-check {
+        display:none;
+        color:var(--pub-green);
+        font-weight:800;
+      }
+
+      .um-pub-media-item:has(input:checked) .um-pub-media-check {
+        display:block;
+      }
+
+      .um-pub-media-empty {
+        padding:15px;
+        background:#f7f9f7;
+        border:1px dashed #cbd8cd;
+        border-radius:9px;
+        color:#758178;
+        font-size:12px;
+        line-height:1.6;
+      }
+
       .um-pub-public-card {
         background:#fff;
         border-radius:13px;
@@ -1757,6 +1986,7 @@
         .um-pub-grid { grid-template-columns:1fr; }
         .um-pub-form-grid { grid-template-columns:1fr; }
         .um-pub-field.full { grid-column:auto; }
+        .um-pub-media-list { grid-template-columns:1fr; }
         .um-pub-title h2 { font-size:21px; }
       }
 
@@ -2045,24 +2275,28 @@
             </div>
 
             <div class="um-pub-field full">
-              <label for="pub-media">Associer des médias de la médiathèque</label>
-              <select
-                class="um-pub-select"
-                id="pub-media"
-                name="media_ids"
-                multiple
-                size="5">
+              <label>Associer des médias de la médiathèque</label>
+
+              <div class="um-pub-media-list" id="pub-media-list">
                 ${renderMediaOptions(selectedMedia)}
-              </select>
-              <small>Maintenir la sélection multiple selon les possibilités de l'appareil.</small>
+              </div>
+
+              <small>
+                Coche les photos, vidéos ou documents à associer à cette publication.
+                Les fichiers en attente de synchronisation seront associés ultérieurement.
+              </small>
             </div>
 
           </div>
 
           <div class="um-pub-form-actions">
-            <button type="button" class="um-pub-btn um-pub-btn-secondary" data-pub-action="cancel">
+            <button
+              type="button"
+              class="um-pub-btn um-pub-btn-secondary"
+              data-pub-action="cancel">
               Annuler
             </button>
+
             <button
               type="submit"
               class="um-pub-btn um-pub-btn-primary"
@@ -2073,9 +2307,7 @@
         </form>
       </section>
     `;
-  }
-
-  /* ============================================================
+  }  /* ============================================================
      CONSULTATION D'UNE PUBLICATION
      ============================================================ */
 
@@ -2203,14 +2435,39 @@
      ============================================================ */
 
   function closeEditor() {
+    state.editorOpen = false;
     state.editingId = null;
     render();
+  }
+
+  async function openNewPublication() {
+    if (!canCreate()) {
+      notify('Tu ne disposes pas des droits nécessaires.', 'error');
+      return;
+    }
+
+    state.editingId = null;
+    state.editorOpen = true;
+    state.error = null;
+
+    await loadProjects();
+    await loadMedia();
+
+    render();
+
+    document.getElementById('um-pub-editor')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
   }
 
   function editPublication(id) {
     const record = asArray(state.publications).find(item => item.id === id);
 
-    if (!record) return;
+    if (!record) {
+      notify('Publication introuvable.', 'error');
+      return;
+    }
 
     if (!isAdmin() && record.created_by !== getUserId()) {
       notify('Tu ne peux pas modifier cette publication.', 'error');
@@ -2223,6 +2480,8 @@
     }
 
     state.editingId = id;
+    state.editorOpen = true;
+
     render();
 
     document.getElementById('um-pub-editor')?.scrollIntoView({
@@ -2233,7 +2492,11 @@
 
   function collectFormData(form) {
     const formData = new FormData(form);
-    const mediaSelect = form.querySelector('[name="media_ids"]');
+
+    // Récupération des cases cochées, compatible mobile et ordinateur.
+    const selectedMedia = Array.from(
+      form.querySelectorAll('input[name="media_ids"]:checked')
+    ).map(input => input.value);
 
     return {
       title: formData.get('title'),
@@ -2245,9 +2508,7 @@
       content: formData.get('content'),
       location: formData.get('location'),
       tags: formData.get('tags'),
-      media_ids: mediaSelect
-        ? Array.from(mediaSelect.selectedOptions).map(option => option.value)
-        : []
+      media_ids: normalizeMediaIds(selectedMedia)
     };
   }
 
@@ -2329,9 +2590,9 @@
     state.projects = asArray(state.projects);
     state.media = asArray(state.media);
 
-    const editorRecord = state.publications.find(item =>
-      item.id === state.editingId
-    );
+    const editorRecord = state.editingId
+      ? state.publications.find(item => item.id === state.editingId)
+      : null;
 
     const isPublicTab = state.activeTab === 'public';
     const records = getFilteredPublications();
@@ -2339,7 +2600,7 @@
     const content = isPublicTab
       ? renderPublicPage()
       : `
-        ${state.editingId !== null
+        ${state.editorOpen
           ? renderEditor(editorRecord)
           : ''}
 
@@ -2468,7 +2729,6 @@
 
         const data = collectFormData(form);
 
-        // savePublication gère désormais elle-même l'association des médias.
         await savePublication(data);
       });
     }
@@ -2512,14 +2772,7 @@
 
         switch (action) {
           case 'new':
-            if (!canCreate()) return;
-
-            state.editingId = null;
-
-            await loadProjects();
-            await loadMedia();
-
-            render();
+            await openNewPublication();
             break;
 
           case 'cancel':
@@ -2576,6 +2829,7 @@
 
           case 'public':
             state.activeTab = 'public';
+            state.editorOpen = false;
             state.editingId = null;
 
             await loadPublicPublications();
@@ -2609,6 +2863,7 @@
 
     state.online = isOnline();
     state.editingId = null;
+    state.editorOpen = false;
     state.notice = null;
 
     await loadPublications();
@@ -2623,7 +2878,9 @@
   window.addEventListener('online', async () => {
     state.online = true;
 
+    await loadMedia();
     await syncPending();
+    await retryPendingMediaAssociations();
     await loadPublications();
   });
 
@@ -2639,19 +2896,9 @@
   window.addEventListener('um:mediaSyncCompleted', async () => {
     await loadMedia();
 
-    // Après synchronisation des fichiers, réessayer les associations en attente.
+    // Réessayer les associations après la synchronisation de la Médiathèque.
     if (isOnline()) {
-      const pendingRecords = readLocal();
-
-      for (const record of pendingRecords) {
-        const mediaIds = normalizeMediaIds(
-          safeObject(record.metadata).media_ids
-        );
-
-        if (mediaIds.length && !record._sync_pending) {
-          await savePublicationMedia(record.id, mediaIds);
-        }
-      }
+      await retryPendingMediaAssociations();
     }
 
     refresh();
@@ -2687,11 +2934,13 @@
 
     create: async data => {
       state.editingId = null;
+      state.editorOpen = false;
       return savePublication(data);
     },
 
     update: async (id, data) => {
       state.editingId = id;
+      state.editorOpen = false;
       return savePublication(data);
     },
 
