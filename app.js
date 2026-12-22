@@ -1,7 +1,7 @@
 /* =====================================================
    U-MEAL PRO
    APPLICATION PRINCIPALE
-   Version 5.9
+   Version 6.0
    Compatible core.js 7.0+
    Compatible ui.js 3.0+
    Compatible pages.js 5.0+
@@ -9,6 +9,8 @@
    Compatible qualite.js 1.0+
    Compatible administration.js 1.0+
    Compatible mediatheque.js 1.0+
+   Compatible publications.js 1.0+
+   Compatible synchro.js 1.0+
 
    SUPABASE AUTH
    NAVIGATION UNIVERSELLE
@@ -16,6 +18,7 @@
    ADMINISTRATION ACTIVEE
    MEDIATHEQUE ACTIVEE
    PUBLICATIONS ACTIVEE
+   SYNCHRONISATION KOBO ACTIVEE
    MODULES EN DEVELOPPEMENT IDENTIFIES
    RESPONSIVE ORDINATEUR + MOBILE
    RENDU SYNCHRONE ET ASYNCHRONE
@@ -310,6 +313,12 @@
           key: 'importation',
           title: 'Importation universelle des données',
           icon: '⇧',
+          status: 'ready'
+        },
+        {
+          key: 'synchro',
+          title: 'Synchronisation KoboToolbox',
+          icon: '↻',
           status: 'ready'
         },
         {
@@ -1398,7 +1407,7 @@
         h(
           'small',
           null,
-          'Version 5.9'
+          'Version 6.0'
         )
       )
     );
@@ -1697,7 +1706,7 @@
   start();
 
   console.log(
-    'U-MEAL PRO : application principale version 5.9 chargée.'
+    'U-MEAL PRO : application principale version 6.0 chargée.'
   );
 
   console.log(
