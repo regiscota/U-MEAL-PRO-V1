@@ -1,9 +1,17 @@
+
 /* ============================================================
    U-MEAL PRO
    MODULE COMPLET DE GESTION DES PROJETS
-   Version 2.0.0
+   Version 2.1.0
 
-   FONCTIONNALITES
+   NOUVEAUTES V2.1.0
+   - Gestion du bailleur de fonds
+   - Référence de financement / convention
+   - Recherche par bailleur et référence
+   - Affichage dans les détails
+   - Export CSV enrichi
+
+   FONCTIONNALITES CONSERVEES
    - Tableau de bord des projets
    - Création et modification
    - Consultation détaillée
@@ -20,6 +28,10 @@
 
    BASE DE DONNEES
    public.projects
+
+   COLONNES SUPPLEMENTAIRES
+   donor TEXT
+   funding_reference TEXT
 
    COMPATIBILITE
    - Supabase Auth
@@ -41,10 +53,8 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '2.0.0';
-
+  const VERSION = '2.1.0';
   const TABLE = 'projects';
-
   const CACHE_PREFIX = 'umeal_projects_cache_';
 
   const STATUSES = [
@@ -78,14 +88,8 @@
   ];
 
   const CURRENCIES = [
-    'XAF',
-    'XOF',
-    'USD',
-    'EUR',
-    'GBP',
-    'CDF',
-    'GNF',
-    'NGN'
+    'XAF', 'XOF', 'USD', 'EUR',
+    'GBP', 'CDF', 'GNF', 'NGN'
   ];
 
   const FIELDS = [
@@ -93,6 +97,8 @@
     'organization_id',
     'name',
     'code',
+    'donor',
+    'funding_reference',
     'description',
     'sector',
     'start_date',
@@ -135,7 +141,6 @@
 
     if (attributes) {
       Object.entries(attributes).forEach(([key, value]) => {
-
         if (value === null || value === undefined) return;
 
         if (key === 'className') {
@@ -159,7 +164,6 @@
     }
 
     children.flat(Infinity).forEach(child => {
-
       if (child === null || child === undefined || child === false) {
         return;
       }
@@ -167,9 +171,7 @@
       if (child instanceof Node) {
         node.appendChild(child);
       } else {
-        node.appendChild(
-          document.createTextNode(String(child))
-        );
+        node.appendChild(document.createTextNode(String(child)));
       }
     });
 
@@ -237,9 +239,7 @@
       return 'Non renseigné';
     }
 
-    return (
-      formatNumber(amount) + ' ' + currency
-    );
+    return formatNumber(amount) + ' ' + currency;
   }
 
   function formatDate(value) {
@@ -255,9 +255,7 @@
   }
 
   function statusLabel(status) {
-    const item = STATUSES.find(
-      item => item.value === status
-    );
+    const item = STATUSES.find(item => item.value === status);
 
     return item ? item.label : status || 'Non défini';
   }
@@ -284,7 +282,6 @@
 
   function cacheKey() {
     const orgId = getOrganizationId();
-
     return CACHE_PREFIX + orgId;
   }
 
@@ -293,7 +290,6 @@
      ============================================================ */
 
   function installStyles() {
-
     if (document.getElementById('umeal-projects-style')) {
       return;
     }
@@ -690,7 +686,6 @@
       }
 
       @media(max-width:650px) {
-
         .up-filters {
           grid-template-columns: 1fr;
         }
@@ -723,7 +718,6 @@
      ============================================================ */
 
   async function checkPermissions() {
-
     if (typeof UM.isSuper === 'function' && UM.isSuper()) {
       return true;
     }
@@ -766,7 +760,6 @@
      ============================================================ */
 
   function normalizeProject(project) {
-
     const normalized = {};
 
     FIELDS.forEach(field => {
@@ -774,9 +767,7 @@
     });
 
     normalized.status = normalized.status || 'draft';
-
     normalized.currency = normalized.currency || 'XAF';
-
     normalized.name = normalized.name || '';
 
     return normalized;
@@ -787,7 +778,6 @@
      ============================================================ */
 
   function saveCache(projects) {
-
     try {
       localStorage.setItem(
         cacheKey(),
@@ -805,7 +795,6 @@
   }
 
   function readCache() {
-
     try {
       const raw = localStorage.getItem(cacheKey());
 
@@ -827,7 +816,6 @@
      ============================================================ */
 
   async function loadProjects() {
-
     const orgId = getOrganizationId();
 
     if (!orgId) {
@@ -839,7 +827,6 @@
     state.organization = getOrganization();
 
     if (!navigator.onLine) {
-
       const cached = readCache();
 
       if (cached) {
@@ -874,7 +861,6 @@
     }
 
     state.projects = (data || []).map(normalizeProject);
-
     state.online = true;
 
     saveCache(state.projects);
@@ -887,7 +873,6 @@
      ============================================================ */
 
   function field(label, name, options = {}) {
-
     const wrapper = h('div', {
       className: 'up-field ' +
         (options.full ? 'full' : '')
@@ -907,7 +892,6 @@
     let input;
 
     if (options.type === 'textarea') {
-
       input = h('textarea', {
         id: 'up-' + name,
         name,
@@ -917,7 +901,6 @@
       });
 
     } else if (options.type === 'select') {
-
       input = h('select', {
         id: 'up-' + name,
         name,
@@ -930,7 +913,6 @@
       );
 
       (options.options || []).forEach(option => {
-
         const value = typeof option === 'string'
           ? option
           : option.value;
@@ -945,7 +927,6 @@
       });
 
     } else {
-
       input = h('input', {
         id: 'up-' + name,
         name,
@@ -964,13 +945,11 @@
   }
 
   function openProjectForm(project = null) {
-
     if (!state.canManage) {
       notify(
         'Vous ne disposez pas des droits nécessaires.',
         'warning'
       );
-
       return;
     }
 
@@ -979,7 +958,6 @@
         'Une connexion Internet est nécessaire pour enregistrer un projet.',
         'warning'
       );
-
       return;
     }
 
@@ -1014,6 +992,14 @@
       }),
 
       field('Code du projet', 'code'),
+
+      field('Bailleur de fonds', 'donor', {
+        placeholder: 'Ex. : FAO, PAM, UNICEF, PNUD...'
+      }),
+
+      field('Référence de financement / convention', 'funding_reference', {
+        placeholder: 'Ex. : TCP/CAF/4001'
+      }),
 
       field('Secteur d’intervention', 'sector', {
         type: 'select',
@@ -1101,7 +1087,6 @@
     }, editing ? 'Enregistrer les modifications' : 'Créer le projet');
 
     actions.append(cancel, save);
-
     form.appendChild(actions);
 
     modal.appendChild(form);
@@ -1110,18 +1095,19 @@
     document.body.appendChild(overlay);
 
     if (editing) {
-
       FIELDS.forEach(name => {
-
         const input = form.elements.namedItem(name);
 
-        if (input && project[name] !== null && project[name] !== undefined) {
+        if (
+          input &&
+          project[name] !== null &&
+          project[name] !== undefined
+        ) {
           input.value = project[name];
         }
       });
 
     } else {
-
       form.elements.namedItem('status').value = 'draft';
       form.elements.namedItem('currency').value = 'XAF';
     }
@@ -1137,40 +1123,38 @@
     });
 
     form.addEventListener('submit', async event => {
-
       event.preventDefault();
 
       save.disabled = true;
       save.textContent = 'Enregistrement...';
 
       try {
-
         const formData = new FormData(form);
-
         const payload = {};
 
         FIELDS.forEach(name => {
-
-          if (name === 'id' ||
-              name === 'organization_id' ||
-              name === 'created_by' ||
-              name === 'created_at' ||
-              name === 'updated_at') {
+          if (
+            name === 'id' ||
+            name === 'organization_id' ||
+            name === 'created_by' ||
+            name === 'created_at' ||
+            name === 'updated_at'
+          ) {
             return;
           }
 
           const value = formData.get(name);
 
-          if (name === 'budget_amount' ||
-              name === 'latitude' ||
-              name === 'longitude') {
-
+          if (
+            name === 'budget_amount' ||
+            name === 'latitude' ||
+            name === 'longitude'
+          ) {
             payload[name] = value === ''
               ? null
               : Number(value);
 
           } else {
-
             payload[name] = value === ''
               ? null
               : String(value).trim();
@@ -1194,15 +1178,31 @@
         }
 
         if (
+          payload.budget_amount !== null &&
+          (!Number.isFinite(payload.budget_amount) ||
+            payload.budget_amount < 0)
+        ) {
+          throw new Error('Le budget prévisionnel est invalide.');
+        }
+
+        if (
           payload.latitude !== null &&
-          (payload.latitude < -90 || payload.latitude > 90)
+          (
+            !Number.isFinite(payload.latitude) ||
+            payload.latitude < -90 ||
+            payload.latitude > 90
+          )
         ) {
           throw new Error('Latitude GPS invalide.');
         }
 
         if (
           payload.longitude !== null &&
-          (payload.longitude < -180 || payload.longitude > 180)
+          (
+            !Number.isFinite(payload.longitude) ||
+            payload.longitude < -180 ||
+            payload.longitude > 180
+          )
         ) {
           throw new Error('Longitude GPS invalide.');
         }
@@ -1210,7 +1210,6 @@
         const client = getSupabase();
 
         if (editing) {
-
           payload.updated_at = new Date().toISOString();
 
           const { error } = await client
@@ -1224,17 +1223,19 @@
           notify('Projet modifié avec succès.');
 
         } else {
-
           const { data: authData, error: authError } =
             await client.auth.getUser();
 
           if (authError) throw authError;
 
-          payload.organization_id = getOrganizationId();
+          if (!authData || !authData.user) {
+            throw new Error(
+              'Votre session est expirée. Veuillez vous reconnecter.'
+            );
+          }
 
-          payload.created_by = authData.user
-            ? authData.user.id
-            : null;
+          payload.organization_id = getOrganizationId();
+          payload.created_by = authData.user.id;
 
           const { error } = await client
             .from(TABLE)
@@ -1250,7 +1251,6 @@
         await renderProjects(currentContainer);
 
       } catch (error) {
-
         console.error(
           '[U-MEAL PRO] Enregistrement du projet :',
           error
@@ -1275,7 +1275,6 @@
      ============================================================ */
 
   function detailItem(label, value) {
-
     return h(
       'div',
       { className: 'up-detail-item' },
@@ -1295,7 +1294,6 @@
   }
 
   function showProjectDetails(project) {
-
     const overlay = h('div', {
       className: 'up-overlay'
     });
@@ -1326,6 +1324,8 @@
 
     const details = [
       ['Code', project.code],
+      ['Bailleur de fonds', project.donor],
+      ['Référence de financement', project.funding_reference],
       ['Secteur', project.sector],
       ['Date de début', formatDate(project.start_date)],
       ['Date de fin', formatDate(project.end_date)],
@@ -1338,9 +1338,12 @@
       ['Localité', project.locality],
       ['Latitude', project.latitude],
       ['Longitude', project.longitude],
-      ['Créé le', project.created_at
-        ? new Date(project.created_at).toLocaleDateString('fr-FR')
-        : null]
+      [
+        'Créé le',
+        project.created_at
+          ? new Date(project.created_at).toLocaleDateString('fr-FR')
+          : null
+      ]
     ];
 
     details.forEach(([label, value]) => {
@@ -1367,7 +1370,6 @@
     });
 
     if (state.canManage && project.status !== 'archived') {
-
       actions.appendChild(
         h('button', {
           type: 'button',
@@ -1389,7 +1391,6 @@
     );
 
     modal.appendChild(actions);
-
     overlay.appendChild(modal);
 
     overlay.addEventListener('click', event => {
@@ -1404,7 +1405,6 @@
      ============================================================ */
 
   async function archiveProject(project) {
-
     if (!state.canManage) {
       notify('Permission insuffisante.', 'warning');
       return;
@@ -1423,7 +1423,6 @@
     if (!confirmed) return;
 
     try {
-
       const client = getSupabase();
 
       const { error } = await client
@@ -1442,7 +1441,6 @@
       await renderProjects(currentContainer);
 
     } catch (error) {
-
       console.error(
         '[U-MEAL PRO] Archivage :',
         error
@@ -1460,10 +1458,11 @@
      ============================================================ */
 
   function exportProjects() {
-
     const columns = [
       ['name', 'Nom du projet'],
       ['code', 'Code'],
+      ['donor', 'Bailleur de fonds'],
+      ['funding_reference', 'Référence de financement'],
       ['sector', 'Secteur'],
       ['status', 'Statut'],
       ['start_date', 'Date de début'],
@@ -1484,7 +1483,6 @@
     ];
 
     filteredProjects().forEach(project => {
-
       lines.push(
         columns
           .map(([key]) => escapeCSV(
@@ -1525,9 +1523,7 @@
      ============================================================ */
 
   function filteredProjects() {
-
     return state.projects.filter(project => {
-
       if (
         state.statusFilter !== 'all' &&
         project.status !== state.statusFilter
@@ -1543,10 +1539,11 @@
       }
 
       if (state.search) {
-
         const searchable = [
           project.name,
           project.code,
+          project.donor,
+          project.funding_reference,
           project.sector,
           project.description,
           project.objective,
@@ -1572,7 +1569,6 @@
      ============================================================ */
 
   function createStat(label, value, description) {
-
     return h(
       'div',
       { className: 'up-stat' },
@@ -1598,7 +1594,6 @@
   }
 
   function renderStats() {
-
     const projects = state.projects;
 
     const active = projects.filter(
@@ -1612,6 +1607,13 @@
     const planned = projects.filter(
       p => p.status === 'planned'
     ).length;
+
+    const donors = new Set(
+      projects
+        .map(p => (p.donor || '').trim())
+        .filter(Boolean)
+        .map(name => name.toLowerCase())
+    ).size;
 
     const totalBudget = projects
       .filter(p => p.budget_amount !== null)
@@ -1646,6 +1648,12 @@
       ),
 
       createStat(
+        'Bailleurs de fonds',
+        donors,
+        'Bailleurs distincts enregistrés'
+      ),
+
+      createStat(
         'Budget cumulé',
         formatNumber(totalBudget),
         'Attention : vérifier les devises avant agrégation'
@@ -1658,7 +1666,6 @@
      ============================================================ */
 
   function renderTable() {
-
     const wrapper = h('div', {
       className: 'up-table-wrap'
     });
@@ -1666,7 +1673,6 @@
     const projects = filteredProjects();
 
     if (!projects.length) {
-
       wrapper.appendChild(
         h(
           'div',
@@ -1685,11 +1691,11 @@
     });
 
     const head = h('thead');
-
     const header = h('tr');
 
     [
       'Projet',
+      'Bailleur',
       'Secteur',
       'Début',
       'Fin',
@@ -1705,7 +1711,6 @@
     const body = h('tbody');
 
     projects.forEach(project => {
-
       const row = h('tr');
 
       const nameCell = h('td');
@@ -1726,7 +1731,21 @@
         )
       );
 
+      if (project.funding_reference) {
+        nameCell.appendChild(
+          h(
+            'div',
+            { className: 'up-project-code' },
+            'Réf. : ' + project.funding_reference
+          )
+        );
+      }
+
       row.appendChild(nameCell);
+
+      row.appendChild(
+        h('td', null, project.donor || '—')
+      );
 
       row.appendChild(
         h('td', null, project.sector || '—')
@@ -1775,7 +1794,6 @@
       );
 
       if (state.canManage && project.status !== 'archived') {
-
         actions.appendChild(
           h('button', {
             type: 'button',
@@ -1801,7 +1819,6 @@
     });
 
     table.append(head, body);
-
     wrapper.appendChild(table);
 
     return wrapper;
@@ -1814,7 +1831,6 @@
   let currentContainer = null;
 
   async function renderProjects(container) {
-
     currentContainer = container;
 
     if (!container) return;
@@ -1830,7 +1846,6 @@
     const organization = getOrganization();
 
     if (!organization || !organization.id) {
-
       page.appendChild(
         h('div', {
           className: 'up-card'
@@ -1843,7 +1858,6 @@
       );
 
       container.appendChild(page);
-
       return;
     }
 
@@ -1858,13 +1872,11 @@
     container.appendChild(page);
 
     try {
-
       await loadProjects();
 
       state.canManage = await checkPermissions();
 
     } catch (error) {
-
       console.error(
         '[U-MEAL PRO] Chargement des projets :',
         error
@@ -1889,12 +1901,10 @@
       );
 
       state.loading = false;
-
       return;
     }
 
     state.loading = false;
-
     page.replaceChildren();
 
     /* EN-TETE */
@@ -1937,7 +1947,6 @@
     );
 
     if (state.canManage) {
-
       actions.appendChild(
         h('button', {
           type: 'button',
@@ -1948,7 +1957,6 @@
     }
 
     header.append(title, actions);
-
     page.appendChild(header);
 
     /* ETAT DE CONNEXION */
@@ -1986,7 +1994,8 @@
     const search = h('input', {
       type: 'search',
       className: 'up-input',
-      placeholder: 'Rechercher un projet, un code, une localité...'
+      placeholder:
+        'Rechercher un projet, un code, un bailleur, une référence...'
     });
 
     search.value = state.search;
@@ -2000,7 +2009,6 @@
     );
 
     STATUSES.forEach(item => {
-
       status.appendChild(
         h('option', {
           value: item.value
@@ -2019,7 +2027,6 @@
     );
 
     SECTORS.forEach(item => {
-
       sector.appendChild(
         h('option', { value: item }, item)
       );
@@ -2028,7 +2035,6 @@
     sector.value = state.sectorFilter;
 
     filters.append(search, status, sector);
-
     card.appendChild(filters);
 
     const count = h('p', {
@@ -2042,7 +2048,6 @@
     const tableContainer = h('div');
 
     function refreshResults() {
-
       count.textContent =
         filteredProjects().length +
         ' projet(s) affiché(s) sur ' +
@@ -2077,7 +2082,6 @@
     /* INFORMATIONS SUR LES DROITS */
 
     if (!state.canManage) {
-
       page.appendChild(
         h('div', {
           className: 'up-card'
