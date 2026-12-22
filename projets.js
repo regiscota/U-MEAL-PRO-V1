@@ -1,15 +1,19 @@
 
+
 /* ============================================================
    U-MEAL PRO
    MODULE COMPLET DE GESTION DES PROJETS
-   Version 2.1.0
+   Version 2.2.0
 
-   NOUVEAUTES V2.1.0
-   - Gestion du bailleur de fonds
-   - Référence de financement / convention
+   NOUVEAUTES V2.2.0
+   - Gestion multi-bailleurs par projet
+   - Référentiel des bailleurs par organisation
+   - Plusieurs financements pour un même projet
+   - Montant, devise et période par financement
+   - Référence de convention par financement
+   - Conservation des anciens champs donor et funding_reference
    - Recherche par bailleur et référence
-   - Affichage dans les détails
-   - Export CSV enrichi
+   - Détails et export CSV enrichis
 
    FONCTIONNALITES CONSERVEES
    - Tableau de bord des projets
@@ -19,19 +23,16 @@
    - Recherche multicritère
    - Filtres par secteur et statut
    - Budgets et devises
-   - Localisation administrative
-   - Coordonnées GPS
+   - Localisation administrative et GPS
    - Export CSV
    - Isolation par organisation
    - Contrôle des permissions
    - Cache local pour consultation hors connexion
 
-   BASE DE DONNEES
+   TABLES
    public.projects
-
-   COLONNES SUPPLEMENTAIRES
-   donor TEXT
-   funding_reference TEXT
+   public.donors
+   public.project_donors
 
    COMPATIBILITE
    - Supabase Auth
@@ -53,8 +54,10 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   const TABLE = 'projects';
+  const DONORS_TABLE = 'donors';
+  const FUNDINGS_TABLE = 'project_donors';
   const CACHE_PREFIX = 'umeal_projects_cache_';
 
   const STATUSES = [
@@ -122,6 +125,8 @@
 
   let state = {
     projects: [],
+    donors: [],
+    fundings: [],
     organization: null,
     canManage: false,
     online: navigator.onLine,
@@ -131,6 +136,8 @@
     loading: false,
     error: null
   };
+
+  let currentContainer = null;
 
   /* ============================================================
      1. OUTILS GENERAUX
@@ -201,16 +208,13 @@
   }
 
   function getOrganization() {
-    if (typeof UM.organization !== 'function') {
-      return null;
-    }
-
-    return UM.organization();
+    return typeof UM.organization === 'function'
+      ? UM.organization()
+      : null;
   }
 
   function getOrganizationId() {
     const organization = getOrganization();
-
     return organization && organization.id
       ? organization.id
       : null;
@@ -247,21 +251,18 @@
 
     const date = new Date(value + 'T00:00:00');
 
-    if (Number.isNaN(date.getTime())) {
-      return value;
-    }
+    if (Number.isNaN(date.getTime())) return value;
 
     return new Intl.DateTimeFormat('fr-FR').format(date);
   }
 
   function statusLabel(status) {
     const item = STATUSES.find(item => item.value === status);
-
     return item ? item.label : status || 'Non défini';
   }
 
   function statusClass(status) {
-    const classes = {
+    return {
       draft: 'draft',
       planned: 'planned',
       ongoing: 'ongoing',
@@ -269,9 +270,7 @@
       suspended: 'suspended',
       cancelled: 'cancelled',
       archived: 'archived'
-    };
-
-    return classes[status] || 'draft';
+    }[status] || 'draft';
   }
 
   function safeText(value) {
@@ -281,8 +280,34 @@
   }
 
   function cacheKey() {
-    const orgId = getOrganizationId();
-    return CACHE_PREFIX + orgId;
+    return CACHE_PREFIX + getOrganizationId();
+  }
+
+  function getProjectFundings(projectId) {
+    return state.fundings.filter(
+      item => item.project_id === projectId
+    );
+  }
+
+  function getDonorName(donorId) {
+    const donor = state.donors.find(
+      item => item.id === donorId
+    );
+
+    return donor ? donor.name : 'Bailleur inconnu';
+  }
+
+  function getProjectDonorNames(project) {
+    const fundings = getProjectFundings(project.id);
+
+    if (fundings.length) {
+      return fundings
+        .map(item => getDonorName(item.donor_id))
+        .filter(Boolean)
+        .join(', ');
+    }
+
+    return project.donor || '—';
   }
 
   /* ============================================================
@@ -290,424 +315,262 @@
      ============================================================ */
 
   function installStyles() {
-    if (document.getElementById('umeal-projects-style')) {
-      return;
-    }
+    if (document.getElementById('umeal-projects-style')) return;
 
     const style = h('style', {
       id: 'umeal-projects-style'
     });
 
     style.textContent = `
-
       .umeal-projects {
-        width: 100%;
-        color: #303030;
-        font-family: inherit;
+        width:100%;
+        color:#303030;
+        font-family:inherit;
       }
-
-      .umeal-projects * {
-        box-sizing: border-box;
-      }
-
+      .umeal-projects * { box-sizing:border-box; }
       .up-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 15px;
-        flex-wrap: wrap;
-        margin-bottom: 22px;
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        gap:15px;
+        flex-wrap:wrap;
+        margin-bottom:22px;
       }
-
       .up-title {
-        color: #356B35;
-        font-size: 25px;
-        font-weight: 750;
-        margin: 0;
+        color:#356B35;
+        font-size:25px;
+        font-weight:750;
+        margin:0;
       }
-
       .up-description {
-        color: #777;
-        font-size: 14px;
-        margin-top: 7px;
+        color:#777;
+        font-size:14px;
+        margin-top:7px;
       }
-
       .up-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 9px;
+        display:flex;
+        flex-wrap:wrap;
+        gap:9px;
       }
-
       .up-btn {
-        border: none;
-        border-radius: 8px;
-        padding: 11px 15px;
-        font-size: 13px;
-        font-weight: 650;
-        cursor: pointer;
-        transition: .2s;
+        border:none;
+        border-radius:8px;
+        padding:11px 15px;
+        font-size:13px;
+        font-weight:650;
+        cursor:pointer;
+        transition:.2s;
       }
-
       .up-btn:disabled {
-        opacity: .55;
-        cursor: not-allowed;
+        opacity:.55;
+        cursor:not-allowed;
       }
-
-      .up-primary {
-        background: #356B35;
-        color: #fff;
-      }
-
-      .up-primary:hover {
-        background: #285528;
-      }
-
-      .up-secondary {
-        background: #f0f3f0;
-        color: #356B35;
-      }
-
-      .up-brown {
-        background: #79502F;
-        color: white;
-      }
-
-      .up-burgundy {
-        background: #713C45;
-        color: white;
-      }
-
+      .up-primary { background:#356B35;color:#fff; }
+      .up-primary:hover { background:#285528; }
+      .up-secondary { background:#f0f3f0;color:#356B35; }
+      .up-brown { background:#79502F;color:white; }
+      .up-burgundy { background:#713C45;color:white; }
       .up-stats {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(160px, 1fr));
-        gap: 13px;
-        margin-bottom: 22px;
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+        gap:13px;
+        margin-bottom:22px;
       }
-
       .up-stat {
-        background: white;
-        border: 1px solid #e8e8e8;
-        border-left: 4px solid #356B35;
-        border-radius: 10px;
-        padding: 16px;
-        box-shadow: 0 2px 7px rgba(0,0,0,.035);
+        background:white;
+        border:1px solid #e8e8e8;
+        border-left:4px solid #356B35;
+        border-radius:10px;
+        padding:16px;
+        box-shadow:0 2px 7px rgba(0,0,0,.035);
       }
-
-      .up-stat-label {
-        font-size: 12px;
-        color: #777;
-      }
-
+      .up-stat-label { font-size:12px;color:#777; }
       .up-stat-value {
-        color: #356B35;
-        font-size: 25px;
-        font-weight: 750;
-        margin-top: 8px;
+        color:#356B35;
+        font-size:25px;
+        font-weight:750;
+        margin-top:8px;
       }
-
-      .up-stat-small {
-        color: #888;
-        font-size: 11px;
-        margin-top: 5px;
-      }
-
+      .up-stat-small { color:#888;font-size:11px;margin-top:5px; }
       .up-card {
-        background: white;
-        border: 1px solid #e8e8e8;
-        border-radius: 11px;
-        padding: 18px;
-        margin-bottom: 18px;
-        box-shadow: 0 2px 8px rgba(0,0,0,.035);
+        background:white;
+        border:1px solid #e8e8e8;
+        border-radius:11px;
+        padding:18px;
+        margin-bottom:18px;
+        box-shadow:0 2px 8px rgba(0,0,0,.035);
       }
-
-      .up-card h3 {
-        color: #356B35;
-        font-size: 16px;
-        margin: 0 0 15px;
-      }
-
+      .up-card h3 { color:#356B35;font-size:16px;margin:0 0 15px; }
       .up-filters {
-        display: grid;
-        grid-template-columns:
-          minmax(180px, 2fr)
-          repeat(2, minmax(140px, 1fr));
-        gap: 10px;
-        margin-bottom: 17px;
+        display:grid;
+        grid-template-columns:minmax(180px,2fr) repeat(2,minmax(140px,1fr));
+        gap:10px;
+        margin-bottom:17px;
       }
-
-      .up-input,
-      .up-select,
-      .up-textarea {
-        width: 100%;
-        border: 1px solid #d9d9d9;
-        border-radius: 7px;
-        padding: 11px;
-        font-size: 13px;
-        background: white;
-        color: #333;
+      .up-input,.up-select,.up-textarea {
+        width:100%;
+        border:1px solid #d9d9d9;
+        border-radius:7px;
+        padding:11px;
+        font-size:13px;
+        background:white;
+        color:#333;
       }
-
-      .up-textarea {
-        min-height: 90px;
-        resize: vertical;
+      .up-textarea { min-height:90px;resize:vertical; }
+      .up-input:focus,.up-select:focus,.up-textarea:focus {
+        outline:2px solid rgba(53,107,53,.15);
+        border-color:#356B35;
       }
-
-      .up-input:focus,
-      .up-select:focus,
-      .up-textarea:focus {
-        outline: 2px solid rgba(53,107,53,.15);
-        border-color: #356B35;
-      }
-
-      .up-table-wrap {
-        width: 100%;
-        overflow-x: auto;
-      }
-
+      .up-table-wrap { width:100%;overflow-x:auto; }
       .up-table {
-        width: 100%;
-        min-width: 900px;
-        border-collapse: collapse;
-        font-size: 12px;
+        width:100%;
+        min-width:900px;
+        border-collapse:collapse;
+        font-size:12px;
       }
-
       .up-table th {
-        padding: 12px;
-        background: #356B35;
-        color: white;
-        text-align: left;
-        white-space: nowrap;
+        padding:12px;
+        background:#356B35;
+        color:white;
+        text-align:left;
+        white-space:nowrap;
       }
-
       .up-table td {
-        padding: 12px;
-        border-bottom: 1px solid #eee;
-        vertical-align: middle;
+        padding:12px;
+        border-bottom:1px solid #eee;
+        vertical-align:middle;
       }
-
-      .up-table tr:hover td {
-        background: #f7faf7;
-      }
-
-      .up-project-name {
-        font-weight: 700;
-        color: #356B35;
-      }
-
-      .up-project-code {
-        color: #888;
-        font-size: 11px;
-        margin-top: 4px;
-      }
-
+      .up-table tr:hover td { background:#f7faf7; }
+      .up-project-name { font-weight:700;color:#356B35; }
+      .up-project-code { color:#888;font-size:11px;margin-top:4px; }
       .up-badge {
-        display: inline-block;
-        padding: 5px 9px;
-        border-radius: 20px;
-        font-size: 10px;
-        font-weight: 700;
-        white-space: nowrap;
+        display:inline-block;
+        padding:5px 9px;
+        border-radius:20px;
+        font-size:10px;
+        font-weight:700;
+        white-space:nowrap;
       }
-
-      .up-badge.ongoing {
-        background: #e4f3e5;
-        color: #28622c;
+      .up-badge.ongoing { background:#e4f3e5;color:#28622c; }
+      .up-badge.completed { background:#dcecf9;color:#24547a; }
+      .up-badge.planned { background:#fff1d9;color:#875d15; }
+      .up-badge.draft { background:#eee;color:#666; }
+      .up-badge.suspended { background:#fce7e7;color:#9b3030; }
+      .up-badge.cancelled,.up-badge.archived {
+        background:#eee1e4;color:#713C45;
       }
-
-      .up-badge.completed {
-        background: #dcecf9;
-        color: #24547a;
-      }
-
-      .up-badge.planned {
-        background: #fff1d9;
-        color: #875d15;
-      }
-
-      .up-badge.draft {
-        background: #eee;
-        color: #666;
-      }
-
-      .up-badge.suspended {
-        background: #fce7e7;
-        color: #9b3030;
-      }
-
-      .up-badge.cancelled,
-      .up-badge.archived {
-        background: #eee1e4;
-        color: #713C45;
-      }
-
-      .up-row-actions {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-
+      .up-row-actions { display:flex;gap:6px;flex-wrap:wrap; }
       .up-mini-btn {
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        background: white;
-        color: #444;
-        padding: 7px 9px;
-        font-size: 11px;
-        cursor: pointer;
+        border:1px solid #ddd;
+        border-radius:6px;
+        background:white;
+        color:#444;
+        padding:7px 9px;
+        font-size:11px;
+        cursor:pointer;
       }
-
-      .up-mini-btn:hover {
-        border-color: #356B35;
-        color: #356B35;
-      }
-
-      .up-empty {
-        text-align: center;
-        color: #777;
-        padding: 30px 15px;
-      }
-
+      .up-mini-btn:hover { border-color:#356B35;color:#356B35; }
+      .up-empty { text-align:center;color:#777;padding:30px 15px; }
       .up-online {
-        padding: 10px 13px;
-        border-radius: 7px;
-        font-size: 12px;
-        margin-bottom: 15px;
+        padding:10px 13px;
+        border-radius:7px;
+        font-size:12px;
+        margin-bottom:15px;
       }
-
-      .up-online.online {
-        background: #e9f5e9;
-        color: #356B35;
-      }
-
-      .up-online.offline {
-        background: #fff0df;
-        color: #895a1e;
-      }
-
+      .up-online.online { background:#e9f5e9;color:#356B35; }
+      .up-online.offline { background:#fff0df;color:#895a1e; }
       .up-overlay {
-        position: fixed;
-        inset: 0;
-        z-index: 99999;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        padding: 15px;
-        background: rgba(0,0,0,.55);
+        position:fixed;
+        inset:0;
+        z-index:99999;
+        display:flex;
+        justify-content:center;
+        align-items:center;
+        padding:15px;
+        background:rgba(0,0,0,.55);
       }
-
       .up-modal {
-        background: white;
-        width: 100%;
-        max-width: 850px;
-        max-height: 92vh;
-        overflow-y: auto;
-        border-radius: 13px;
-        padding: 22px;
-        box-shadow: 0 12px 40px rgba(0,0,0,.2);
+        background:white;
+        width:100%;
+        max-width:900px;
+        max-height:92vh;
+        overflow-y:auto;
+        border-radius:13px;
+        padding:22px;
+        box-shadow:0 12px 40px rgba(0,0,0,.2);
       }
-
-      .up-modal h3 {
-        color: #356B35;
-        margin: 0 0 18px;
-        font-size: 19px;
-      }
-
+      .up-modal h3 { color:#356B35;margin:0 0 18px;font-size:19px; }
       .up-form-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0,1fr));
-        gap: 14px;
+        display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:14px;
       }
-
-      .up-field {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-
-      .up-field.full {
-        grid-column: 1 / -1;
-      }
-
-      .up-field label {
-        color: #555;
-        font-size: 12px;
-        font-weight: 650;
-      }
-
-      .up-required {
-        color: #b42c36;
-      }
-
+      .up-field { display:flex;flex-direction:column;gap:6px; }
+      .up-field.full { grid-column:1/-1; }
+      .up-field label { color:#555;font-size:12px;font-weight:650; }
+      .up-required { color:#b42c36; }
       .up-modal-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 9px;
-        flex-wrap: wrap;
-        margin-top: 22px;
+        display:flex;
+        justify-content:flex-end;
+        gap:9px;
+        flex-wrap:wrap;
+        margin-top:22px;
       }
-
       .up-detail-grid {
-        display: grid;
-        grid-template-columns: repeat(2,minmax(0,1fr));
-        gap: 13px;
+        display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:13px;
       }
-
       .up-detail-item {
-        background: #f8faf8;
-        padding: 12px;
-        border-radius: 7px;
-        overflow-wrap: anywhere;
+        background:#f8faf8;
+        padding:12px;
+        border-radius:7px;
+        overflow-wrap:anywhere;
       }
-
       .up-detail-label {
-        display: block;
-        color: #888;
-        font-size: 11px;
-        margin-bottom: 6px;
+        display:block;color:#888;font-size:11px;margin-bottom:6px;
       }
-
-      .up-detail-value {
-        font-size: 13px;
-        font-weight: 600;
+      .up-detail-value { font-size:13px;font-weight:600; }
+      .up-funding-box {
+        border:1px solid #e2e9e2;
+        border-radius:9px;
+        padding:13px;
+        margin-top:10px;
+        background:#fbfdfb;
       }
-
-      .up-progress {
-        height: 7px;
-        background: #eee;
-        border-radius: 10px;
-        overflow: hidden;
-        margin-top: 10px;
+      .up-funding-header {
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        gap:8px;
+        margin-bottom:10px;
       }
-
-      .up-progress-bar {
-        height: 100%;
-        background: #356B35;
+      .up-funding-title { color:#356B35;font-weight:700;font-size:13px; }
+      .up-funding-grid {
+        display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:10px;
       }
-
+      .up-funding-grid .up-field label { font-size:11px; }
+      .up-section-title {
+        grid-column:1/-1;
+        color:#356B35;
+        font-size:14px;
+        font-weight:750;
+        border-bottom:1px solid #e8eee8;
+        padding-bottom:8px;
+        margin-top:8px;
+      }
+      .up-help { color:#777;font-size:11px;line-height:1.5; }
       @media(max-width:650px) {
-        .up-filters {
-          grid-template-columns: 1fr;
+        .up-filters,.up-form-grid,.up-detail-grid,.up-funding-grid {
+          grid-template-columns:1fr;
         }
-
-        .up-form-grid,
-        .up-detail-grid {
-          grid-template-columns: 1fr;
-        }
-
-        .up-title {
-          font-size: 21px;
-        }
-
-        .up-modal {
-          padding: 16px;
-        }
-
-        .up-header {
-          align-items: flex-start;
-        }
+        .up-title { font-size:21px; }
+        .up-modal { padding:16px; }
+        .up-header { align-items:flex-start; }
+        .up-field.full,.up-section-title { grid-column:auto; }
       }
-
     `;
 
     document.head.appendChild(style);
@@ -734,21 +597,15 @@
       return false;
     }
 
-    const userId = authData.user.id;
-
     const { data, error } = await client
       .from('organization_members')
       .select('role')
       .eq('organization_id', orgId)
-      .eq('user_id', userId)
+      .eq('user_id', authData.user.id)
       .maybeSingle();
 
     if (error) {
-      console.warn(
-        '[U-MEAL PRO] Vérification des droits :',
-        error.message
-      );
-
+      console.warn('[U-MEAL PRO] Vérification des droits :', error.message);
       return false;
     }
 
@@ -756,7 +613,7 @@
   }
 
   /* ============================================================
-     4. NORMALISATION DES DONNEES
+     4. NORMALISATION
      ============================================================ */
 
   function normalizeProject(project) {
@@ -787,17 +644,13 @@
         })
       );
     } catch (error) {
-      console.warn(
-        '[U-MEAL PRO] Cache local indisponible.',
-        error
-      );
+      console.warn('[U-MEAL PRO] Cache local indisponible.', error);
     }
   }
 
   function readCache() {
     try {
       const raw = localStorage.getItem(cacheKey());
-
       if (!raw) return null;
 
       const parsed = JSON.parse(raw);
@@ -805,14 +658,13 @@
       return Array.isArray(parsed.projects)
         ? parsed.projects
         : null;
-
     } catch (_) {
       return null;
     }
   }
 
   /* ============================================================
-     6. CHARGEMENT DES PROJETS
+     6. CHARGEMENT DES PROJETS ET BAILLEURS
      ============================================================ */
 
   async function loadProjects() {
@@ -865,29 +717,73 @@
 
     saveCache(state.projects);
 
+    // Les données complémentaires sont chargées séparément.
+    // Leur absence ne doit pas empêcher la consultation des projets.
+
+    await loadDonors();
+    await loadFundings();
+
     return state.projects;
   }
 
+  async function loadDonors() {
+    const client = getSupabase();
+    const orgId = getOrganizationId();
+
+    const { data, error } = await client
+      .from(DONORS_TABLE)
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('name', { ascending: true });
+
+    if (error) {
+      console.warn('[U-MEAL PRO] Chargement des bailleurs :', error.message);
+      state.donors = [];
+      return [];
+    }
+
+    state.donors = data || [];
+    return state.donors;
+  }
+
+  async function loadFundings() {
+    const client = getSupabase();
+    const orgId = getOrganizationId();
+
+    const { data, error } = await client
+      .from(FUNDINGS_TABLE)
+      .select('*')
+      .eq('organization_id', orgId);
+
+    if (error) {
+      console.warn('[U-MEAL PRO] Chargement des financements :', error.message);
+      state.fundings = [];
+      return [];
+    }
+
+    state.fundings = data || [];
+    return state.fundings;
+  }
+
   /* ============================================================
-     7. FORMULAIRE
+     7. CHAMPS DE FORMULAIRE
      ============================================================ */
 
   function field(label, name, options = {}) {
     const wrapper = h('div', {
-      className: 'up-field ' +
-        (options.full ? 'full' : '')
+      className: 'up-field ' + (options.full ? 'full' : '')
     });
 
-    const labelNode = h(
-      'label',
-      { htmlFor: 'up-' + name },
-      label,
-      options.required
-        ? h('span', { className: 'up-required' }, ' *')
-        : null
+    wrapper.appendChild(
+      h(
+        'label',
+        { htmlFor: 'up-' + name },
+        label,
+        options.required
+          ? h('span', { className: 'up-required' }, ' *')
+          : null
+      )
     );
-
-    wrapper.appendChild(labelNode);
 
     let input;
 
@@ -899,7 +795,6 @@
         required: Boolean(options.required),
         rows: options.rows || 3
       });
-
     } else if (options.type === 'select') {
       input = h('select', {
         id: 'up-' + name,
@@ -913,19 +808,11 @@
       );
 
       (options.options || []).forEach(option => {
-        const value = typeof option === 'string'
-          ? option
-          : option.value;
+        const value = typeof option === 'string' ? option : option.value;
+        const text = typeof option === 'string' ? option : option.label;
 
-        const text = typeof option === 'string'
-          ? option
-          : option.label;
-
-        input.appendChild(
-          h('option', { value }, text)
-        );
+        input.appendChild(h('option', { value }, text));
       });
-
     } else {
       input = h('input', {
         id: 'up-' + name,
@@ -940,16 +827,339 @@
     }
 
     wrapper.appendChild(input);
-
     return wrapper;
   }
 
-  function openProjectForm(project = null) {
-    if (!state.canManage) {
-      notify(
-        'Vous ne disposez pas des droits nécessaires.',
-        'warning'
+  /* ============================================================
+     8. GESTION DU REFERENTIEL DES BAILLEURS
+     ============================================================ */
+
+  async function createDonor(name) {
+    const cleanName = String(name || '').trim();
+
+    if (!cleanName) {
+      throw new Error('Le nom du bailleur est obligatoire.');
+    }
+
+    const existing = state.donors.find(
+      donor => donor.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+
+    if (existing) return existing;
+
+    const client = getSupabase();
+
+    const { data: authData, error: authError } =
+      await client.auth.getUser();
+
+    if (authError) throw authError;
+
+    if (!authData || !authData.user) {
+      throw new Error('Session utilisateur expirée.');
+    }
+
+    const payload = {
+      organization_id: getOrganizationId(),
+      name: cleanName,
+      created_by: authData.user.id,
+      status: 'active'
+    };
+
+    const { data, error } = await client
+      .from(DONORS_TABLE)
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (error) throw error;
+
+    state.donors.push(data);
+    state.donors.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+
+    return data;
+  }
+
+  /* ============================================================
+     9. LIGNES DE FINANCEMENT
+     ============================================================ */
+
+  function createFundingRow(funding = null) {
+    const box = h('div', {
+      className: 'up-funding-box'
+    });
+
+    const header = h('div', {
+      className: 'up-funding-header'
+    });
+
+    header.appendChild(
+      h('span', { className: 'up-funding-title' }, 'Bailleur et financement')
+    );
+
+    const remove = h('button', {
+      type: 'button',
+      className: 'up-mini-btn'
+    }, 'Retirer');
+
+    header.appendChild(remove);
+    box.appendChild(header);
+
+    const grid = h('div', {
+      className: 'up-funding-grid'
+    });
+
+    const donorField = h('div', { className: 'up-field' });
+    donorField.appendChild(h('label', null, 'Bailleur de fonds'));
+
+    const donorSelect = h('select', {
+      className: 'up-select',
+      dataset: { role: 'donor' }
+    });
+
+    donorSelect.appendChild(
+      h('option', { value: '' }, 'Sélectionner un bailleur...')
+    );
+
+    state.donors.forEach(donor => {
+      donorSelect.appendChild(
+        h('option', { value: donor.id }, donor.name)
       );
+    });
+
+    donorField.appendChild(donorSelect);
+    grid.appendChild(donorField);
+
+    const amountField = h('div', { className: 'up-field' });
+    amountField.appendChild(h('label', null, 'Montant du financement'));
+
+    const amount = h('input', {
+      type: 'number',
+      min: '0',
+      step: '0.01',
+      className: 'up-input',
+      placeholder: 'Montant',
+      dataset: { role: 'amount' }
+    });
+
+    amountField.appendChild(amount);
+    grid.appendChild(amountField);
+
+    const currencyField = h('div', { className: 'up-field' });
+    currencyField.appendChild(h('label', null, 'Devise'));
+
+    const currency = h('select', {
+      className: 'up-select',
+      dataset: { role: 'currency' }
+    });
+
+    CURRENCIES.forEach(code => {
+      currency.appendChild(h('option', { value: code }, code));
+    });
+
+    currencyField.appendChild(currency);
+    grid.appendChild(currencyField);
+
+    const referenceField = h('div', { className: 'up-field' });
+    referenceField.appendChild(h('label', null, 'Référence de financement'));
+
+    const reference = h('input', {
+      type: 'text',
+      className: 'up-input',
+      placeholder: 'Référence / convention',
+      dataset: { role: 'reference' }
+    });
+
+    referenceField.appendChild(reference);
+    grid.appendChild(referenceField);
+
+    const startField = h('div', { className: 'up-field' });
+    startField.appendChild(h('label', null, 'Début du financement'));
+
+    const start = h('input', {
+      type: 'date',
+      className: 'up-input',
+      dataset: { role: 'start' }
+    });
+
+    startField.appendChild(start);
+    grid.appendChild(startField);
+
+    const endField = h('div', { className: 'up-field' });
+    endField.appendChild(h('label', null, 'Fin du financement'));
+
+    const end = h('input', {
+      type: 'date',
+      className: 'up-input',
+      dataset: { role: 'end' }
+    });
+
+    endField.appendChild(end);
+    grid.appendChild(endField);
+
+    box.appendChild(grid);
+
+    if (funding) {
+      donorSelect.value = funding.donor_id || '';
+      amount.value = funding.funding_amount ?? '';
+      currency.value = funding.currency || 'XAF';
+      reference.value = funding.funding_reference || '';
+      start.value = funding.start_date || '';
+      end.value = funding.end_date || '';
+      box.dataset.fundingId = funding.id;
+    } else {
+      currency.value = 'XAF';
+    }
+
+    remove.addEventListener('click', () => box.remove());
+
+    return box;
+  }
+
+  function readFundingRows(container) {
+    return Array.from(
+      container.querySelectorAll('.up-funding-box')
+    ).map(box => {
+      const value = role => {
+        const input = box.querySelector('[data-role="' + role + '"]');
+        return input ? input.value.trim() : '';
+      };
+
+      return {
+        id: box.dataset.fundingId || null,
+        donor_id: value('donor'),
+        funding_amount: value('amount') === ''
+          ? null
+          : Number(value('amount')),
+        currency: value('currency') || 'XAF',
+        funding_reference: value('reference') || null,
+        start_date: value('start') || null,
+        end_date: value('end') || null
+      };
+    });
+  }
+
+  /* ============================================================
+     10. SYNCHRONISATION DES FINANCEMENTS
+     ============================================================ */
+
+  async function saveProjectFundings(projectId, rows) {
+    const client = getSupabase();
+    const orgId = getOrganizationId();
+
+    const validRows = rows.filter(row => row.donor_id);
+
+    const seenDonors = new Set();
+
+    for (const row of validRows) {
+      if (seenDonors.has(row.donor_id)) {
+        throw new Error(
+          'Un même bailleur ne peut pas être ajouté deux fois au même projet.'
+        );
+      }
+
+      seenDonors.add(row.donor_id);
+
+      if (
+        row.funding_amount !== null &&
+        (!Number.isFinite(row.funding_amount) || row.funding_amount < 0)
+      ) {
+        throw new Error('Un montant de financement est invalide.');
+      }
+
+      if (
+        row.start_date &&
+        row.end_date &&
+        row.end_date < row.start_date
+      ) {
+        throw new Error(
+          'La fin d’un financement ne peut pas précéder son début.'
+        );
+      }
+    }
+
+    const previous = getProjectFundings(projectId);
+    const retainedIds = [];
+
+    const { data: authData, error: authError } =
+      await client.auth.getUser();
+
+    if (authError) throw authError;
+
+    const userId = authData && authData.user
+      ? authData.user.id
+      : null;
+
+    for (const row of validRows) {
+      const payload = {
+        organization_id: orgId,
+        project_id: projectId,
+        donor_id: row.donor_id,
+        funding_amount: row.funding_amount,
+        currency: row.currency || 'XAF',
+        funding_reference: row.funding_reference,
+        start_date: row.start_date,
+        end_date: row.end_date
+      };
+
+      if (row.id) {
+        const old = previous.find(item => item.id === row.id);
+
+        if (!old) {
+          throw new Error(
+            'Un financement existant est introuvable. Rechargez le module.'
+          );
+        }
+
+        const { error } = await client
+          .from(FUNDINGS_TABLE)
+          .update(payload)
+          .eq('id', row.id)
+          .eq('organization_id', orgId)
+          .eq('project_id', projectId);
+
+        if (error) throw error;
+
+        retainedIds.push(row.id);
+      } else {
+        payload.created_by = userId;
+
+        const { data, error } = await client
+          .from(FUNDINGS_TABLE)
+          .insert(payload)
+          .select('id')
+          .single();
+
+        if (error) throw error;
+
+        retainedIds.push(data.id);
+      }
+    }
+
+    const removedIds = previous
+      .filter(item => !retainedIds.includes(item.id))
+      .map(item => item.id);
+
+    if (removedIds.length) {
+      const { error } = await client
+        .from(FUNDINGS_TABLE)
+        .delete()
+        .eq('organization_id', orgId)
+        .eq('project_id', projectId)
+        .in('id', removedIds);
+
+      if (error) throw error;
+    }
+
+    await loadFundings();
+  }
+
+  /* ============================================================
+     11. FORMULAIRE PROJET
+     ============================================================ */
+
+  async function openProjectForm(project = null) {
+    if (!state.canManage) {
+      notify('Vous ne disposez pas des droits nécessaires.', 'warning');
       return;
     }
 
@@ -963,29 +1173,38 @@
 
     const editing = Boolean(project);
 
-    const overlay = h('div', {
-      className: 'up-overlay'
-    });
+    try {
+      await loadDonors();
 
-    const modal = h('div', {
-      className: 'up-modal'
-    });
+      if (editing) {
+        await loadFundings();
+      }
+    } catch (error) {
+      notify(
+        error.message || 'Impossible de charger les bailleurs.',
+        'error'
+      );
+      return;
+    }
+
+    const overlay = h('div', { className: 'up-overlay' });
+    const modal = h('div', { className: 'up-modal' });
 
     modal.appendChild(
-      h(
-        'h3',
-        null,
-        editing
-          ? 'Modifier le projet'
-          : 'Créer un nouveau projet'
-      )
+      h('h3', null, editing ? 'Modifier le projet' : 'Créer un nouveau projet')
     );
 
-    const form = h('form', {
-      className: 'up-form-grid'
-    });
+    const form = h('form', { className: 'up-form-grid' });
+
+    const section = title => h(
+      'div',
+      { className: 'up-section-title' },
+      title
+    );
 
     const controls = [
+      section('Identification du projet'),
+
       field('Nom du projet', 'name', {
         required: true,
         full: true
@@ -993,26 +1212,14 @@
 
       field('Code du projet', 'code'),
 
-      field('Bailleur de fonds', 'donor', {
-        placeholder: 'Ex. : FAO, PAM, UNICEF, PNUD...'
-      }),
-
-      field('Référence de financement / convention', 'funding_reference', {
-        placeholder: 'Ex. : TCP/CAF/4001'
-      }),
-
       field('Secteur d’intervention', 'sector', {
         type: 'select',
         options: SECTORS
       }),
 
-      field('Date de début', 'start_date', {
-        type: 'date'
-      }),
+      field('Date de début', 'start_date', { type: 'date' }),
 
-      field('Date de fin', 'end_date', {
-        type: 'date'
-      }),
+      field('Date de fin', 'end_date', { type: 'date' }),
 
       field('Statut', 'status', {
         type: 'select',
@@ -1023,16 +1230,18 @@
         }))
       }),
 
-      field('Budget prévisionnel', 'budget_amount', {
+      field('Budget prévisionnel global', 'budget_amount', {
         type: 'number',
         min: 0,
         step: '0.01'
       }),
 
-      field('Devise', 'currency', {
+      field('Devise du budget global', 'currency', {
         type: 'select',
         options: CURRENCIES
       }),
+
+      section('Objectifs et description'),
 
       field('Objectif général', 'objective', {
         type: 'textarea',
@@ -1044,14 +1253,12 @@
         full: true
       }),
 
+      section('Localisation administrative'),
+
       field('Pays', 'country'),
-
       field('Région', 'region'),
-
       field('Préfecture', 'prefecture'),
-
       field('Sous-préfecture', 'sub_prefecture'),
-
       field('Localité', 'locality'),
 
       field('Description de la localisation', 'location_description', {
@@ -1072,6 +1279,101 @@
 
     controls.forEach(control => form.appendChild(control));
 
+    // Section multi-bailleurs.
+
+    form.appendChild(section('Bailleurs et financements'));
+
+    const fundingContainer = h('div', {
+      className: 'up-field full'
+    });
+
+    fundingContainer.appendChild(
+      h('p', {
+        className: 'up-help'
+      },
+        'Ajoutez un ou plusieurs bailleurs. Chaque ligne possède son propre montant, sa devise, sa référence et sa période de financement. Le budget global du projet reste indépendant.'
+      )
+    );
+
+    const fundingRows = h('div');
+
+    const existingFundings = editing
+      ? getProjectFundings(project.id)
+      : [];
+
+    if (existingFundings.length) {
+      existingFundings.forEach(item => {
+        fundingRows.appendChild(createFundingRow(item));
+      });
+    } else if (editing && project.donor) {
+      const legacyDonor = state.donors.find(
+        item => item.name.trim().toLowerCase() ===
+          project.donor.trim().toLowerCase()
+      );
+
+      if (legacyDonor) {
+        fundingRows.appendChild(createFundingRow({
+          donor_id: legacyDonor.id,
+          funding_reference: project.funding_reference,
+          currency: project.currency || 'XAF'
+        }));
+      }
+    }
+
+    fundingContainer.appendChild(fundingRows);
+
+    const fundingActions = h('div', {
+      style: {
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '8px',
+        marginTop: '10px'
+      }
+    });
+
+    const addFunding = h('button', {
+      type: 'button',
+      className: 'up-btn up-secondary'
+    }, '+ Ajouter un bailleur');
+
+    const addNewDonor = h('button', {
+      type: 'button',
+      className: 'up-btn up-brown'
+    }, '+ Créer un bailleur');
+
+    fundingActions.append(addFunding, addNewDonor);
+    fundingContainer.appendChild(fundingActions);
+
+    form.appendChild(fundingContainer);
+
+    addFunding.addEventListener('click', () => {
+      fundingRows.appendChild(createFundingRow());
+    });
+
+    addNewDonor.addEventListener('click', async () => {
+      const name = prompt('Nom du nouveau bailleur de fonds :');
+
+      if (!name || !name.trim()) return;
+
+      try {
+        const donor = await createDonor(name);
+
+        const row = createFundingRow({
+          donor_id: donor.id,
+          currency: 'XAF'
+        });
+
+        fundingRows.appendChild(row);
+
+        notify('Bailleur ajouté au référentiel.');
+      } catch (error) {
+        notify(
+          error.message || 'Impossible de créer le bailleur.',
+          'error'
+        );
+      }
+    });
+
     const actions = h('div', {
       className: 'up-modal-actions full'
     });
@@ -1091,7 +1393,6 @@
 
     modal.appendChild(form);
     overlay.appendChild(modal);
-
     document.body.appendChild(overlay);
 
     if (editing) {
@@ -1106,7 +1407,6 @@
           input.value = project[name];
         }
       });
-
     } else {
       form.elements.namedItem('status').value = 'draft';
       form.elements.namedItem('currency').value = 'XAF';
@@ -1134,11 +1434,13 @@
 
         FIELDS.forEach(name => {
           if (
-            name === 'id' ||
-            name === 'organization_id' ||
-            name === 'created_by' ||
-            name === 'created_at' ||
-            name === 'updated_at'
+            [
+              'id',
+              'organization_id',
+              'created_by',
+              'created_at',
+              'updated_at'
+            ].includes(name)
           ) {
             return;
           }
@@ -1146,14 +1448,9 @@
           const value = formData.get(name);
 
           if (
-            name === 'budget_amount' ||
-            name === 'latitude' ||
-            name === 'longitude'
+            ['budget_amount', 'latitude', 'longitude'].includes(name)
           ) {
-            payload[name] = value === ''
-              ? null
-              : Number(value);
-
+            payload[name] = value === '' ? null : Number(value);
           } else {
             payload[name] = value === ''
               ? null
@@ -1187,27 +1484,40 @@
 
         if (
           payload.latitude !== null &&
-          (
-            !Number.isFinite(payload.latitude) ||
+          (!Number.isFinite(payload.latitude) ||
             payload.latitude < -90 ||
-            payload.latitude > 90
-          )
+            payload.latitude > 90)
         ) {
           throw new Error('Latitude GPS invalide.');
         }
 
         if (
           payload.longitude !== null &&
-          (
-            !Number.isFinite(payload.longitude) ||
+          (!Number.isFinite(payload.longitude) ||
             payload.longitude < -180 ||
-            payload.longitude > 180
-          )
+            payload.longitude > 180)
         ) {
           throw new Error('Longitude GPS invalide.');
         }
 
+        const fundingRowsData = readFundingRows(fundingRows);
+
         const client = getSupabase();
+
+        let projectId = editing ? project.id : null;
+
+        // Compatibilité avec les anciens champs.
+        const firstFunding = fundingRowsData.find(
+          row => row.donor_id
+        );
+
+        payload.donor = firstFunding
+          ? getDonorName(firstFunding.donor_id)
+          : null;
+
+        payload.funding_reference = firstFunding
+          ? firstFunding.funding_reference
+          : null;
 
         if (editing) {
           payload.updated_at = new Date().toISOString();
@@ -1219,9 +1529,6 @@
             .eq('organization_id', getOrganizationId());
 
           if (error) throw error;
-
-          notify('Projet modifié avec succès.');
-
         } else {
           const { data: authData, error: authError } =
             await client.auth.getUser();
@@ -1237,14 +1544,25 @@
           payload.organization_id = getOrganizationId();
           payload.created_by = authData.user.id;
 
-          const { error } = await client
+          const { data, error } = await client
             .from(TABLE)
-            .insert(payload);
+            .insert(payload)
+            .select('id')
+            .single();
 
           if (error) throw error;
 
-          notify('Projet créé avec succès.');
+          projectId = data.id;
         }
+
+        // Synchronisation des bailleurs après enregistrement du projet.
+        await saveProjectFundings(projectId, fundingRowsData);
+
+        notify(
+          editing
+            ? 'Projet et financements mis à jour.'
+            : 'Projet créé avec ses financements.'
+        );
 
         close();
 
@@ -1257,7 +1575,8 @@
         );
 
         notify(
-          error.message || 'Erreur pendant l’enregistrement.',
+          error.message ||
+            'Erreur pendant l’enregistrement du projet.',
           'error'
         );
 
@@ -1271,51 +1590,31 @@
   }
 
   /* ============================================================
-     8. CONSULTATION DETAILLEE
+     12. CONSULTATION DETAILLEE
      ============================================================ */
 
   function detailItem(label, value) {
     return h(
       'div',
       { className: 'up-detail-item' },
-
-      h(
-        'span',
-        { className: 'up-detail-label' },
-        label
-      ),
-
-      h(
-        'span',
-        { className: 'up-detail-value' },
-        safeText(value)
-      )
+      h('span', { className: 'up-detail-label' }, label),
+      h('span', { className: 'up-detail-value' }, safeText(value))
     );
   }
 
   function showProjectDetails(project) {
-    const overlay = h('div', {
-      className: 'up-overlay'
-    });
+    const overlay = h('div', { className: 'up-overlay' });
+    const modal = h('div', { className: 'up-modal' });
 
-    const modal = h('div', {
-      className: 'up-modal'
-    });
+    modal.appendChild(h('h3', null, project.name));
 
     modal.appendChild(
-      h('h3', null, project.name)
+      h(
+        'span',
+        { className: 'up-badge ' + statusClass(project.status) },
+        statusLabel(project.status)
+      )
     );
-
-    const status = h(
-      'span',
-      {
-        className:
-          'up-badge ' + statusClass(project.status)
-      },
-      statusLabel(project.status)
-    );
-
-    modal.appendChild(status);
 
     const grid = h('div', {
       className: 'up-detail-grid',
@@ -1324,13 +1623,11 @@
 
     const details = [
       ['Code', project.code],
-      ['Bailleur de fonds', project.donor],
-      ['Référence de financement', project.funding_reference],
       ['Secteur', project.sector],
       ['Date de début', formatDate(project.start_date)],
       ['Date de fin', formatDate(project.end_date)],
       ['Statut', statusLabel(project.status)],
-      ['Budget', formatMoney(project.budget_amount, project.currency)],
+      ['Budget global', formatMoney(project.budget_amount, project.currency)],
       ['Pays', project.country],
       ['Région', project.region],
       ['Préfecture', project.prefecture],
@@ -1352,10 +1649,63 @@
 
     modal.appendChild(grid);
 
+    const fundingSection = h('div', {
+      style: { marginTop: '22px' }
+    });
+
+    fundingSection.appendChild(
+      h('h4', { style: { color: '#356B35' } }, 'Bailleurs et financements')
+    );
+
+    const fundings = getProjectFundings(project.id);
+
+    if (fundings.length) {
+      fundings.forEach(item => {
+        const donorName = getDonorName(item.donor_id);
+
+        const fundingCard = h('div', {
+          className: 'up-funding-box'
+        });
+
+        fundingCard.appendChild(
+          h('div', { className: 'up-funding-title' }, donorName)
+        );
+
+        const fundingGrid = h('div', {
+          className: 'up-detail-grid',
+          style: { marginTop: '10px' }
+        });
+
+        [
+          ['Montant', formatMoney(item.funding_amount, item.currency)],
+          ['Référence', item.funding_reference],
+          ['Début', formatDate(item.start_date)],
+          ['Fin', formatDate(item.end_date)]
+        ].forEach(([label, value]) => {
+          fundingGrid.appendChild(detailItem(label, value));
+        });
+
+        fundingCard.appendChild(fundingGrid);
+        fundingSection.appendChild(fundingCard);
+      });
+    } else {
+      fundingSection.appendChild(
+        h('p', null, project.donor
+          ? 'Bailleur historique : ' + project.donor
+          : 'Aucun bailleur enregistré pour ce projet.')
+      );
+
+      if (project.funding_reference) {
+        fundingSection.appendChild(
+          h('p', null, 'Référence historique : ' + project.funding_reference)
+        );
+      }
+    }
+
+    modal.appendChild(fundingSection);
+
     modal.appendChild(
-      h('div', {
-        style: { marginTop: '18px' }
-      },
+      h('div', { style: { marginTop: '18px' } },
         h('h4', null, 'Objectif général'),
         h('p', null, safeText(project.objective)),
         h('h4', null, 'Description'),
@@ -1365,9 +1715,7 @@
       )
     );
 
-    const actions = h('div', {
-      className: 'up-modal-actions'
-    });
+    const actions = h('div', { className: 'up-modal-actions' });
 
     if (state.canManage && project.status !== 'archived') {
       actions.appendChild(
@@ -1401,7 +1749,7 @@
   }
 
   /* ============================================================
-     9. ARCHIVAGE
+     13. ARCHIVAGE
      ============================================================ */
 
   async function archiveProject(project) {
@@ -1437,14 +1785,10 @@
       if (error) throw error;
 
       notify('Projet archivé.');
-
       await renderProjects(currentContainer);
 
     } catch (error) {
-      console.error(
-        '[U-MEAL PRO] Archivage :',
-        error
-      );
+      console.error('[U-MEAL PRO] Archivage :', error);
 
       notify(
         error.message || 'Impossible d’archiver le projet.',
@@ -1454,21 +1798,21 @@
   }
 
   /* ============================================================
-     10. EXPORT CSV
+     14. EXPORT CSV ENRICHI
      ============================================================ */
 
   function exportProjects() {
     const columns = [
       ['name', 'Nom du projet'],
       ['code', 'Code'],
-      ['donor', 'Bailleur de fonds'],
-      ['funding_reference', 'Référence de financement'],
+      ['donors', 'Bailleurs de fonds'],
+      ['funding_references', 'Références de financement'],
       ['sector', 'Secteur'],
       ['status', 'Statut'],
       ['start_date', 'Date de début'],
       ['end_date', 'Date de fin'],
-      ['budget_amount', 'Budget'],
-      ['currency', 'Devise'],
+      ['budget_amount', 'Budget global'],
+      ['currency', 'Devise du budget'],
       ['country', 'Pays'],
       ['region', 'Région'],
       ['prefecture', 'Préfecture'],
@@ -1483,14 +1827,32 @@
     ];
 
     filteredProjects().forEach(project => {
+      const fundings = getProjectFundings(project.id);
+
+      const values = {
+        donors: fundings.length
+          ? fundings.map(item => getDonorName(item.donor_id)).join(' | ')
+          : project.donor || '',
+
+        funding_references: fundings.length
+          ? fundings.map(item => item.funding_reference || '').join(' | ')
+          : project.funding_reference || ''
+      };
+
       lines.push(
-        columns
-          .map(([key]) => escapeCSV(
-            key === 'status'
-              ? statusLabel(project[key])
-              : project[key]
-          ))
-          .join(';')
+        columns.map(([key]) => {
+          let value;
+
+          if (key === 'status') {
+            value = statusLabel(project.status);
+          } else if (key === 'donors' || key === 'funding_references') {
+            value = values[key];
+          } else {
+            value = project[key];
+          }
+
+          return escapeCSV(value);
+        }).join(';')
       );
     });
 
@@ -1500,7 +1862,6 @@
     );
 
     const url = URL.createObjectURL(blob);
-
     const link = h('a', {
       href: url,
       download:
@@ -1512,14 +1873,13 @@
     document.body.appendChild(link);
     link.click();
     link.remove();
-
     URL.revokeObjectURL(url);
 
     notify('Exportation CSV terminée.');
   }
 
   /* ============================================================
-     11. RECHERCHE ET FILTRES
+     15. RECHERCHE ET FILTRES
      ============================================================ */
 
   function filteredProjects() {
@@ -1539,11 +1899,19 @@
       }
 
       if (state.search) {
+        const donorNames = getProjectDonorNames(project);
+
+        const references = getProjectFundings(project.id)
+          .map(item => item.funding_reference || '')
+          .join(' ');
+
         const searchable = [
           project.name,
           project.code,
           project.donor,
           project.funding_reference,
+          donorNames,
+          references,
           project.sector,
           project.description,
           project.objective,
@@ -1551,9 +1919,7 @@
           project.region,
           project.prefecture,
           project.locality
-        ]
-          .join(' ')
-          .toLowerCase();
+        ].join(' ').toLowerCase();
 
         if (!searchable.includes(state.search.toLowerCase())) {
           return false;
@@ -1565,55 +1931,38 @@
   }
 
   /* ============================================================
-     12. STATISTIQUES
+     16. STATISTIQUES
      ============================================================ */
 
   function createStat(label, value, description) {
     return h(
       'div',
       { className: 'up-stat' },
-
-      h(
-        'div',
-        { className: 'up-stat-label' },
-        label
-      ),
-
-      h(
-        'div',
-        { className: 'up-stat-value' },
-        value
-      ),
-
-      h(
-        'div',
-        { className: 'up-stat-small' },
-        description || ''
-      )
+      h('div', { className: 'up-stat-label' }, label),
+      h('div', { className: 'up-stat-value' }, value),
+      h('div', { className: 'up-stat-small' }, description || '')
     );
   }
 
   function renderStats() {
     const projects = state.projects;
 
-    const active = projects.filter(
-      p => p.status === 'ongoing'
-    ).length;
+    const active = projects.filter(p => p.status === 'ongoing').length;
+    const completed = projects.filter(p => p.status === 'completed').length;
+    const planned = projects.filter(p => p.status === 'planned').length;
 
-    const completed = projects.filter(
-      p => p.status === 'completed'
-    ).length;
+    const donorIds = new Set(
+      state.fundings.map(item => item.donor_id)
+    );
 
-    const planned = projects.filter(
-      p => p.status === 'planned'
-    ).length;
+    const legacyDonors = projects
+      .filter(project =>
+        project.donor &&
+        !getProjectFundings(project.id).length
+      )
+      .map(project => project.donor.trim().toLowerCase());
 
-    const donors = new Set(
-      projects
-        .map(p => (p.donor || '').trim())
-        .filter(Boolean)
-        .map(name => name.toLowerCase())
-    ).size;
+    legacyDonors.forEach(name => donorIds.add(name));
 
     const totalBudget = projects
       .filter(p => p.budget_amount !== null)
@@ -1622,37 +1971,11 @@
     return h(
       'div',
       { className: 'up-stats' },
-
-      createStat(
-        'Total des projets',
-        projects.length,
-        'Projets enregistrés'
-      ),
-
-      createStat(
-        'Projets en cours',
-        active,
-        'Interventions actives'
-      ),
-
-      createStat(
-        'Projets terminés',
-        completed,
-        'Projets clôturés'
-      ),
-
-      createStat(
-        'Projets planifiés',
-        planned,
-        'Interventions à venir'
-      ),
-
-      createStat(
-        'Bailleurs de fonds',
-        donors,
-        'Bailleurs distincts enregistrés'
-      ),
-
+      createStat('Total des projets', projects.length, 'Projets enregistrés'),
+      createStat('Projets en cours', active, 'Interventions actives'),
+      createStat('Projets terminés', completed, 'Projets clôturés'),
+      createStat('Projets planifiés', planned, 'Interventions à venir'),
+      createStat('Bailleurs de fonds', donorIds.size, 'Bailleurs distincts associés'),
       createStat(
         'Budget cumulé',
         formatNumber(totalBudget),
@@ -1662,14 +1985,11 @@
   }
 
   /* ============================================================
-     13. TABLEAU DES PROJETS
+     17. TABLEAU DES PROJETS
      ============================================================ */
 
   function renderTable() {
-    const wrapper = h('div', {
-      className: 'up-table-wrap'
-    });
-
+    const wrapper = h('div', { className: 'up-table-wrap' });
     const projects = filteredProjects();
 
     if (!projects.length) {
@@ -1686,25 +2006,20 @@
       return wrapper;
     }
 
-    const table = h('table', {
-      className: 'up-table'
-    });
-
+    const table = h('table', { className: 'up-table' });
     const head = h('thead');
     const header = h('tr');
 
     [
       'Projet',
-      'Bailleur',
+      'Bailleur(s)',
       'Secteur',
       'Début',
       'Fin',
       'Budget',
       'Statut',
       'Actions'
-    ].forEach(label => {
-      header.appendChild(h('th', null, label));
-    });
+    ].forEach(label => header.appendChild(h('th', null, label)));
 
     head.appendChild(header);
 
@@ -1712,58 +2027,30 @@
 
     projects.forEach(project => {
       const row = h('tr');
-
       const nameCell = h('td');
 
       nameCell.appendChild(
-        h(
-          'div',
-          { className: 'up-project-name' },
-          project.name
-        )
+        h('div', { className: 'up-project-name' }, project.name)
       );
 
       nameCell.appendChild(
-        h(
-          'div',
-          { className: 'up-project-code' },
-          project.code || 'Sans code'
-        )
+        h('div', { className: 'up-project-code' }, project.code || 'Sans code')
       );
-
-      if (project.funding_reference) {
-        nameCell.appendChild(
-          h(
-            'div',
-            { className: 'up-project-code' },
-            'Réf. : ' + project.funding_reference
-          )
-        );
-      }
 
       row.appendChild(nameCell);
 
-      row.appendChild(
-        h('td', null, project.donor || '—')
-      );
+      const donorNames = getProjectDonorNames(project);
 
       row.appendChild(
-        h('td', null, project.sector || '—')
+        h('td', null, donorNames)
       );
 
-      row.appendChild(
-        h('td', null, formatDate(project.start_date))
-      );
+      row.appendChild(h('td', null, project.sector || '—'));
+      row.appendChild(h('td', null, formatDate(project.start_date)));
+      row.appendChild(h('td', null, formatDate(project.end_date)));
 
       row.appendChild(
-        h('td', null, formatDate(project.end_date))
-      );
-
-      row.appendChild(
-        h('td', null, formatMoney(
-          project.budget_amount,
-          project.currency
-        ))
+        h('td', null, formatMoney(project.budget_amount, project.currency))
       );
 
       row.appendChild(
@@ -1772,18 +2059,13 @@
           null,
           h(
             'span',
-            {
-              className:
-                'up-badge ' + statusClass(project.status)
-            },
+            { className: 'up-badge ' + statusClass(project.status) },
             statusLabel(project.status)
           )
         )
       );
 
-      const actions = h('div', {
-        className: 'up-row-actions'
-      });
+      const actions = h('div', { className: 'up-row-actions' });
 
       actions.appendChild(
         h('button', {
@@ -1811,10 +2093,7 @@
         );
       }
 
-      row.appendChild(
-        h('td', null, actions)
-      );
-
+      row.appendChild(h('td', null, actions));
       body.appendChild(row);
     });
 
@@ -1825,10 +2104,8 @@
   }
 
   /* ============================================================
-     14. INTERFACE PRINCIPALE
+     18. INTERFACE PRINCIPALE
      ============================================================ */
-
-  let currentContainer = null;
 
   async function renderProjects(container) {
     currentContainer = container;
@@ -1836,20 +2113,14 @@
     if (!container) return;
 
     container.replaceChildren();
-
     installStyles();
 
-    const page = h('div', {
-      className: 'umeal-projects'
-    });
-
+    const page = h('div', { className: 'umeal-projects' });
     const organization = getOrganization();
 
     if (!organization || !organization.id) {
       page.appendChild(
-        h('div', {
-          className: 'up-card'
-        },
+        h('div', { className: 'up-card' },
           h('h3', null, 'Organisation requise'),
           h('p', null,
             'Sélectionnez une organisation pour accéder à ses projets.'
@@ -1864,32 +2135,22 @@
     state.loading = true;
 
     page.appendChild(
-      h('div', {
-        className: 'up-card'
-      }, 'Chargement du module Projets...')
+      h('div', { className: 'up-card' }, 'Chargement du module Projets...')
     );
 
     container.appendChild(page);
 
     try {
       await loadProjects();
-
       state.canManage = await checkPermissions();
-
     } catch (error) {
-      console.error(
-        '[U-MEAL PRO] Chargement des projets :',
-        error
-      );
+      console.error('[U-MEAL PRO] Chargement des projets :', error);
 
       state.error = error.message;
-
       page.replaceChildren();
 
       page.appendChild(
-        h('div', {
-          className: 'up-card'
-        },
+        h('div', { className: 'up-card' },
           h('h3', null, 'Chargement impossible'),
           h('p', null, error.message),
           h('button', {
@@ -1907,28 +2168,16 @@
     state.loading = false;
     page.replaceChildren();
 
-    /* EN-TETE */
-
-    const header = h('div', {
-      className: 'up-header'
-    });
+    const header = h('div', { className: 'up-header' });
 
     const title = h('div', null,
-      h('h2', {
-        className: 'up-title'
-      }, 'Gestion des projets'),
-
-      h('p', {
-        className: 'up-description'
-      },
-        organization.name ||
-        'Organisation active'
+      h('h2', { className: 'up-title' }, 'Gestion des projets'),
+      h('p', { className: 'up-description' },
+        organization.name || 'Organisation active'
       )
     );
 
-    const actions = h('div', {
-      className: 'up-actions'
-    });
+    const actions = h('div', { className: 'up-actions' });
 
     actions.appendChild(
       h('button', {
@@ -1959,13 +2208,9 @@
     header.append(title, actions);
     page.appendChild(header);
 
-    /* ETAT DE CONNEXION */
-
     page.appendChild(
       h('div', {
-        className:
-          'up-online ' +
-          (state.online ? 'online' : 'offline')
+        className: 'up-online ' + (state.online ? 'online' : 'offline')
       },
         state.online
           ? '● Connecté — données synchronisées depuis Supabase.'
@@ -1973,23 +2218,12 @@
       )
     );
 
-    /* STATISTIQUES */
-
     page.appendChild(renderStats());
 
-    /* FILTRES */
+    const card = h('div', { className: 'up-card' });
+    card.appendChild(h('h3', null, 'Répertoire des projets'));
 
-    const card = h('div', {
-      className: 'up-card'
-    });
-
-    card.appendChild(
-      h('h3', null, 'Répertoire des projets')
-    );
-
-    const filters = h('div', {
-      className: 'up-filters'
-    });
+    const filters = h('div', { className: 'up-filters' });
 
     const search = h('input', {
       type: 'search',
@@ -2000,36 +2234,26 @@
 
     search.value = state.search;
 
-    const status = h('select', {
-      className: 'up-select'
-    });
-
+    const status = h('select', { className: 'up-select' });
     status.appendChild(
       h('option', { value: 'all' }, 'Tous les statuts')
     );
 
     STATUSES.forEach(item => {
       status.appendChild(
-        h('option', {
-          value: item.value
-        }, item.label)
+        h('option', { value: item.value }, item.label)
       );
     });
 
     status.value = state.statusFilter;
 
-    const sector = h('select', {
-      className: 'up-select'
-    });
-
+    const sector = h('select', { className: 'up-select' });
     sector.appendChild(
       h('option', { value: 'all' }, 'Tous les secteurs')
     );
 
     SECTORS.forEach(item => {
-      sector.appendChild(
-        h('option', { value: item }, item)
-      );
+      sector.appendChild(h('option', { value: item }, item));
     });
 
     sector.value = state.sectorFilter;
@@ -2053,9 +2277,7 @@
         ' projet(s) affiché(s) sur ' +
         state.projects.length;
 
-      tableContainer.replaceChildren(
-        renderTable()
-      );
+      tableContainer.replaceChildren(renderTable());
     }
 
     search.addEventListener('input', () => {
@@ -2074,18 +2296,13 @@
     });
 
     card.append(count, tableContainer);
-
     refreshResults();
 
     page.appendChild(card);
 
-    /* INFORMATIONS SUR LES DROITS */
-
     if (!state.canManage) {
       page.appendChild(
-        h('div', {
-          className: 'up-card'
-        },
+        h('div', { className: 'up-card' },
           h('small', null,
             'Mode consultation : les opérations de création, modification et archivage sont réservées aux administrateurs de l’organisation.'
           )
@@ -2097,7 +2314,7 @@
   }
 
   /* ============================================================
-     15. SURVEILLANCE DE LA CONNEXION
+     19. SURVEILLANCE DE LA CONNEXION
      ============================================================ */
 
   window.addEventListener('online', () => {
@@ -2109,12 +2326,11 @@
   });
 
   /* ============================================================
-     16. ENREGISTREMENT DU MODULE
+     20. ENREGISTREMENT DU MODULE
      ============================================================ */
 
   UM.pages.projets = {
     title: 'Projets',
-
     version: VERSION,
 
     async render(container) {
@@ -2123,9 +2339,8 @@
   };
 
   console.info(
-    '[U-MEAL PRO] Module Projets v' +
-    VERSION +
-    ' enregistré.'
+    '[U-MEAL PRO] Module Projets v' + VERSION + ' enregistré.'
   );
 
 })();
+
