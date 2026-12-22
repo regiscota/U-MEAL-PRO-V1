@@ -3,30 +3,17 @@
 /* ============================================================
    U-MEAL PRO
    MODULE COMPLET DE GESTION DES PROJETS
-   Version 2.2.0
+   Version 2.2.1
 
-   NOUVEAUTES V2.2.0
+   EVOLUTIONS
    - Gestion multi-bailleurs par projet
    - Référentiel des bailleurs par organisation
-   - Plusieurs financements pour un même projet
-   - Montant, devise et période par financement
-   - Référence de convention par financement
+   - Plusieurs financements par projet
+   - Montant, devise, référence et période par financement
    - Conservation des anciens champs donor et funding_reference
-   - Recherche par bailleur et référence
-   - Détails et export CSV enrichis
-
-   FONCTIONNALITES CONSERVEES
-   - Tableau de bord des projets
-   - Création et modification
-   - Consultation détaillée
-   - Archivage non destructif
-   - Recherche multicritère
-   - Filtres par secteur et statut
-   - Budgets et devises
-   - Localisation administrative et GPS
-   - Export CSV
-   - Isolation par organisation
-   - Contrôle des permissions
+   - Protection contre les suppressions accidentelles
+   - Isolation des données par organisation
+   - Export CSV enrichi
    - Cache local pour consultation hors connexion
 
    TABLES
@@ -37,8 +24,6 @@
    COMPATIBILITE
    - Supabase Auth
    - core.js 7.3+
-   - ui.js 3.0+
-   - pages.js 5.2+
    - app.js 5.9+
    ============================================================ */
 
@@ -54,7 +39,7 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '2.2.0';
+  const VERSION = '2.2.1';
   const TABLE = 'projects';
   const DONORS_TABLE = 'donors';
   const FUNDINGS_TABLE = 'project_donors';
@@ -128,6 +113,9 @@
     donors: [],
     fundings: [],
     organization: null,
+    loadedOrganizationId: null,
+    donorsLoaded: false,
+    fundingsLoaded: false,
     canManage: false,
     online: navigator.onLine,
     search: '',
@@ -171,9 +159,7 @@
     }
 
     children.flat(Infinity).forEach(child => {
-      if (child === null || child === undefined || child === false) {
-        return;
-      }
+      if (child === null || child === undefined || child === false) return;
 
       if (child instanceof Node) {
         node.appendChild(child);
@@ -303,7 +289,6 @@
     if (fundings.length) {
       return fundings
         .map(item => getDonorName(item.donor_id))
-        .filter(Boolean)
         .join(', ');
     }
 
@@ -676,6 +661,16 @@
       );
     }
 
+    // Ne jamais conserver les bailleurs d'une autre organisation.
+    if (state.loadedOrganizationId !== orgId) {
+      state.projects = [];
+      state.donors = [];
+      state.fundings = [];
+      state.donorsLoaded = false;
+      state.fundingsLoaded = false;
+      state.loadedOrganizationId = orgId;
+    }
+
     state.organization = getOrganization();
 
     if (!navigator.onLine) {
@@ -683,6 +678,10 @@
 
       if (cached) {
         state.projects = cached.map(normalizeProject);
+        state.donors = [];
+        state.fundings = [];
+        state.donorsLoaded = false;
+        state.fundingsLoaded = false;
         state.online = false;
         return state.projects;
       }
@@ -705,6 +704,10 @@
 
       if (cached) {
         state.projects = cached.map(normalizeProject);
+        state.donors = [];
+        state.fundings = [];
+        state.donorsLoaded = false;
+        state.fundingsLoaded = false;
         state.online = false;
         return state.projects;
       }
@@ -717,11 +720,18 @@
 
     saveCache(state.projects);
 
-    // Les données complémentaires sont chargées séparément.
-    // Leur absence ne doit pas empêcher la consultation des projets.
+    // Les données complémentaires ne bloquent pas la consultation.
+    try {
+      await loadDonors();
+    } catch (error) {
+      console.warn('[U-MEAL PRO] Bailleurs indisponibles :', error.message);
+    }
 
-    await loadDonors();
-    await loadFundings();
+    try {
+      await loadFundings();
+    } catch (error) {
+      console.warn('[U-MEAL PRO] Financements indisponibles :', error.message);
+    }
 
     return state.projects;
   }
@@ -730,6 +740,10 @@
     const client = getSupabase();
     const orgId = getOrganizationId();
 
+    if (!orgId) {
+      throw new Error('Organisation introuvable.');
+    }
+
     const { data, error } = await client
       .from(DONORS_TABLE)
       .select('*')
@@ -737,12 +751,13 @@
       .order('name', { ascending: true });
 
     if (error) {
-      console.warn('[U-MEAL PRO] Chargement des bailleurs :', error.message);
-      state.donors = [];
-      return [];
+      state.donorsLoaded = false;
+      throw error;
     }
 
     state.donors = data || [];
+    state.donorsLoaded = true;
+
     return state.donors;
   }
 
@@ -750,18 +765,23 @@
     const client = getSupabase();
     const orgId = getOrganizationId();
 
+    if (!orgId) {
+      throw new Error('Organisation introuvable.');
+    }
+
     const { data, error } = await client
       .from(FUNDINGS_TABLE)
       .select('*')
       .eq('organization_id', orgId);
 
     if (error) {
-      console.warn('[U-MEAL PRO] Chargement des financements :', error.message);
-      state.fundings = [];
-      return [];
+      state.fundingsLoaded = false;
+      throw error;
     }
 
     state.fundings = data || [];
+    state.fundingsLoaded = true;
+
     return state.fundings;
   }
 
@@ -831,7 +851,7 @@
   }
 
   /* ============================================================
-     8. GESTION DU REFERENTIEL DES BAILLEURS
+     8. REFERENTIEL DES BAILLEURS
      ============================================================ */
 
   async function createDonor(name) {
@@ -839,6 +859,10 @@
 
     if (!cleanName) {
       throw new Error('Le nom du bailleur est obligatoire.');
+    }
+
+    if (!state.donorsLoaded) {
+      await loadDonors();
     }
 
     const existing = state.donors.find(
@@ -913,7 +937,8 @@
 
     const donorSelect = h('select', {
       className: 'up-select',
-      dataset: { role: 'donor' }
+      dataset: { role: 'donor' },
+      required: true
     });
 
     donorSelect.appendChild(
@@ -996,6 +1021,18 @@
     endField.appendChild(end);
     grid.appendChild(endField);
 
+    const notesField = h('div', { className: 'up-field' });
+    notesField.appendChild(h('label', null, 'Notes sur le financement'));
+
+    const notes = h('textarea', {
+      className: 'up-textarea',
+      rows: 2,
+      dataset: { role: 'notes' }
+    });
+
+    notesField.appendChild(notes);
+    grid.appendChild(notesField);
+
     box.appendChild(grid);
 
     if (funding) {
@@ -1005,7 +1042,11 @@
       reference.value = funding.funding_reference || '';
       start.value = funding.start_date || '';
       end.value = funding.end_date || '';
-      box.dataset.fundingId = funding.id;
+      notes.value = funding.notes || '';
+
+      if (funding.id) {
+        box.dataset.fundingId = funding.id;
+      }
     } else {
       currency.value = 'XAF';
     }
@@ -1024,7 +1065,7 @@
         return input ? input.value.trim() : '';
       };
 
-      return {
+      const row = {
         id: box.dataset.fundingId || null,
         donor_id: value('donor'),
         funding_amount: value('amount') === ''
@@ -1033,8 +1074,25 @@
         currency: value('currency') || 'XAF',
         funding_reference: value('reference') || null,
         start_date: value('start') || null,
-        end_date: value('end') || null
+        end_date: value('end') || null,
+        notes: value('notes') || null
       };
+
+      const hasOtherData = Boolean(
+        row.funding_amount !== null ||
+        row.funding_reference ||
+        row.start_date ||
+        row.end_date ||
+        row.notes
+      );
+
+      if (!row.donor_id && hasOtherData) {
+        throw new Error(
+          'Sélectionnez un bailleur pour chaque ligne de financement renseignée.'
+        );
+      }
+
+      return row;
     });
   }
 
@@ -1045,6 +1103,14 @@
   async function saveProjectFundings(projectId, rows) {
     const client = getSupabase();
     const orgId = getOrganizationId();
+
+    if (!projectId || !orgId) {
+      throw new Error('Projet ou organisation introuvable.');
+    }
+
+    // Sécurité : aucune suppression si la lecture des financements
+    // existants n'a pas abouti.
+    await loadFundings();
 
     const validRows = rows.filter(row => row.donor_id);
 
@@ -1098,13 +1164,18 @@
         currency: row.currency || 'XAF',
         funding_reference: row.funding_reference,
         start_date: row.start_date,
-        end_date: row.end_date
+        end_date: row.end_date,
+        notes: row.notes
       };
 
       if (row.id) {
         const old = previous.find(item => item.id === row.id);
 
-        if (!old) {
+        if (
+          !old ||
+          old.project_id !== projectId ||
+          old.organization_id !== orgId
+        ) {
           throw new Error(
             'Un financement existant est introuvable. Rechargez le module.'
           );
@@ -1177,11 +1248,12 @@
       await loadDonors();
 
       if (editing) {
+        // Obligatoire avant toute modification des financements.
         await loadFundings();
       }
     } catch (error) {
       notify(
-        error.message || 'Impossible de charger les bailleurs.',
+        error.message || 'Impossible de charger les bailleurs et financements.',
         'error'
       );
       return;
@@ -1279,8 +1351,6 @@
 
     controls.forEach(control => form.appendChild(control));
 
-    // Section multi-bailleurs.
-
     form.appendChild(section('Bailleurs et financements'));
 
     const fundingContainer = h('div', {
@@ -1306,6 +1376,8 @@
         fundingRows.appendChild(createFundingRow(item));
       });
     } else if (editing && project.donor) {
+      // Compatibilité historique : ne pas convertir automatiquement
+      // un ancien texte en association sans bailleur vérifié.
       const legacyDonor = state.donors.find(
         item => item.name.trim().toLowerCase() ===
           project.donor.trim().toLowerCase()
@@ -1506,18 +1578,26 @@
 
         let projectId = editing ? project.id : null;
 
-        // Compatibilité avec les anciens champs.
         const firstFunding = fundingRowsData.find(
           row => row.donor_id
         );
 
-        payload.donor = firstFunding
-          ? getDonorName(firstFunding.donor_id)
-          : null;
-
-        payload.funding_reference = firstFunding
-          ? firstFunding.funding_reference
-          : null;
+        if (firstFunding) {
+          // Maintien des anciens champs pour les autres modules.
+          payload.donor = getDonorName(firstFunding.donor_id);
+          payload.funding_reference = firstFunding.funding_reference;
+        } else if (
+          editing &&
+          !existingFundings.length &&
+          project.donor
+        ) {
+          // Ne pas effacer les anciennes données non migrées.
+          payload.donor = project.donor;
+          payload.funding_reference = project.funding_reference;
+        } else {
+          payload.donor = null;
+          payload.funding_reference = null;
+        }
 
         if (editing) {
           payload.updated_at = new Date().toISOString();
@@ -1555,7 +1635,7 @@
           projectId = data.id;
         }
 
-        // Synchronisation des bailleurs après enregistrement du projet.
+        // Synchronisation séparée des financements.
         await saveProjectFundings(projectId, fundingRowsData);
 
         notify(
@@ -1661,14 +1741,14 @@
 
     if (fundings.length) {
       fundings.forEach(item => {
-        const donorName = getDonorName(item.donor_id);
-
         const fundingCard = h('div', {
           className: 'up-funding-box'
         });
 
         fundingCard.appendChild(
-          h('div', { className: 'up-funding-title' }, donorName)
+          h('div', { className: 'up-funding-title' },
+            getDonorName(item.donor_id)
+          )
         );
 
         const fundingGrid = h('div', {
@@ -1680,7 +1760,8 @@
           ['Montant', formatMoney(item.funding_amount, item.currency)],
           ['Référence', item.funding_reference],
           ['Début', formatDate(item.start_date)],
-          ['Fin', formatDate(item.end_date)]
+          ['Fin', formatDate(item.end_date)],
+          ['Notes', item.notes]
         ].forEach(([label, value]) => {
           fundingGrid.appendChild(detailItem(label, value));
         });
@@ -1806,7 +1887,7 @@
       ['name', 'Nom du projet'],
       ['code', 'Code'],
       ['donors', 'Bailleurs de fonds'],
-      ['funding_references', 'Références de financement'],
+      ['funding_details', 'Détails des financements'],
       ['sector', 'Secteur'],
       ['status', 'Statut'],
       ['start_date', 'Date de début'],
@@ -1834,8 +1915,17 @@
           ? fundings.map(item => getDonorName(item.donor_id)).join(' | ')
           : project.donor || '',
 
-        funding_references: fundings.length
-          ? fundings.map(item => item.funding_reference || '').join(' | ')
+        funding_details: fundings.length
+          ? fundings.map(item => {
+              return [
+                getDonorName(item.donor_id),
+                formatMoney(item.funding_amount, item.currency),
+                'Référence : ' + (item.funding_reference || '—'),
+                'Période : ' + formatDate(item.start_date) +
+                  ' au ' + formatDate(item.end_date),
+                'Notes : ' + (item.notes || '—')
+              ].join(' / ');
+            }).join(' || ')
           : project.funding_reference || ''
       };
 
@@ -1845,7 +1935,10 @@
 
           if (key === 'status') {
             value = statusLabel(project.status);
-          } else if (key === 'donors' || key === 'funding_references') {
+          } else if (
+            key === 'donors' ||
+            key === 'funding_details'
+          ) {
             value = values[key];
           } else {
             value = project[key];
@@ -2039,10 +2132,8 @@
 
       row.appendChild(nameCell);
 
-      const donorNames = getProjectDonorNames(project);
-
       row.appendChild(
-        h('td', null, donorNames)
+        h('td', null, getProjectDonorNames(project))
       );
 
       row.appendChild(h('td', null, project.sector || '—'));
