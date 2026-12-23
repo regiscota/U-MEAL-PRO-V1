@@ -2,14 +2,15 @@
    U-MEAL PRO V1
    MODULE : VALIDATION UNIVERSELLE DES SOUMISSIONS KOBO
    Fichier : validation.kobo.js
-   Version : 1.0.2
+   Version : 1.1.0
 
    CORRECTIONS :
+   - Historique des décisions humaines avec responsable et commentaire.
+   - Chargement du nom du responsable depuis profiles.full_name.
+   - Affichage de l'identifiant Kobo et de l'identifiant interne.
+   - Conservation des décisions successives.
+   - Actualisation de l'historique après une décision humaine.
    - Boutons de décision humaine modernisés.
-   - Boutons Valider, Rejeter et Demander correction différenciés.
-   - Icônes et effets visuels.
-   - Adaptation aux téléphones et ordinateurs.
-   - Désactivation des boutons pendant l'enregistrement.
    - Conservation des fonctionnalités Supabase.
    - Conservation des données brutes.
    - Aucun accès direct en écriture aux décisions.
@@ -24,7 +25,7 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '1.0.2';
+  const VERSION = '1.1.0';
 
   const TABLES = {
     SOURCES: 'data_import_sources',
@@ -59,6 +60,8 @@
     records: [],
     rules: [],
     decisions: [],
+    history: [],
+    historyProfiles: {},
     selectedSource: 'all',
     selectedStatus: 'all',
     loading: false,
@@ -473,6 +476,111 @@
         color: #1d4ed8;
       }
 
+      /* HISTORIQUE DES DECISIONS HUMAINES */
+
+      .umeal-validation-history {
+        margin-top: 28px;
+        padding: 18px;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+      }
+
+      .umeal-validation-history h3 {
+        margin: 0 0 7px;
+        color: #356B35;
+        font-size: 18px;
+      }
+
+      .umeal-validation-history-intro {
+        margin: 0 0 15px;
+        color: #64748b;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+
+      .umeal-validation-history-list {
+        display: grid;
+        gap: 12px;
+      }
+
+      .umeal-validation-history-item {
+        padding: 14px;
+        border: 1px solid #e5e7eb;
+        border-left: 4px solid #356B35;
+        border-radius: 9px;
+        background: #f8fafc;
+        min-width: 0;
+      }
+
+      .umeal-validation-history-item[data-status="rejected"] {
+        border-left-color: #713C45;
+      }
+
+      .umeal-validation-history-item[data-status="correction_requested"] {
+        border-left-color: #79502F;
+      }
+
+      .umeal-validation-history-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .umeal-validation-history-head strong {
+        color: #263238;
+        font-size: 14px;
+      }
+
+      .umeal-validation-history-head small,
+      .umeal-validation-history-item small {
+        color: #64748b;
+        overflow-wrap: anywhere;
+      }
+
+      .umeal-validation-history-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .umeal-validation-history-grid span {
+        display: block;
+        margin-bottom: 4px;
+        color: #64748b;
+        font-size: 11px;
+      }
+
+      .umeal-validation-history-grid strong {
+        display: block;
+        color: #334155;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+
+      .umeal-validation-history-comment {
+        margin-top: 11px;
+        padding: 10px;
+        background: #fff;
+        border: 1px solid #e5e7eb;
+        border-radius: 7px;
+        color: #475569;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+
+      .umeal-validation-history-empty {
+        padding: 14px;
+        color: #64748b;
+        background: #f8fafc;
+        border-radius: 8px;
+        font-size: 13px;
+      }
+
       /* RESPONSIVE TELEPHONE */
 
       @media (max-width: 700px) {
@@ -530,6 +638,14 @@
 
         .umeal-validation-card {
           padding: 13px;
+        }
+
+        .umeal-validation-history {
+          padding: 13px;
+        }
+
+        .umeal-validation-history-grid {
+          grid-template-columns: 1fr;
         }
       }
 
@@ -846,6 +962,68 @@
     state.decisions = decisions;
   }
 
+  /* =========================================================
+     HISTORIQUE DES DECISIONS HUMAINES
+     ========================================================= */
+
+  async function loadHistory() {
+    const db = getClient();
+
+    state.history = [];
+    state.historyProfiles = {};
+
+    const history = await loadAllPages(
+      db
+        .from('data_validation_history')
+        .select(
+          'id, organization_id, decision_id, record_id, event_type, previous_auto_status, new_auto_status, previous_review_status, new_review_status, actor_id, comment, event_data, created_at'
+        )
+        .eq('organization_id', state.organizationId)
+        .eq('event_type', 'review_decision')
+        .order('created_at', { ascending: false })
+    );
+
+    state.history = history;
+
+    const actorIds = Array.from(new Set(
+      history
+        .map(function (item) {
+          return item.actor_id;
+        })
+        .filter(Boolean)
+    ));
+
+    if (!actorIds.length) return;
+
+    const profiles = [];
+
+    for (let index = 0; index < actorIds.length; index += 100) {
+      const group = actorIds.slice(index, index + 100);
+
+      try {
+        const { data, error } = await db
+          .from('profiles')
+          .select('id, full_name')
+          .in('id', group);
+
+        if (error) throw error;
+
+        profiles.push(...(data || []));
+
+      } catch (error) {
+        console.warn(
+          '[U-MEAL VALIDATION] Profils des responsables indisponibles :',
+          error
+        );
+      }
+    }
+
+    profiles.forEach(function (profile) {
+      state.historyProfiles[profile.id] =
+        profile.full_name || profile.id;
+    });
+  }
+
   async function refreshData() {
     if (state.loading) return false;
 
@@ -858,6 +1036,7 @@
       await loadRules();
       await loadRecords();
       await loadDecisions();
+      await loadHistory();
 
       state.initialized = true;
 
@@ -1423,6 +1602,7 @@
     if (error) throw error;
 
     await loadDecisions();
+    await loadHistory();
 
     return data;
   }
@@ -1471,7 +1651,10 @@
       pending_review: 'En attente',
       validated: 'Validée',
       rejected: 'Rejetée',
-      correction_requested: 'Correction demandée'
+      correction_requested: 'Correction demandée',
+      pending: 'En attente de traitement',
+      processed: 'Traité',
+      failed: 'Échec du traitement'
     };
 
     return labels[status] || status || 'Non contrôlée';
@@ -1682,6 +1865,147 @@
     `;
   }
 
+  /* =========================================================
+     AFFICHAGE DE L'HISTORIQUE HUMAIN
+     ========================================================= */
+
+  function renderHistory() {
+    const recordsById = new Map(
+      state.records.map(function (record) {
+        return [record.id, record];
+      })
+    );
+
+    const rows = state.history || [];
+
+    if (!rows.length) {
+      return `
+        <section class="umeal-validation-history">
+
+          <h3>Historique des décisions humaines</h3>
+
+          <p class="umeal-validation-history-intro">
+            Traçabilité des décisions prises par les responsables de validation.
+          </p>
+
+          <div class="umeal-validation-history-empty">
+            Aucune décision humaine historisée pour cette organisation.
+          </div>
+
+        </section>
+      `;
+    }
+
+    return `
+      <section class="umeal-validation-history">
+
+        <h3>Historique des décisions humaines</h3>
+
+        <p class="umeal-validation-history-intro">
+          ${rows.length} événement(s) de décision humaine enregistré(s).
+          Les anciennes décisions sont conservées, même lorsqu'une nouvelle décision est prise.
+        </p>
+
+        <div class="umeal-validation-history-list">
+
+          ${rows.map(function (item) {
+
+            const record = recordsById.get(item.record_id);
+
+            const koboId =
+              record?.source_record_id ||
+              item.record_id;
+
+            const responsible = item.actor_id
+              ? (
+                  state.historyProfiles[item.actor_id] ||
+                  item.actor_id
+                )
+              : 'Responsable non identifié';
+
+            const status = item.new_review_status || '';
+
+            const date = item.created_at
+              ? new Date(item.created_at).toLocaleString('fr-FR')
+              : 'Date non renseignée';
+
+            const processingStatus =
+              record?.processing_status ||
+              'Non disponible';
+
+            return `
+              <article
+                class="umeal-validation-history-item"
+                data-status="${escapeHtml(status)}">
+
+                <div class="umeal-validation-history-head">
+
+                  <div>
+                    <strong>
+                      ${escapeHtml(statusLabel(status))}
+                    </strong>
+
+                    <br>
+
+                    <small>
+                      Soumission Kobo : ${escapeHtml(koboId)}
+                    </small>
+                  </div>
+
+                  <small>${escapeHtml(date)}</small>
+
+                </div>
+
+                <div class="umeal-validation-history-grid">
+
+                  <div>
+                    <span>Responsable</span>
+                    <strong>${escapeHtml(responsible)}</strong>
+                  </div>
+
+                  <div>
+                    <span>Décision précédente</span>
+                    <strong>
+                      ${escapeHtml(statusLabel(item.previous_review_status))}
+                    </strong>
+                  </div>
+
+                  <div>
+                    <span>Identifiant interne</span>
+                    <strong>${escapeHtml(item.record_id)}</strong>
+                  </div>
+
+                  <div>
+                    <span>Statut de traitement</span>
+                    <strong>
+                      ${escapeHtml(statusLabel(processingStatus))}
+                    </strong>
+                  </div>
+
+                </div>
+
+                <div class="umeal-validation-history-comment">
+                  <strong>Commentaire :</strong>
+                  ${escapeHtml(
+                    item.comment ||
+                    'Aucun commentaire renseigné.'
+                  )}
+                </div>
+
+              </article>
+            `;
+          }).join('')}
+
+        </div>
+
+      </section>
+    `;
+  }
+
+  /* =========================================================
+     AFFICHAGE GENERAL
+     ========================================================= */
+
   function render() {
     if (!state.container) return;
 
@@ -1729,8 +2053,11 @@
             Source Kobo
 
             <select data-filter="source">
+
               <option value="all">Toutes les sources</option>
+
               ${sourcesOptions}
+
             </select>
           </label>
 
@@ -1776,6 +2103,8 @@
           }
 
         </div>
+
+        ${renderHistory()}
 
         <div
           class="umeal-validation-message"
@@ -2093,7 +2422,8 @@
         sources: state.sources,
         records: state.records,
         rules: state.rules,
-        decisions: state.decisions
+        decisions: state.decisions,
+        history: state.history
       };
     }
   };
