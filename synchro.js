@@ -1,14 +1,17 @@
 
-
 /* ============================================================
    U-MEAL PRO V1
    MODULE DE SYNCHRONISATION KOBO
-   VERSION 1.1.1
+   VERSION 1.1.2
 
    Compatible avec :
-   sync-kobo-submissions/index.ts v3.1.0
+   - core.js v7.3.0
+   - sync-kobo-submissions/index.ts v3.1.0
 
    CORRECTIONS :
+   - Utilisation de UM.getSupabase() du Core v7.3.0.
+   - Compatibilité avec UM.state.supabase.
+   - Vérification de la disponibilité du client Supabase.
    - Transmission explicite de organization_id.
    - Synchronisation limitée à l'organisation active.
    - Synchronisation individuelle ou générale.
@@ -31,7 +34,7 @@
     return;
   }
 
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.2';
   const FUNCTION_NAME = 'sync-kobo-submissions';
   const TABLE_SOURCES = 'data_import_sources';
 
@@ -60,13 +63,52 @@
     }
   }
 
-  function getSupabase() {
-    if (UM.supabase) return UM.supabase;
-    if (UM.client) return UM.client;
+  /*
+   * CORRECTION PRINCIPALE :
+   *
+   * core.js v7.3.0 expose le client par :
+   *   UM.getSupabase()
+   *   UM.state.supabase
+   *
+   * Il ne définit pas UM.supabase ni UM.client.
+   */
 
-    throw new Error(
-      'Client Supabase indisponible dans le Core.'
-    );
+  function getSupabase() {
+    let client = null;
+
+    if (typeof UM.getSupabase === 'function') {
+      try {
+        client = UM.getSupabase();
+      } catch (error) {
+        console.error(
+          '[U-MEAL PRO] UM.getSupabase() :',
+          error
+        );
+      }
+    }
+
+    if (
+      !client &&
+      UM.state &&
+      UM.state.supabase
+    ) {
+      client = UM.state.supabase;
+    }
+
+    if (
+      !client ||
+      typeof client.from !== 'function' ||
+      !client.functions ||
+      typeof client.functions.invoke !== 'function'
+    ) {
+      throw new Error(
+        'Client Supabase indisponible ou incomplet. ' +
+        'Vérifiez le chargement de core.js v7.3.0 ' +
+        'et de la bibliothèque Supabase.'
+      );
+    }
+
+    return client;
   }
 
   function getActiveOrganization() {
@@ -405,7 +447,7 @@
         ? 'synchro-badge-success'
         : 'synchro-badge-neutral';
 
-      const statusLabel = item.status === 'failed'
+      const itemStatusLabel = item.status === 'failed'
         ? 'Échec'
         : item.status === 'completed_with_errors'
         ? 'Terminée avec anomalies'
@@ -422,7 +464,7 @@
             </strong>
 
             <span class="synchro-badge ${statusClass}">
-              ${statusLabel}
+              ${itemStatusLabel}
             </span>
           </div>
 
@@ -611,11 +653,11 @@
     setProgress(10);
 
     /*
-     * IMPORTANT :
-     * Une réponse HTTP 500 peut contenir des résultats individuels.
-     * Nous essayons donc de lire le corps de réponse avant
-     * de décider si nous devons afficher les détails.
+     * Une réponse HTTP en erreur peut contenir des résultats
+     * individuels. Nous essayons de récupérer le corps JSON
+     * pour conserver les détails disponibles.
      */
+
     const { data, error } = await supabase.functions.invoke(
       FUNCTION_NAME,
       {
@@ -650,7 +692,7 @@
             }
           }
         } catch (ignored) {
-          // On conserve le message Supabase.
+          // Le message Supabase reste disponible.
         }
       }
 
@@ -1250,3 +1292,6 @@
 
 })();
 
+
+
+  
