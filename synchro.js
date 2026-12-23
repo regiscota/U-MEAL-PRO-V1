@@ -1,18 +1,24 @@
 
 
 /* ============================================================
-   U-MEAL PRO
-   MODULE : SYNCHRONISATION KOBO
-   Version : 1.1.0
+   U-MEAL PRO V1
+   MODULE DE SYNCHRONISATION KOBO
+   VERSION 1.1.1
 
-   Corrections :
-   - Transmission obligatoire de organization_id
-   - Synchronisation limitée à l'organisation active
-   - Synchronisation d'une source ou de toutes les sources
-   - Vérification de l'appartenance des sources à l'organisation
-   - Protection contre les doubles lancements
-   - Gestion des erreurs et des réponses Edge Function
-   - Aucun changement de l'organisation active
+   Compatible avec :
+   sync-kobo-submissions/index.ts v3.1.0
+
+   CORRECTIONS :
+   - Transmission explicite de organization_id.
+   - Synchronisation limitée à l'organisation active.
+   - Synchronisation individuelle ou générale.
+   - Calcul réel des totaux à partir de results[].
+   - Affichage détaillé de chaque source.
+   - Distinction des sources terminées, échouées et non traitées.
+   - Affichage des soumissions ajoutées et doublons.
+   - Affichage des identifiants manquants.
+   - Protection contre les doubles lancements.
+   - Conservation des fonctionnalités du module.
    ============================================================ */
 
 (function () {
@@ -21,21 +27,20 @@
   const UM = window.UM;
 
   if (!UM) {
-    console.error('[U-MEAL] Core indisponible : synchro.js');
+    console.error('[U-MEAL PRO] Core indisponible.');
     return;
   }
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.1.1';
   const FUNCTION_NAME = 'sync-kobo-submissions';
   const TABLE_SOURCES = 'data_import_sources';
 
-  let currentContainer = null;
-  let isSynchronizing = false;
   let sources = [];
+  let isSynchronizing = false;
   let lastResult = null;
 
   /* ============================================================
-     UTILITAIRES
+     OUTILS
      ============================================================ */
 
   function escapeHtml(value) {
@@ -47,34 +52,20 @@
       .replace(/'/g, '&#039;');
   }
 
-  function notify(message, type) {
+  function notify(message, type = 'info') {
     if (typeof UM.toast === 'function') {
-      UM.toast(message, type || 'info');
-      return;
+      UM.toast(message, type);
+    } else {
+      console.log('[U-MEAL PRO]', message);
     }
-
-    console.log('[U-MEAL]', message);
-  }
-
-  function showError(message) {
-    notify(message, 'error');
-  }
-
-  function showSuccess(message) {
-    notify(message, 'success');
-  }
-
-  function showInfo(message) {
-    notify(message, 'info');
   }
 
   function getSupabase() {
     if (UM.supabase) return UM.supabase;
-
     if (UM.client) return UM.client;
 
     throw new Error(
-      'Client Supabase indisponible dans le Core U-MEAL PRO.'
+      'Client Supabase indisponible dans le Core.'
     );
   }
 
@@ -89,23 +80,23 @@
 
     if (!organization) {
       throw new Error(
-        'Aucune organisation active. Sélectionnez une organisation.'
+        'Aucune organisation active.'
       );
     }
 
-    const organizationId =
+    const id =
       organization.id ||
       organization.organization_id ||
       organization.organizationId;
 
-    if (!organizationId) {
+    if (!id) {
       throw new Error(
-        'Impossible de déterminer l’identifiant de l’organisation active.'
+        'Identifiant de l’organisation active introuvable.'
       );
     }
 
     return {
-      id: String(organizationId),
+      id: String(id),
       name:
         organization.name ||
         organization.organization_name ||
@@ -121,7 +112,19 @@
     return navigator.onLine !== false;
   }
 
-  function setStatus(message, type) {
+  function formatDate(value) {
+    if (!value) return 'Non disponible';
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+      return 'Non disponible';
+    }
+
+    return date.toLocaleString('fr-FR');
+  }
+
+  function setStatus(message, type = 'info') {
     const element = document.getElementById(
       'synchro-status-message'
     );
@@ -163,31 +166,27 @@
   }
 
   function setButtonsDisabled(disabled) {
-    const buttons = document.querySelectorAll(
+    document.querySelectorAll(
       '.synchro-action-button'
-    );
-
-    buttons.forEach(function (button) {
+    ).forEach(function (button) {
       button.disabled = Boolean(disabled);
       button.style.opacity = disabled ? '0.6' : '1';
-      button.style.cursor = disabled ? 'not-allowed' : 'pointer';
+      button.style.cursor = disabled
+        ? 'not-allowed'
+        : 'pointer';
     });
   }
 
-  function formatDate(value) {
-    if (!value) return 'Non disponible';
-
-    const date = new Date(value);
-
-    if (Number.isNaN(date.getTime())) {
-      return 'Non disponible';
+  async function confirmAction(message) {
+    if (typeof UM.confirm === 'function') {
+      return Boolean(await UM.confirm(message));
     }
 
-    return date.toLocaleString('fr-FR');
+    return window.confirm(message);
   }
 
   /* ============================================================
-     CHARGEMENT DES SOURCES KOBO
+     CHARGEMENT DES SOURCES
      ============================================================ */
 
   async function loadSources() {
@@ -204,21 +203,20 @@
 
     if (error) {
       throw new Error(
-        'Impossible de charger les sources Kobo : ' + error.message
+        'Chargement des sources impossible : ' +
+        error.message
       );
     }
 
-    sources = Array.isArray(data) ? data : [];
-
-    // Vérification supplémentaire du périmètre organisationnel.
-    sources = sources.filter(function (source) {
-      return (
-        source &&
-        String(source.organization_id) === organization.id &&
-        source.active === true &&
-        source.source_type === 'kobo'
-      );
-    });
+    sources = (Array.isArray(data) ? data : [])
+      .filter(function (source) {
+        return (
+          source &&
+          String(source.organization_id) === organization.id &&
+          source.source_type === 'kobo' &&
+          source.active === true
+        );
+      });
 
     return sources;
   }
@@ -244,187 +242,336 @@
           </p>
         </div>
       `;
+
       return;
     }
 
-    let html = '';
-
-    sources.forEach(function (source) {
-      const sourceId = escapeHtml(source.id);
-      const sourceName = escapeHtml(source.source_name);
-      const formName = escapeHtml(
-        source.form_name || 'Formulaire non précisé'
-      );
-
-      html += `
+    container.innerHTML = sources.map(function (source) {
+      return `
         <div class="synchro-source-card">
           <div class="synchro-source-information">
-            <strong>${sourceName}</strong>
+            <strong>
+              ${escapeHtml(source.source_name)}
+            </strong>
+
             <div class="synchro-source-details">
-              ${formName}
+              ${escapeHtml(
+                source.form_name || 'Formulaire non précisé'
+              )}
             </div>
+
             <div class="synchro-source-details">
-              ${source.asset_uid
-                ? 'Identifiant Kobo : ' + escapeHtml(source.asset_uid)
-                : 'Identifiant Kobo non renseigné'}
+              Identifiant Kobo :
+              ${escapeHtml(source.asset_uid || 'Non renseigné')}
             </div>
           </div>
 
           <button
             type="button"
             class="synchro-action-button synchro-source-button"
-            data-source-id="${sourceId}"
+            data-source-id="${escapeHtml(source.id)}"
             ${isSynchronizing ? 'disabled' : ''}
           >
             Synchroniser
           </button>
         </div>
       `;
-    });
+    }).join('');
 
-    container.innerHTML = html;
-
-    container
-      .querySelectorAll('.synchro-source-button')
-      .forEach(function (button) {
-        button.addEventListener('click', function () {
-          const sourceId = button.getAttribute('data-source-id');
-
-          if (sourceId) {
-            synchronizeSource(sourceId);
-          }
-        });
+    container.querySelectorAll(
+      '.synchro-source-button'
+    ).forEach(function (button) {
+      button.addEventListener('click', function () {
+        synchronizeSource(
+          button.getAttribute('data-source-id')
+        );
       });
+    });
   }
 
   /* ============================================================
-     AFFICHAGE DU RESULTAT
+     NORMALISATION DES RÉSULTATS EDGE
      ============================================================ */
 
-  function renderResult(result) {
+  function normalizeResults(response) {
+    const rawResults = Array.isArray(response?.results)
+      ? response.results
+      : [];
+
+    const results = rawResults.map(function (item) {
+      return {
+        source_id: item.source_id || null,
+        source_name: item.source_name || 'Source sans nom',
+        status: item.status || 'unknown',
+        total_rows: Number(item.total_rows || 0),
+        inserted_rows: Number(item.inserted_rows || 0),
+        duplicate_rows: Number(item.duplicate_rows || 0),
+        missing_identifier_rows: Number(
+          item.missing_identifier_rows || 0
+        ),
+        errors: Number(item.errors || 0),
+        error: item.error || null,
+        batch_id: item.batch_id || null
+      };
+    });
+
+    const totals = results.reduce(function (acc, item) {
+      acc.total_rows += item.total_rows;
+      acc.inserted_rows += item.inserted_rows;
+      acc.duplicate_rows += item.duplicate_rows;
+      acc.missing_identifier_rows +=
+        item.missing_identifier_rows;
+      acc.errors += item.errors;
+
+      if (item.status === 'failed') {
+        acc.failed_sources++;
+      } else if (
+        item.status === 'completed' ||
+        item.status === 'completed_with_errors'
+      ) {
+        acc.completed_sources++;
+      }
+
+      return acc;
+    }, {
+      total_rows: 0,
+      inserted_rows: 0,
+      duplicate_rows: 0,
+      missing_identifier_rows: 0,
+      errors: 0,
+      completed_sources: 0,
+      failed_sources: 0
+    });
+
+    totals.sources_discovered = Number(
+      response?.sources_discovered ?? results.length
+    );
+
+    totals.sources_processed = Number(
+      response?.sources_processed ?? results.length
+    );
+
+    totals.not_processed_sources = Number(
+      response?.not_processed_sources ??
+      Math.max(
+        0,
+        totals.sources_discovered - totals.sources_processed
+      )
+    );
+
+    return {
+      success: response?.success === true,
+      organization_id: response?.organization_id || null,
+      version: response?.version || null,
+      synchronized_at: response?.synchronized_at || null,
+      duration_ms: Number(response?.duration_ms || 0),
+      message: response?.message || '',
+      results: results,
+      totals: totals
+    };
+  }
+
+  /* ============================================================
+     AFFICHAGE DU RÉCAPITULATIF
+     ============================================================ */
+
+  function renderResult(response) {
     const container = document.getElementById(
       'synchro-result'
     );
 
     if (!container) return;
 
-    if (!result) {
-      container.innerHTML = '';
+    if (!response) {
+      container.innerHTML = `
+        <p>Aucune synchronisation effectuée.</p>
+      `;
       return;
     }
 
-    const summary = result.summary || result.stats || {};
+    const result = normalizeResults(response);
+    const totals = result.totals;
 
-    const totalSources =
-      result.total_sources ??
-      result.sources_processed ??
-      summary.total_sources ??
-      0;
+    const statusLabel = result.success
+      ? 'Synchronisation terminée avec succès.'
+      : 'Synchronisation terminée avec des anomalies.';
 
-    const totalInserted =
-      result.inserted_records ??
-      result.total_inserted ??
-      summary.inserted_records ??
-      summary.inserted ??
-      0;
+    const sourceRows = result.results.map(function (item) {
+      const statusClass = item.status === 'failed'
+        ? 'synchro-badge-error'
+        : item.status === 'completed_with_errors'
+        ? 'synchro-badge-warning'
+        : item.status === 'completed'
+        ? 'synchro-badge-success'
+        : 'synchro-badge-neutral';
 
-    const totalDuplicates =
-      result.duplicate_records ??
-      result.total_duplicates ??
-      summary.duplicate_records ??
-      summary.duplicates ??
-      0;
+      const statusLabel = item.status === 'failed'
+        ? 'Échec'
+        : item.status === 'completed_with_errors'
+        ? 'Terminée avec anomalies'
+        : item.status === 'completed'
+        ? 'Terminée'
+        : escapeHtml(item.status);
 
-    const totalMissing =
-      result.missing_records ??
-      result.total_missing ??
-      summary.missing_records ??
-      summary.missing ??
-      0;
+      return `
+        <div class="synchro-detail-card">
 
-    const totalErrors =
-      result.errors_count ??
-      result.total_errors ??
-      summary.errors ??
-      0;
+          <div class="synchro-detail-header">
+            <strong>
+              ${escapeHtml(item.source_name)}
+            </strong>
 
-    const status = result.success === false
-      ? 'Synchronisation terminée avec des erreurs.'
-      : 'Synchronisation terminée.';
+            <span class="synchro-badge ${statusClass}">
+              ${statusLabel}
+            </span>
+          </div>
+
+          <div class="synchro-detail-grid">
+            <div>
+              <strong>${item.total_rows}</strong>
+              <span>Lues</span>
+            </div>
+
+            <div>
+              <strong>${item.inserted_rows}</strong>
+              <span>Insérées</span>
+            </div>
+
+            <div>
+              <strong>${item.duplicate_rows}</strong>
+              <span>Doublons</span>
+            </div>
+
+            <div>
+              <strong>${item.missing_identifier_rows}</strong>
+              <span>Sans identifiant</span>
+            </div>
+
+            <div>
+              <strong>${item.errors}</strong>
+              <span>Erreurs</span>
+            </div>
+          </div>
+
+          ${
+            item.batch_id
+              ? `
+                <div class="synchro-small-text">
+                  Lot : ${escapeHtml(item.batch_id)}
+                </div>
+              `
+              : ''
+          }
+
+          ${
+            item.error
+              ? `
+                <div class="synchro-error-text">
+                  ${escapeHtml(item.error)}
+                </div>
+              `
+              : ''
+          }
+
+        </div>
+      `;
+    }).join('');
 
     container.innerHTML = `
       <div class="synchro-result-card">
-        <h3>Résultat de la synchronisation</h3>
 
-        <p>${escapeHtml(status)}</p>
+        <h3>${statusLabel}</h3>
+
+        <p>
+          ${escapeHtml(result.message)}
+        </p>
 
         <div class="synchro-result-grid">
+
           <div>
-            <strong>${escapeHtml(totalSources)}</strong>
+            <strong>${totals.sources_discovered}</strong>
+            <span>Sources identifiées</span>
+          </div>
+
+          <div>
+            <strong>${totals.sources_processed}</strong>
             <span>Sources traitées</span>
           </div>
 
           <div>
-            <strong>${escapeHtml(totalInserted)}</strong>
-            <span>Enregistrements ajoutés</span>
+            <strong>${totals.completed_sources}</strong>
+            <span>Sources terminées</span>
           </div>
 
           <div>
-            <strong>${escapeHtml(totalDuplicates)}</strong>
+            <strong>${totals.failed_sources}</strong>
+            <span>Sources échouées</span>
+          </div>
+
+          <div>
+            <strong>${totals.not_processed_sources}</strong>
+            <span>Non traitées</span>
+          </div>
+
+          <div>
+            <strong>${totals.total_rows}</strong>
+            <span>Soumissions lues</span>
+          </div>
+
+          <div>
+            <strong>${totals.inserted_rows}</strong>
+            <span>Nouvelles soumissions</span>
+          </div>
+
+          <div>
+            <strong>${totals.duplicate_rows}</strong>
             <span>Doublons ignorés</span>
           </div>
 
           <div>
-            <strong>${escapeHtml(totalMissing)}</strong>
+            <strong>${totals.missing_identifier_rows}</strong>
             <span>Identifiants manquants</span>
           </div>
 
           <div>
-            <strong>${escapeHtml(totalErrors)}</strong>
-            <span>Erreurs</span>
+            <strong>${totals.errors}</strong>
+            <span>Erreurs de sources</span>
           </div>
+
+        </div>
+
+        <h4>Détail par source</h4>
+
+        ${
+          sourceRows ||
+          '<p>Aucun résultat individuel retourné.</p>'
+        }
+
+        <div class="synchro-result-date">
+          Date : ${formatDate(
+            result.synchronized_at || new Date().toISOString()
+          )}
         </div>
 
         <div class="synchro-result-date">
-          Dernière réponse : ${formatDate(new Date().toISOString())}
+          Durée : ${(result.duration_ms / 1000).toFixed(1)} secondes
         </div>
 
-        ${
-          Array.isArray(result.results)
-            ? result.results.map(function (item) {
-                return `
-                  <div class="synchro-source-result">
-                    <strong>
-                      ${escapeHtml(item.source_name || item.source_id || 'Source')}
-                    </strong>
-                    <span>
-                      ${escapeHtml(item.status || 'Résultat reçu')}
-                    </span>
-                    ${
-                      item.error
-                        ? `<p>${escapeHtml(item.error)}</p>`
-                        : ''
-                    }
-                  </div>
-                `;
-              }).join('')
-            : ''
-        }
       </div>
     `;
   }
 
   /* ============================================================
-     APPEL DE LA FONCTION EDGE
+     APPEL EDGE FUNCTION
      ============================================================ */
 
-  async function invokeSynchronization(sourceId) {
+  async function invokeSynchronization(sourceId = null) {
     const organization = getActiveOrganization();
     const supabase = getSupabase();
 
     if (!isOnline()) {
       throw new Error(
-        'Connexion Internet nécessaire pour synchroniser les données Kobo.'
+        'Connexion Internet nécessaire pour synchroniser Kobo.'
       );
     }
 
@@ -435,7 +582,7 @@
 
       if (!selectedSource) {
         throw new Error(
-          'Cette source Kobo ne fait pas partie de l’organisation active.'
+          'La source sélectionnée est absente de l’organisation active.'
         );
       }
 
@@ -443,16 +590,11 @@
         String(selectedSource.organization_id) !== organization.id
       ) {
         throw new Error(
-          'Sécurité : la source sélectionnée appartient à une autre organisation.'
+          'La source appartient à une autre organisation.'
         );
       }
     }
 
-    /*
-      IMPORTANT :
-      organization_id est désormais transmis explicitement.
-      La fonction Edge doit toujours appliquer ce périmètre.
-    */
     const payload = {
       organization_id: organization.id
     };
@@ -462,12 +604,18 @@
     }
 
     setStatus(
-      'Synchronisation en cours pour : ' + organization.name,
+      'Synchronisation en cours pour ' + organization.name + '...',
       'info'
     );
 
     setProgress(10);
 
+    /*
+     * IMPORTANT :
+     * Une réponse HTTP 500 peut contenir des résultats individuels.
+     * Nous essayons donc de lire le corps de réponse avant
+     * de décider si nous devons afficher les détails.
+     */
     const { data, error } = await supabase.functions.invoke(
       FUNCTION_NAME,
       {
@@ -477,22 +625,32 @@
 
     setProgress(90);
 
+    if (data) {
+      lastResult = data;
+      renderResult(data);
+    }
+
     if (error) {
       let details = error.message || 'Erreur inconnue';
 
       if (error.context) {
         try {
           if (typeof error.context.json === 'function') {
-            const responseBody = await error.context.json();
+            const body = await error.context.json();
 
-            if (responseBody && responseBody.error) {
-              details = responseBody.error;
-            } else if (responseBody && responseBody.message) {
-              details = responseBody.message;
+            if (body?.error) {
+              details = body.error;
+            } else if (body?.message) {
+              details = body.message;
+            }
+
+            if (body?.results) {
+              lastResult = body;
+              renderResult(body);
             }
           }
         } catch (ignored) {
-          // Le message Supabase initial reste disponible.
+          // On conserve le message Supabase.
         }
       }
 
@@ -501,36 +659,33 @@
 
     if (!data) {
       throw new Error(
-        'La fonction de synchronisation n’a retourné aucune donnée.'
+        'La fonction Edge n’a retourné aucune donnée.'
       );
     }
 
-    if (data.success === false) {
-      const message =
+    if (data.success !== true) {
+      throw new Error(
         data.message ||
         data.error ||
-        'La synchronisation a rencontré une erreur.';
-
-      lastResult = data;
-      renderResult(data);
-
-      throw new Error(message);
+        'La synchronisation a rencontré des anomalies.'
+      );
     }
 
-    lastResult = data;
     setProgress(100);
-    renderResult(data);
 
     return data;
   }
 
   /* ============================================================
-     SYNCHRONISER UNE SOURCE
+     SYNCHRONISATION INDIVIDUELLE
      ============================================================ */
 
   async function synchronizeSource(sourceId) {
     if (isSynchronizing) {
-      showInfo('Une synchronisation est déjà en cours.');
+      notify(
+        'Une synchronisation est déjà en cours.',
+        'warning'
+      );
       return;
     }
 
@@ -539,21 +694,22 @@
     });
 
     if (!source) {
-      showError('Source Kobo introuvable.');
+      notify('Source Kobo introuvable.', 'error');
       return;
     }
 
-    const confirmed = typeof UM.confirm === 'function'
-      ? await UM.confirm(
-          'Confirmer la synchronisation de la source "' +
-          source.source_name +
-          '" ?'
-        )
-      : window.confirm(
-          'Confirmer la synchronisation de la source "' +
-          source.source_name +
-          '" ?'
-        );
+    let confirmed = false;
+
+    try {
+      confirmed = await confirmAction(
+        'Confirmer la synchronisation de "' +
+        source.source_name +
+        '" ?'
+      );
+    } catch (error) {
+      notify('Impossible de confirmer cette action.', 'error');
+      return;
+    }
 
     if (!confirmed) return;
 
@@ -564,24 +720,33 @@
     try {
       const result = await invokeSynchronization(sourceId);
 
-      showSuccess(
-        result.message || 'Synchronisation de la source terminée.'
-      );
+      renderResult(result);
 
       setStatus(
-        'Synchronisation terminée avec succès.',
+        result.message || 'Synchronisation terminée.',
+        'success'
+      );
+
+      notify(
+        result.message || 'Synchronisation terminée.',
         'success'
       );
 
     } catch (error) {
-      console.error('[U-MEAL] Synchronisation Kobo :', error);
+      console.error(
+        '[U-MEAL PRO] Synchronisation individuelle :',
+        error
+      );
 
       setStatus(
-        error.message || 'Erreur pendant la synchronisation.',
+        error.message || 'Erreur de synchronisation.',
         'error'
       );
 
-      showError(error.message || 'Erreur de synchronisation.');
+      notify(
+        error.message || 'Erreur de synchronisation.',
+        'error'
+      );
 
     } finally {
       isSynchronizing = false;
@@ -591,35 +756,40 @@
   }
 
   /* ============================================================
-     SYNCHRONISER TOUTES LES SOURCES DE L'ORGANISATION
+     SYNCHRONISATION GÉNÉRALE
      ============================================================ */
 
   async function synchronizeAll() {
     if (isSynchronizing) {
-      showInfo('Une synchronisation est déjà en cours.');
+      notify(
+        'Une synchronisation est déjà en cours.',
+        'warning'
+      );
       return;
     }
 
     if (!sources.length) {
-      showInfo(
-        'Aucune source Kobo active à synchroniser.'
+      notify(
+        'Aucune source Kobo active.',
+        'warning'
       );
       return;
     }
 
     const organization = getActiveOrganization();
 
-    const confirmed = typeof UM.confirm === 'function'
-      ? await UM.confirm(
-          'Synchroniser toutes les sources Kobo actives de "' +
-          organization.name +
-          '" ?'
-        )
-      : window.confirm(
-          'Synchroniser toutes les sources Kobo actives de "' +
-          organization.name +
-          '" ?'
-        );
+    let confirmed = false;
+
+    try {
+      confirmed = await confirmAction(
+        'Synchroniser toutes les sources Kobo actives de "' +
+        organization.name +
+        '" ?'
+      );
+    } catch (error) {
+      notify('Impossible de confirmer cette action.', 'error');
+      return;
+    }
 
     if (!confirmed) return;
 
@@ -628,31 +798,35 @@
     setProgress(0);
 
     try {
-      /*
-        source_id n'est volontairement pas envoyé :
-        la fonction Edge synchronise toutes les sources
-        appartenant uniquement à organization_id.
-      */
       const result = await invokeSynchronization(null);
 
-      showSuccess(
-        result.message || 'Synchronisation générale terminée.'
-      );
+      renderResult(result);
 
       setStatus(
-        'Synchronisation de toutes les sources terminée.',
-        'success'
+        result.message || 'Synchronisation générale terminée.',
+        result.success ? 'success' : 'warning'
+      );
+
+      notify(
+        result.message || 'Synchronisation générale terminée.',
+        result.success ? 'success' : 'warning'
       );
 
     } catch (error) {
-      console.error('[U-MEAL] Synchronisation générale :', error);
+      console.error(
+        '[U-MEAL PRO] Synchronisation générale :',
+        error
+      );
 
       setStatus(
-        error.message || 'Erreur pendant la synchronisation.',
+        error.message || 'Erreur de synchronisation.',
         'error'
       );
 
-      showError(error.message || 'Erreur de synchronisation.');
+      notify(
+        error.message || 'Erreur de synchronisation.',
+        'error'
+      );
 
     } finally {
       isSynchronizing = false;
@@ -662,7 +836,7 @@
   }
 
   /* ============================================================
-     RAFRAÎCHISSEMENT DES SOURCES
+     ACTUALISATION
      ============================================================ */
 
   async function refreshSources() {
@@ -691,14 +865,15 @@
       );
 
     } catch (error) {
-      console.error('[U-MEAL] Chargement des sources :', error);
-
-      setStatus(
-        error.message || 'Impossible de charger les sources.',
-        'error'
+      console.error(
+        '[U-MEAL PRO] Actualisation des sources :',
+        error
       );
 
-      showError(error.message || 'Erreur de chargement.');
+      setStatus(
+        error.message || 'Erreur de chargement.',
+        'error'
+      );
 
       const container = document.getElementById(
         'synchro-sources-list'
@@ -711,19 +886,22 @@
           </div>
         `;
       }
+
+      notify(
+        error.message || 'Erreur de chargement des sources.',
+        'error'
+      );
     }
   }
 
   /* ============================================================
-     INTERFACE DU MODULE
+     INTERFACE
      ============================================================ */
 
   function render(container) {
-    currentContainer = container;
-
     if (!container) {
       console.error(
-        '[U-MEAL] Conteneur du module Synchronisation Kobo absent.'
+        '[U-MEAL PRO] Conteneur Synchronisation absent.'
       );
       return;
     }
@@ -750,7 +928,8 @@
           color: var(--text-color, #333);
         }
 
-        .synchro-header {
+        .synchro-header,
+        .synchro-panel {
           padding: 18px;
           border-radius: 12px;
           background: var(--card-bg, #fff);
@@ -760,17 +939,6 @@
         .synchro-header h2 {
           margin: 0 0 8px;
           color: #356B35;
-        }
-
-        .synchro-header p {
-          margin: 5px 0;
-        }
-
-        .synchro-panel {
-          padding: 18px;
-          border-radius: 12px;
-          background: var(--card-bg, #fff);
-          border: 1px solid var(--border-color, #ddd);
         }
 
         .synchro-panel h3 {
@@ -789,13 +957,9 @@
           border-radius: 8px;
           padding: 10px 15px;
           background: #356B35;
-          color: #fff;
+          color: white;
           font-weight: 600;
           cursor: pointer;
-        }
-
-        .synchro-action-button:hover:not(:disabled) {
-          filter: brightness(.92);
         }
 
         .synchro-source-card {
@@ -814,9 +978,10 @@
           overflow-wrap: anywhere;
         }
 
-        .synchro-source-details {
+        .synchro-source-details,
+        .synchro-small-text {
           margin-top: 5px;
-          font-size: 13px;
+          font-size: 12px;
           opacity: .75;
         }
 
@@ -824,7 +989,6 @@
           padding: 10px 12px;
           border-radius: 8px;
           background: var(--background-secondary, #f5f5f5);
-          font-size: 14px;
         }
 
         .synchro-progress-container {
@@ -867,14 +1031,16 @@
           border-radius: 10px;
         }
 
-        .synchro-result-grid {
+        .synchro-result-grid,
+        .synchro-detail-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+          grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
           gap: 10px;
           margin: 14px 0;
         }
 
-        .synchro-result-grid > div {
+        .synchro-result-grid > div,
+        .synchro-detail-grid > div {
           display: flex;
           flex-direction: column;
           gap: 5px;
@@ -883,20 +1049,71 @@
           background: var(--background-secondary, #f5f5f5);
         }
 
-        .synchro-result-grid strong {
-          font-size: 22px;
+        .synchro-result-grid strong,
+        .synchro-detail-grid strong {
+          font-size: 21px;
           color: #356B35;
         }
 
         .synchro-result-grid span,
-        .synchro-result-date {
+        .synchro-detail-grid span {
           font-size: 12px;
           opacity: .8;
         }
 
-        .synchro-source-result {
-          padding: 10px 0;
-          border-top: 1px solid var(--border-color, #ddd);
+        .synchro-detail-card {
+          padding: 14px;
+          margin: 12px 0;
+          border: 1px solid var(--border-color, #ddd);
+          border-radius: 10px;
+        }
+
+        .synchro-detail-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+
+        .synchro-badge {
+          display: inline-block;
+          padding: 5px 9px;
+          border-radius: 20px;
+          font-size: 11px;
+          font-weight: 600;
+        }
+
+        .synchro-badge-success {
+          background: #e6f4ea;
+          color: #237a3b;
+        }
+
+        .synchro-badge-warning {
+          background: #fff4d6;
+          color: #805b00;
+        }
+
+        .synchro-badge-error {
+          background: #fde8e7;
+          color: #b42318;
+        }
+
+        .synchro-badge-neutral {
+          background: #eee;
+          color: #555;
+        }
+
+        .synchro-error-text {
+          margin-top: 10px;
+          color: #b42318;
+          font-size: 13px;
+        }
+
+        .synchro-result-date {
+          margin-top: 10px;
+          font-size: 12px;
+          opacity: .75;
         }
 
         @media (max-width: 600px) {
@@ -915,19 +1132,21 @@
 
         <div class="synchro-header">
           <h2>Synchronisation Kobo</h2>
+
           <p>
             Synchronisation des soumissions KoboToolbox
             vers la base de données U-MEAL PRO.
           </p>
+
           <p>
             <strong>Organisation active :</strong>
             <span id="synchro-organization-name">
               ${escapeHtml(organization.name)}
             </span>
           </p>
+
           <p>
-            <strong>Version du module :</strong>
-            ${VERSION}
+            <strong>Version :</strong> ${VERSION}
           </p>
         </div>
 
@@ -935,7 +1154,7 @@
           <h3>Actions de synchronisation</h3>
 
           <p>
-            La synchronisation générale concerne uniquement
+            La synchronisation générale traite uniquement
             les sources Kobo actives de l'organisation affichée.
           </p>
 
@@ -959,7 +1178,7 @@
 
           <div class="synchro-status">
             <span id="synchro-status-message">
-              Chargement des sources Kobo...
+              Chargement...
             </span>
           </div>
 
@@ -978,36 +1197,32 @@
 
         <div class="synchro-panel">
           <h3>Sources Kobo de l'organisation</h3>
+
           <div id="synchro-sources-list">
             Chargement...
           </div>
         </div>
 
         <div class="synchro-panel">
-          <h3>Résultat de la synchronisation</h3>
+          <h3>Résultats de synchronisation</h3>
+
           <div id="synchro-result">
-            <p>Aucune synchronisation effectuée dans cette session.</p>
+            <p>
+              Aucune synchronisation effectuée dans cette session.
+            </p>
           </div>
         </div>
 
       </div>
     `;
 
-    const allButton = document.getElementById(
+    document.getElementById(
       'synchro-all-button'
-    );
+    )?.addEventListener('click', synchronizeAll);
 
-    const refreshButton = document.getElementById(
+    document.getElementById(
       'synchro-refresh-button'
-    );
-
-    if (allButton) {
-      allButton.addEventListener('click', synchronizeAll);
-    }
-
-    if (refreshButton) {
-      refreshButton.addEventListener('click', refreshSources);
-    }
+    )?.addEventListener('click', refreshSources);
 
     refreshSources();
   }
@@ -1028,9 +1243,10 @@
   };
 
   console.log(
-    '[U-MEAL PRO] Module Synchronisation Kobo v' +
+    '[U-MEAL PRO] Synchronisation Kobo v' +
     VERSION +
-    ' chargé.'
+    ' chargée.'
   );
 
 })();
+
