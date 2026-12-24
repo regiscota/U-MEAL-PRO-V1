@@ -1,29 +1,29 @@
-/* =========================================================
-   U-MEAL PRO V1
-   MODULE UNIVERSEL DES RESPONSABILITES
-   VERSION 1.2.0
 
-   ESPACE PERSONNEL ET GESTION DES AFFECTATIONS
+  
+/* ============================================================
+   U-MEAL PRO
+   MODULE : RESPONSABILITÉS ET ESPACE PERSONNEL
+   VERSION : 1.3.0
 
-   AMELIORATIONS :
-   - Tableau de bord personnel modernisé
-   - Navigation intérieure par onglets
-   - Cartes statistiques
-   - Profil professionnel
-   - Catalogue des responsabilités avec recherche
-   - Circuit de travail graphique SVG
-   - Transmission enquêteur -> Responsable MEAL
-   - Contrôle intermédiaire facultatif du superviseur
-   - Retour des corrections vers l'enquêteur
-   - Validation par une personne autorisée
-   - Archivage et traçabilité
-   - Interface responsive téléphone / ordinateur
-   - Accessibilité
-   - Gestion réelle des affectations via super-api
-   - Référentiel des responsabilités chargé depuis Supabase
-   - Membres et projets filtrés par organisation active
-   - Historique et sécurité contrôlés par super-api
-   ========================================================= */
+   FONCTIONS :
+   1. Profil personnel
+   2. Tableau de bord
+   3. Boîte de réception personnelle
+   4. Consultation des tâches du workflow
+   5. Démarrage et soumission des tâches
+   6. Catalogue des responsabilités
+   7. Gestion des affectations
+   8. Circuit de transmission et validation
+   9. Isolation par organisation active
+
+   SUPABASE :
+   - data_workflow_tasks
+   - data_workflow_assignments
+   - data_workflow_assignment_history
+   - get_my_workflow_tasks(uuid)
+   - super-api
+
+   ============================================================ */
 
 (function () {
   'use strict';
@@ -31,206 +31,143 @@
   const UM = window.UM;
 
   if (!UM) {
-    console.error(
-      'U-MEAL PRO : moteur des responsabilités indisponible.'
-    );
+    console.error('U-MEAL PRO : UM indisponible.');
     return;
   }
 
-  // =======================================================
-  // 1. CONFIGURATION
-  // =======================================================
-
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
 
   const COLORS = {
     green: '#356B35',
-    greenDark: '#244D27',
-    greenLight: '#EAF3EA',
     brown: '#79502F',
     burgundy: '#713C45',
-    light: '#F4F7F4',
-    white: '#FFFFFF',
-    border: '#E1E8E1',
-    text: '#263326',
-    muted: '#718071',
-    orange: '#B7791F',
-    blue: '#326A91',
-    red: '#A64242'
+    blue: '#3478A5',
+    orange: '#D97706',
+    red: '#B42318',
+    text: '#263238',
+    muted: '#667085',
+    border: '#E2E8F0',
+    background: '#F7F9F7'
   };
 
   let activeTab = 'overview';
   let searchQuery = '';
 
-  // =======================================================
-  // 2. CATALOGUE UNIVERSEL DES RESPONSABILITES
-  // =======================================================
-
   const RESPONSIBILITIES = [
     {
       code: 'collector',
-      title: 'Agent de collecte',
-      icon: '📝',
-      category: 'Collecte',
-      color: COLORS.green,
-      mission:
-        'Collecter les informations auprès des bénéficiaires, partenaires et communautés.',
+      name: 'Enquêteur / Collecteur',
+      category: 'Terrain',
+      description: 'Collecte et transmission des données.',
       actions: [
-        'Consulter les tâches attribuées',
-        'Réaliser les enquêtes',
         'Collecter les données',
         'Vérifier les formulaires',
-        'Transmettre les données au Responsable MEAL'
-      ]
-    },
-    {
-      code: 'data_controller',
-      title: 'Contrôleur des données',
-      icon: '🔍',
-      category: 'Qualité',
-      color: COLORS.brown,
-      mission:
-        'Effectuer les premiers contrôles de cohérence et de complétude des données.',
-      actions: [
-        'Examiner les données reçues',
-        'Identifier les incohérences',
-        'Signaler les erreurs',
-        'Demander des corrections',
-        'Transmettre les dossiers contrôlés'
+        'Soumettre les données'
       ]
     },
     {
       code: 'field_officer',
-      title: 'Agent de terrain',
-      icon: '🚶',
+      name: 'Agent de terrain',
       category: 'Terrain',
-      color: COLORS.green,
-      mission:
-        'Mettre en œuvre les activités et interventions sur les sites attribués.',
+      description: 'Mise en œuvre et suivi des activités.',
       actions: [
-        'Consulter les instructions',
-        'Exécuter les activités',
-        'Documenter les interventions',
-        'Produire les comptes rendus',
-        'Signaler les difficultés'
+        'Suivre les activités',
+        'Documenter les réalisations',
+        'Transmettre les rapports'
       ]
     },
     {
       code: 'field_supervisor',
-      title: 'Superviseur de terrain',
-      icon: '🧭',
+      name: 'Superviseur terrain',
       category: 'Supervision',
-      color: COLORS.burgundy,
-      mission:
-        'Encadrer les équipes et vérifier la bonne réalisation des activités.',
+      description: 'Supervision et vérification des activités terrain.',
       actions: [
-        'Consulter les affectations de son équipe',
-        'Suivre les tâches',
-        'Contrôler les activités',
-        'Formuler des observations',
-        'Transmettre les rapports de supervision'
+        'Superviser les collecteurs',
+        'Vérifier les données',
+        'Transmettre les observations'
+      ]
+    },
+    {
+      code: 'data_controller',
+      name: 'Contrôleur des données',
+      category: 'Qualité',
+      description: 'Contrôle de la qualité des données.',
+      actions: [
+        'Vérifier la complétude',
+        'Contrôler la cohérence',
+        'Signaler les anomalies'
       ]
     },
     {
       code: 'data_manager',
-      title: 'Gestionnaire des données',
-      icon: '🗂️',
+      name: 'Gestionnaire des données',
       category: 'Données',
-      color: COLORS.brown,
-      mission:
-        'Organiser, structurer et assurer la traçabilité des données du projet.',
+      description: 'Gestion, organisation et sécurisation des données.',
       actions: [
-        'Organiser les données',
+        'Organiser les bases',
         'Contrôler les imports',
-        'Suivre les versions',
-        'Préparer les jeux de données',
-        'Documenter les opérations'
+        'Préparer les données'
       ]
     },
     {
       code: 'meal_manager',
-      title: 'Responsable MEAL',
-      icon: '📊',
-      category: 'Suivi-évaluation',
-      color: COLORS.burgundy,
-      mission:
-        'Piloter le suivi-évaluation, la redevabilité, l’apprentissage et la qualité des résultats.',
+      name: 'Responsable MEAL',
+      category: 'MEAL',
+      description: 'Suivi-évaluation, redevabilité et apprentissage.',
       actions: [
-        'Recevoir les données transmises',
-        'Contrôler la qualité des données',
-        'Examiner les résultats',
+        'Contrôler les données',
         'Demander des corrections',
-        'Valider selon les autorisations',
-        'Produire les rapports MEAL'
+        'Analyser les résultats',
+        'Valider les données selon les autorisations'
       ]
     },
     {
       code: 'project_coordinator',
-      title: 'Coordonnateur de projet',
-      icon: '🎯',
+      name: 'Coordonnateur de projet',
       category: 'Coordination',
-      color: COLORS.green,
-      mission:
-        'Coordonner les équipes, les activités et les interventions du projet.',
+      description: 'Coordination et validation des activités du projet.',
       actions: [
-        'Suivre le plan de travail',
-        'Coordonner les équipes',
-        'Examiner les rapports',
-        'Suivre les échéances',
-        'Signaler les difficultés'
+        'Superviser le projet',
+        'Examiner les résultats',
+        'Valider les décisions autorisées'
       ]
     },
     {
       code: 'project_manager',
-      title: 'Responsable de projet',
-      icon: '📁',
+      name: 'Chef de projet',
       category: 'Gestion',
-      color: COLORS.brown,
-      mission:
-        'Assurer la gestion opérationnelle et le suivi global du projet.',
+      description: 'Gestion opérationnelle du projet.',
       actions: [
-        'Suivre les activités',
-        'Superviser les équipes',
-        'Examiner les résultats',
-        'Suivre les livrables',
-        'Produire les rapports de projet'
-      ]
-    },
-    {
-      code: 'viewer',
-      title: 'Consultant',
-      icon: '👁️',
-      category: 'Consultation',
-      color: COLORS.muted,
-      mission:
-        'Consulter les informations auxquelles les droits d’accès ont été accordés.',
-      actions: [
-        'Consulter les informations autorisées',
-        'Consulter les rapports autorisés',
-        'Consulter les résultats accessibles'
+        'Planifier les activités',
+        'Suivre les réalisations',
+        'Examiner les rapports'
       ]
     },
     {
       code: 'workflow_manager',
-      title: 'Gestionnaire des circuits',
-      icon: '🔄',
-      category: 'Workflow',
-      color: COLORS.burgundy,
-      mission:
-        'Organiser les étapes de traitement, les responsabilités et les circuits de validation.',
+      name: 'Gestionnaire du workflow',
+      category: 'Administration',
+      description: 'Gestion du circuit de traitement.',
       actions: [
-        'Configurer les circuits',
-        'Organiser les étapes',
-        'Suivre les transmissions',
-        'Suivre les accusés de réception',
-        'Suivre les corrections'
+        'Suivre les tâches',
+        'Contrôler les affectations',
+        'Suivre les étapes'
+      ]
+    },
+    {
+      code: 'viewer',
+      name: 'Lecteur',
+      category: 'Consultation',
+      description: 'Consultation des informations autorisées.',
+      actions: [
+        'Consulter les informations autorisées'
       ]
     }
   ];
 
-  // =======================================================
-  // 3. OUTILS D'AFFICHAGE
-  // =======================================================
+  // =========================================================
+  // 1. OUTILS GÉNÉRAUX
+  // =========================================================
 
   function element(tag, className, content) {
     const node = document.createElement(tag);
@@ -246,903 +183,608 @@
     return node;
   }
 
-  function createIcon(icon, className) {
-    const node = element(
-      'span',
-      className || 'rp-icon',
-      icon
-    );
-
-    node.setAttribute('aria-hidden', 'true');
-
-    return node;
-  }
-
-  function getUser() {
-    if (typeof UM.user === 'function') {
-      return UM.user() || {};
+  function getSupabaseClient() {
+    if (typeof UM.getSupabase === 'function') {
+      return UM.getSupabase();
     }
 
-    return {};
+    return UM.supabase || null;
   }
 
-  function getOrganization() {
-    if (typeof UM.organization === 'function') {
-      return UM.organization() || {};
-    }
-
-    return {};
+  function getCurrentUser() {
+    return typeof UM.user === 'function'
+      ? UM.user()
+      : null;
   }
 
-  function getUserName() {
-    const user = getUser();
+  function getActiveOrganization() {
+    return typeof UM.organization === 'function'
+      ? UM.organization()
+      : null;
+  }
+
+  function getActiveOrganizationId() {
+    const organization = getActiveOrganization();
 
     return (
-      user.full_name ||
-      user.name ||
-      user.user_metadata?.full_name ||
-      user.email ||
-      'Utilisateur'
+      organization?.id ||
+      UM.activeOrganizationId ||
+      null
     );
   }
 
-  function getInitials(name) {
-    return String(name)
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map(part => part.charAt(0).toUpperCase())
-      .join('');
+  function isPlatformSuperAdmin() {
+    const user = getCurrentUser();
+
+    return user?.global_role === 'super_admin';
+  }
+
+  function showMessage(container, message, type) {
+    if (!container) return;
+
+    container.replaceChildren();
+
+    container.className =
+      'rp-message ' + (type || 'info');
+
+    container.textContent = message;
   }
 
   function createButton(label, className, callback) {
     const button = element(
       'button',
-      className || 'rp-button',
+      'rp-button ' + (className || ''),
       label
     );
 
     button.type = 'button';
-    button.addEventListener('click', callback);
+
+    button.addEventListener('click', async () => {
+      if (button.disabled) return;
+
+      try {
+        await callback();
+      } catch (error) {
+        console.error('U-MEAL PRO : action impossible', error);
+      }
+    });
 
     return button;
   }
 
   function sectionHeading(title, description, eyebrow) {
-    const heading = element(
-      'div',
-      'rp-section-heading'
-    );
+    const wrapper = element('div', 'rp-section-heading');
 
     if (eyebrow) {
-      heading.appendChild(
+      wrapper.appendChild(
         element('span', 'rp-eyebrow', eyebrow)
       );
     }
 
-    heading.append(
-      element('h3', '', title),
+    wrapper.appendChild(element('h3', '', title));
+
+    if (description) {
+      wrapper.appendChild(
+        element('p', '', description)
+      );
+    }
+
+    return wrapper;
+  }
+
+  function emptyState(title, description, symbol) {
+    const wrapper = element('div', 'rp-empty');
+
+    wrapper.append(
+      element('div', 'rp-empty-icon', symbol || '📭'),
+      element('strong', '', title),
       element('p', '', description)
     );
 
-    return heading;
+    return wrapper;
   }
 
-  function emptyState(title, description, icon) {
-    const box = element('div', 'rp-empty-state');
+  function createFormField(labelText, input, required) {
+    const wrapper = element('label', 'rp-form-field');
 
-    box.append(
-      createIcon(icon || '📂', 'rp-empty-icon'),
-      element('h4', '', title),
-      element('p', '', description)
+    const label = element(
+      'span',
+      '',
+      labelText + (required ? ' *' : '')
     );
 
-    return box;
+    wrapper.append(label, input);
+
+    return wrapper;
   }
 
-  // =======================================================
-  // 4. STYLES
-  // =======================================================
+  function createSelect(id, placeholder) {
+    const select = element('select');
+
+    select.id = id;
+    select.required = false;
+
+    const option = element('option', '', placeholder);
+    option.value = '';
+
+    select.appendChild(option);
+
+    return select;
+  }
+
+  function addOption(select, value, label) {
+    const option = element('option', '', label);
+    option.value = value;
+    select.appendChild(option);
+  }
 
   function injectStyles() {
-    if (document.getElementById('rp-module-styles')) {
+    if (document.getElementById('rp-module-styles-v130')) {
       return;
     }
 
-    const style = document.createElement('style');
-
-    style.id = 'rp-module-styles';
+    const style = element('style');
+    style.id = 'rp-module-styles-v130';
 
     style.textContent = `
-
       .rp-container {
-        width: 100%;
-        max-width: 1500px;
-        margin: 0 auto;
         color: ${COLORS.text};
-        font-family: inherit;
+        width: 100%;
         box-sizing: border-box;
       }
 
-      .rp-container *,
-      .rp-container *::before,
-      .rp-container *::after {
+      .rp-container * {
         box-sizing: border-box;
       }
 
       .rp-hero {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 20px;
-        padding: 30px;
-        border-radius: 18px;
-        color: white;
-        background:
-          radial-gradient(
-            circle at 90% 15%,
-            rgba(255,255,255,.15),
-            transparent 32%
-          ),
-          linear-gradient(
-            120deg,
-            ${COLORS.greenDark},
-            ${COLORS.green}
-          );
-        margin-bottom: 22px;
-        box-shadow: 0 8px 24px rgba(37,78,39,.13);
-      }
-
-      .rp-hero-content {
-        min-width: 0;
-      }
-
-      .rp-hero-label {
-        display: inline-block;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 1.2px;
-        text-transform: uppercase;
-        color: #DDEEDD;
-        margin-bottom: 12px;
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        gap:20px;
+        padding:26px;
+        margin-bottom:20px;
+        border-radius:16px;
+        color:white;
+        background:linear-gradient(120deg,${COLORS.green},#244B2B);
       }
 
       .rp-hero h2 {
-        color: white;
-        font-size: clamp(22px, 3vw, 30px);
-        line-height: 1.2;
-        margin: 0 0 10px;
+        margin:8px 0;
+        font-size:24px;
       }
 
       .rp-hero p {
-        color: #EAF3EA;
-        max-width: 700px;
-        margin: 0;
-        line-height: 1.7;
-        font-size: 14px;
+        margin:0;
+        opacity:.9;
+        line-height:1.6;
+      }
+
+      .rp-hero-label {
+        font-size:11px;
+        font-weight:800;
+        letter-spacing:1px;
       }
 
       .rp-hero-symbol {
-        flex: 0 0 105px;
-        width: 105px;
-        height: 105px;
-        border: 1px solid rgba(255,255,255,.3);
-        background: rgba(255,255,255,.12);
-        border-radius: 25px;
-        display: grid;
-        place-items: center;
-        font-size: 48px;
+        font-size:48px;
       }
 
       .rp-profile {
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        padding: 18px;
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 15px;
-        margin-bottom: 22px;
+        display:flex;
+        flex-wrap:wrap;
+        gap:16px;
+        align-items:center;
+        padding:16px;
+        margin-bottom:18px;
+        border:1px solid ${COLORS.border};
+        border-radius:12px;
+        background:white;
       }
 
       .rp-avatar {
-        width: 62px;
-        height: 62px;
-        min-width: 62px;
-        border-radius: 18px;
-        background: ${COLORS.greenLight};
-        color: ${COLORS.green};
-        display: grid;
-        place-items: center;
-        font-size: 21px;
-        font-weight: 800;
+        width:48px;
+        height:48px;
+        border-radius:50%;
+        display:grid;
+        place-items:center;
+        color:white;
+        background:${COLORS.green};
+        font-size:20px;
       }
 
-      .rp-profile-main {
-        flex: 1;
-        min-width: 0;
+      .rp-profile-info {
+        flex:1;
+        min-width:180px;
       }
 
-      .rp-profile-main h3 {
-        margin: 0 0 5px;
-        font-size: 17px;
-        overflow-wrap: anywhere;
+      .rp-profile-info strong,
+      .rp-profile-info small {
+        display:block;
       }
 
-      .rp-profile-main p {
-        margin: 0;
-        font-size: 12px;
-        color: ${COLORS.muted};
-        line-height: 1.6;
-        overflow-wrap: anywhere;
-      }
-
-      .rp-profile-status {
-        padding: 7px 10px;
-        background: ${COLORS.greenLight};
-        color: ${COLORS.green};
-        border-radius: 30px;
-        font-size: 11px;
-        font-weight: 700;
-      }
-
-      .rp-profile-details {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(180px, 1fr));
-        gap: 12px;
-        margin-bottom: 22px;
-      }
-
-      .rp-detail {
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 11px;
-        padding: 14px;
-        min-width: 0;
-      }
-
-      .rp-detail small {
-        display: block;
-        color: ${COLORS.muted};
-        font-size: 11px;
-        margin-bottom: 7px;
-      }
-
-      .rp-detail strong {
-        font-size: 13px;
-        overflow-wrap: anywhere;
+      .rp-profile-info small {
+        margin-top:4px;
+        color:${COLORS.muted};
       }
 
       .rp-navigation {
-        display: flex;
-        gap: 7px;
-        flex-wrap: wrap;
-        padding: 7px;
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 13px;
-        margin-bottom: 23px;
+        display:flex;
+        flex-wrap:wrap;
+        gap:8px;
+        margin-bottom:18px;
       }
 
       .rp-tab {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        border: 1px solid transparent;
-        border-radius: 9px;
-        background: transparent;
-        color: ${COLORS.muted};
-        padding: 11px 15px;
-        font-size: 12px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-
-      .rp-tab:hover {
-        background: ${COLORS.light};
-        color: ${COLORS.green};
+        padding:10px 15px;
+        border:1px solid ${COLORS.border};
+        border-radius:9px;
+        background:white;
+        color:${COLORS.text};
+        cursor:pointer;
+        font-weight:700;
       }
 
       .rp-tab.active {
-        background: ${COLORS.green};
-        color: white;
-      }
-
-      .rp-tab:focus-visible,
-      .rp-button:focus-visible,
-      .rp-search:focus-visible {
-        outline: 3px solid rgba(53,107,53,.25);
-        outline-offset: 2px;
+        background:${COLORS.green};
+        border-color:${COLORS.green};
+        color:white;
       }
 
       .rp-panel {
-        min-width: 0;
+        padding:20px;
+        border:1px solid ${COLORS.border};
+        border-radius:14px;
+        background:white;
+        margin-bottom:18px;
       }
 
       .rp-section-heading {
-        margin-bottom: 16px;
-      }
-
-      .rp-eyebrow {
-        display: block;
-        color: ${COLORS.green};
-        font-size: 10px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        margin-bottom: 6px;
+        margin-bottom:18px;
       }
 
       .rp-section-heading h3 {
-        font-size: 19px;
-        margin: 0 0 6px;
-        color: ${COLORS.text};
+        margin:5px 0;
+        font-size:19px;
       }
 
       .rp-section-heading p {
-        color: ${COLORS.muted};
-        margin: 0;
-        font-size: 12px;
-        line-height: 1.6;
+        color:${COLORS.muted};
+        margin:5px 0;
+        line-height:1.5;
+      }
+
+      .rp-eyebrow {
+        color:${COLORS.green};
+        font-size:10px;
+        font-weight:800;
+        letter-spacing:1px;
       }
 
       .rp-stats {
-        display: grid;
-        grid-template-columns:
-          repeat(4, minmax(0, 1fr));
-        gap: 13px;
-        margin-bottom: 25px;
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+        gap:12px;
+        margin-bottom:20px;
       }
 
       .rp-stat {
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 13px;
-        padding: 17px;
-        min-width: 0;
+        padding:17px;
+        border:1px solid ${COLORS.border};
+        border-radius:12px;
+        background:#fff;
       }
 
-      .rp-stat-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 13px;
+      .rp-stat strong {
+        display:block;
+        font-size:25px;
+        color:${COLORS.green};
       }
 
-      .rp-stat-icon {
-        width: 38px;
-        height: 38px;
-        display: grid;
-        place-items: center;
-        background: ${COLORS.light};
-        border-radius: 11px;
-        font-size: 19px;
-      }
-
-      .rp-stat-value {
-        font-size: 25px;
-        line-height: 1;
-        font-weight: 800;
-        color: ${COLORS.green};
-      }
-
-      .rp-stat-label {
-        font-size: 12px;
-        font-weight: 700;
-        margin-bottom: 5px;
-      }
-
-      .rp-stat-help {
-        color: ${COLORS.muted};
-        font-size: 10px;
-        line-height: 1.5;
-      }
-
-      .rp-grid {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(220px, 1fr));
-        gap: 14px;
-      }
-
-      .rp-card {
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 13px;
-        padding: 17px;
-        min-width: 0;
-        box-shadow: 0 2px 8px rgba(0,0,0,.025);
-        transition: transform .2s ease;
-      }
-
-      .rp-card:hover {
-        transform: translateY(-2px);
-      }
-
-      .rp-card-header {
-        display: flex;
-        align-items: center;
-        gap: 11px;
-        margin-bottom: 12px;
-      }
-
-      .rp-card-icon {
-        width: 40px;
-        height: 40px;
-        flex: 0 0 40px;
-        border-radius: 11px;
-        display: grid;
-        place-items: center;
-        background: ${COLORS.light};
-        font-size: 20px;
-      }
-
-      .rp-card-title {
-        font-size: 14px;
-        line-height: 1.4;
-        margin: 0;
-      }
-
-      .rp-card-description {
-        font-size: 12px;
-        color: ${COLORS.muted};
-        line-height: 1.7;
-        margin: 0;
-      }
-
-      .rp-badge {
-        display: inline-flex;
-        font-size: 10px;
-        font-weight: 700;
-        padding: 6px 9px;
-        border-radius: 20px;
-        background: ${COLORS.greenLight};
-        color: ${COLORS.green};
+      .rp-stat span {
+        display:block;
+        margin-top:5px;
+        color:${COLORS.muted};
+        font-size:13px;
       }
 
       .rp-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 7px;
-        border: 0;
-        border-radius: 9px;
-        padding: 10px 14px;
-        background: ${COLORS.green};
-        color: white;
-        font-size: 12px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-
-      .rp-button:hover {
-        background: ${COLORS.greenDark};
+        padding:10px 14px;
+        border:0;
+        border-radius:8px;
+        background:${COLORS.green};
+        color:white;
+        font-weight:700;
+        cursor:pointer;
       }
 
       .rp-button.secondary {
-        background: ${COLORS.light};
-        color: ${COLORS.green};
-        border: 1px solid ${COLORS.border};
+        background:#EEF2EF;
+        color:${COLORS.text};
       }
 
       .rp-button.danger {
-        background: #FCEEEE;
-        color: ${COLORS.red};
+        background:${COLORS.red};
       }
 
-      .rp-empty-state {
-        padding: 30px 20px;
-        text-align: center;
-        border: 1px dashed ${COLORS.border};
-        border-radius: 13px;
-        background: white;
+      .rp-button:disabled {
+        opacity:.55;
+        cursor:not-allowed;
+      }
+
+      .rp-shortcuts {
+        display:flex;
+        flex-wrap:wrap;
+        gap:9px;
+      }
+
+      .rp-task-list {
+        display:grid;
+        gap:12px;
+        margin-top:15px;
+      }
+
+      .rp-task-card {
+        padding:17px;
+        border:1px solid ${COLORS.border};
+        border-left:4px solid ${COLORS.green};
+        border-radius:11px;
+        background:white;
+      }
+
+      .rp-task-card h4 {
+        margin:0 0 8px;
+        font-size:16px;
+      }
+
+      .rp-task-card p {
+        color:${COLORS.muted};
+        line-height:1.5;
+      }
+
+      .rp-task-meta {
+        display:flex;
+        flex-wrap:wrap;
+        gap:8px;
+        margin:12px 0;
+      }
+
+      .rp-task-tag {
+        padding:5px 9px;
+        border-radius:20px;
+        background:#EEF2EF;
+        font-size:12px;
+      }
+
+      .rp-task-actions {
+        display:flex;
+        flex-wrap:wrap;
+        gap:8px;
+        margin-top:12px;
+      }
+
+      .rp-message {
+        padding:10px 13px;
+        margin:12px 0;
+        border-radius:8px;
+        font-size:13px;
+      }
+
+      .rp-message.info {
+        background:#EDF4F8;
+        color:#24516B;
+      }
+
+      .rp-message.success {
+        background:#EAF5EC;
+        color:#276238;
+      }
+
+      .rp-message.error {
+        background:#FDECEC;
+        color:#9B2424;
+      }
+
+      .rp-empty {
+        padding:30px 15px;
+        text-align:center;
+        border:1px dashed ${COLORS.border};
+        border-radius:12px;
+        background:${COLORS.background};
       }
 
       .rp-empty-icon {
-        display: block;
-        font-size: 30px;
-        margin-bottom: 10px;
+        font-size:30px;
+        margin-bottom:10px;
       }
 
-      .rp-empty-state h4 {
-        margin: 0 0 7px;
-        font-size: 14px;
+      .rp-empty p {
+        color:${COLORS.muted};
       }
 
-      .rp-empty-state p {
-        color: ${COLORS.muted};
-        font-size: 12px;
-        line-height: 1.6;
-        margin: 0;
+      .rp-role-grid {
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+        gap:12px;
       }
 
-      .rp-search {
-        width: 100%;
-        max-width: 420px;
-        border: 1px solid ${COLORS.border};
-        border-radius: 9px;
-        padding: 11px 13px;
-        font: inherit;
-        font-size: 12px;
-        background: white;
-        color: ${COLORS.text};
+      .rp-role-card {
+        padding:15px;
+        border:1px solid ${COLORS.border};
+        border-radius:10px;
       }
 
-      .rp-responsibility-grid {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(250px, 1fr));
-        gap: 14px;
+      .rp-role-card h4 {
+        margin:0 0 7px;
       }
 
-      .rp-responsibility-card {
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 13px;
-        padding: 17px;
+      .rp-role-card p {
+        color:${COLORS.muted};
+        font-size:13px;
+        line-height:1.5;
       }
 
-      .rp-responsibility-card h4 {
-        margin: 0;
-        font-size: 14px;
-      }
-
-      .rp-responsibility-card p {
-        color: ${COLORS.muted};
-        font-size: 12px;
-        line-height: 1.65;
-      }
-
-      .rp-responsibility-card ul {
-        padding-left: 18px;
-        margin: 10px 0 0;
-      }
-
-      .rp-responsibility-card li {
-        color: ${COLORS.text};
-        font-size: 11px;
-        line-height: 1.7;
-      }
-
-      .rp-workflow-intro,
-      .rp-note {
-        padding: 15px 17px;
-        border-radius: 11px;
-        border: 1px solid #D8E8D8;
-        border-left: 4px solid ${COLORS.green};
-        background: ${COLORS.greenLight};
-        color: ${COLORS.text};
-        font-size: 12px;
-        line-height: 1.7;
-        margin-bottom: 18px;
-      }
-
-      .rp-workflow-intro strong,
-      .rp-note strong {
-        display: block;
-        margin-bottom: 5px;
-      }
-
-      .rp-diagram-shell {
-        overflow-x: auto;
-        padding: 12px;
-        background: white;
-        border: 1px solid ${COLORS.border};
-        border-radius: 13px;
-        margin-bottom: 25px;
-      }
-
-      .rp-diagram {
-        display: block;
-        width: 100%;
-        min-width: 850px;
-        height: auto;
-      }
-
-      .rp-diagram-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 13px;
-        padding: 12px 5px 3px;
-      }
-
-      .rp-legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        color: ${COLORS.muted};
-        font-size: 10px;
-      }
-
-      .rp-legend-dot {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-      }
-
-      .rp-timeline {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(210px, 1fr));
-        gap: 12px;
-        margin-bottom: 20px;
-      }
-
-      .rp-step {
-        position: relative;
-        padding: 15px;
-        border: 1px solid ${COLORS.border};
-        border-radius: 11px;
-        background: white;
-      }
-
-      .rp-step-number {
-        display: grid;
-        place-items: center;
-        width: 31px;
-        height: 31px;
-        margin-bottom: 10px;
-        border-radius: 9px;
-        background: ${COLORS.greenLight};
-        color: ${COLORS.green};
-        font-weight: 800;
-        font-size: 11px;
-      }
-
-      .rp-step h4 {
-        margin: 0 0 7px;
-        font-size: 13px;
-      }
-
-      .rp-step p {
-        margin: 0;
-        color: ${COLORS.muted};
-        font-size: 11px;
-        line-height: 1.7;
-      }
-
-      .rp-version {
-        text-align: center;
-        padding: 20px 10px 5px;
-        color: ${COLORS.muted};
-        font-size: 10px;
+      .rp-role-card ul {
+        padding-left:18px;
+        font-size:13px;
       }
 
       .rp-assignment-panel {
-        margin-top: 24px;
-        padding: 20px;
-        border: 1px solid ${COLORS.border};
-        border-radius: 14px;
-        background: #FFFFFF;
-      }
-
-      .rp-assignment-toolbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 12px;
-        margin-bottom: 16px;
+        margin-top:25px;
       }
 
       .rp-assignment-form {
-        display: grid;
-        grid-template-columns:
-          repeat(auto-fit, minmax(190px, 1fr));
-        gap: 12px;
-        padding: 16px;
-        margin-bottom: 18px;
-        background: ${COLORS.light};
-        border: 1px solid ${COLORS.border};
-        border-radius: 11px;
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+        gap:12px;
+        padding:16px;
+        border:1px solid ${COLORS.border};
+        border-radius:12px;
+        margin:15px 0;
       }
 
       .rp-form-field {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        min-width: 0;
-      }
-
-      .rp-form-field label {
-        color: ${COLORS.text};
-        font-size: 11px;
-        font-weight: 700;
+        display:flex;
+        flex-direction:column;
+        gap:6px;
+        font-size:13px;
+        font-weight:700;
       }
 
       .rp-form-field input,
       .rp-form-field select,
       .rp-form-field textarea {
-        width: 100%;
-        min-width: 0;
-        padding: 10px 11px;
-        border: 1px solid ${COLORS.border};
-        border-radius: 8px;
-        background: white;
-        color: ${COLORS.text};
-        font: inherit;
-        font-size: 12px;
+        width:100%;
+        min-height:40px;
+        padding:9px;
+        border:1px solid #CBD5D0;
+        border-radius:7px;
+        background:white;
+        font:inherit;
       }
 
       .rp-form-field textarea {
-        min-height: 70px;
-        resize: vertical;
+        min-height:75px;
       }
 
       .rp-form-actions {
-        display: flex;
-        align-items: end;
-        gap: 8px;
-        flex-wrap: wrap;
+        display:flex;
+        align-items:end;
       }
 
-      .rp-assignment-message {
-        display: none;
-        padding: 10px 12px;
-        margin-bottom: 14px;
-        border-radius: 8px;
-        font-size: 12px;
-        line-height: 1.5;
-      }
-
-      .rp-assignment-message.success {
-        display: block;
-        color: ${COLORS.greenDark};
-        background: ${COLORS.greenLight};
-        border: 1px solid #CDE2CD;
-      }
-
-      .rp-assignment-message.error {
-        display: block;
-        color: ${COLORS.red};
-        background: #FCEEEE;
-        border: 1px solid #F1CCCC;
+      .rp-assignment-toolbar {
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        flex-wrap:wrap;
+        gap:10px;
+        margin:12px 0;
       }
 
       .rp-assignment-table-wrap {
-        overflow-x: auto;
-        border: 1px solid ${COLORS.border};
-        border-radius: 10px;
+        width:100%;
+        overflow-x:auto;
+        margin-top:15px;
       }
 
       .rp-assignment-table {
-        width: 100%;
-        min-width: 850px;
-        border-collapse: collapse;
-        font-size: 11px;
+        width:100%;
+        border-collapse:collapse;
+        font-size:13px;
+      }
+
+      .rp-assignment-table th,
+      .rp-assignment-table td {
+        padding:10px;
+        text-align:left;
+        border-bottom:1px solid ${COLORS.border};
+        vertical-align:top;
       }
 
       .rp-assignment-table th {
-        padding: 11px;
-        text-align: left;
-        color: ${COLORS.muted};
-        background: ${COLORS.light};
-        font-size: 10px;
-        white-space: nowrap;
+        background:${COLORS.background};
       }
 
-      .rp-assignment-table td {
-        padding: 11px;
-        border-top: 1px solid ${COLORS.border};
-        vertical-align: middle;
-      }
-
-      .rp-assignment-table td strong {
-        display: block;
-        margin-bottom: 3px;
-      }
-
-      .rp-assignment-table td small {
-        color: ${COLORS.muted};
-        font-size: 10px;
-      }
-
-      .rp-assignment-actions {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-
-      .rp-assignment-actions button {
-        padding: 6px 9px;
-        border: 1px solid ${COLORS.border};
-        border-radius: 7px;
-        background: white;
-        color: ${COLORS.text};
-        font-size: 10px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-
-      .rp-assignment-actions button:hover {
-        border-color: ${COLORS.green};
-        color: ${COLORS.green};
-      }
-
-      .rp-assignment-actions button.danger {
-        color: ${COLORS.red};
+      .rp-assignment-table small {
+        display:block;
+        color:${COLORS.muted};
+        margin-top:4px;
       }
 
       .rp-assignment-status {
-        display: inline-block;
-        padding: 5px 8px;
-        border-radius: 20px;
-        background: ${COLORS.greenLight};
-        color: ${COLORS.green};
-        font-size: 10px;
-        font-weight: 700;
+        color:${COLORS.green};
+        font-weight:800;
       }
 
       .rp-assignment-status.inactive {
-        background: #F1F1F1;
-        color: #666666;
+        color:${COLORS.red};
       }
 
-      .rp-loading {
-        color: ${COLORS.muted};
-        font-size: 12px;
-        padding: 15px 0;
+      .rp-assignment-actions {
+        display:flex;
+        flex-wrap:wrap;
+        gap:5px;
       }
 
-      @media (max-width: 800px) {
-        .rp-stats {
-          grid-template-columns:
-            repeat(2, minmax(0, 1fr));
+      .rp-assignment-actions button {
+        font-size:11px;
+        padding:7px;
+      }
+
+      .rp-note {
+        padding:14px;
+        margin:15px 0;
+        border-left:4px solid ${COLORS.green};
+        background:#F1F6F1;
+        line-height:1.6;
+        font-size:13px;
+      }
+
+      .rp-note strong {
+        display:block;
+        margin-bottom:5px;
+      }
+
+      .rp-workflow-steps {
+        display:grid;
+        grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+        gap:12px;
+      }
+
+      .rp-workflow-step {
+        padding:15px;
+        border:1px solid ${COLORS.border};
+        border-radius:10px;
+      }
+
+      .rp-workflow-step strong {
+        color:${COLORS.green};
+        display:block;
+        margin-bottom:8px;
+      }
+
+      .rp-version {
+        padding:12px;
+        text-align:center;
+        color:${COLORS.muted};
+        font-size:11px;
+      }
+
+      @media(max-width:600px) {
+        .rp-hero {
+          padding:18px;
         }
 
-        .rp-hero {
-          padding: 22px;
+        .rp-hero h2 {
+          font-size:19px;
         }
 
         .rp-hero-symbol {
-          width: 75px;
-          height: 75px;
-          flex-basis: 75px;
-          font-size: 35px;
-        }
-      }
-
-      @media (max-width: 520px) {
-        .rp-hero {
-          align-items: flex-start;
-          padding: 18px;
+          font-size:34px;
         }
 
-        .rp-hero-symbol {
-          width: 48px;
-          height: 48px;
-          flex-basis: 48px;
-          border-radius: 13px;
-          font-size: 25px;
-        }
-
-        .rp-profile {
-          align-items: flex-start;
-          flex-wrap: wrap;
-        }
-
-        .rp-profile-status {
-          margin-left: 78px;
-        }
-
-        .rp-stats {
-          gap: 8px;
-        }
-
-        .rp-stat {
-          padding: 12px;
-        }
-
-        .rp-tab {
-          flex: 1 1 calc(50% - 8px);
-          padding: 10px 8px;
-        }
-
-        .rp-assignment-panel {
-          padding: 13px;
+        .rp-panel {
+          padding:13px;
         }
       }
     `;
@@ -1150,246 +792,129 @@
     document.head.appendChild(style);
   }
 
-  // =======================================================
-  // 5. PROFIL UTILISATEUR
-  // =======================================================
+  // =========================================================
+  // 2. PROFIL
+  // =========================================================
 
   function renderProfile(container) {
-    const user = getUser();
-    const organization = getOrganization();
+    const user = getCurrentUser() || {};
+    const organization = getActiveOrganization() || {};
 
-    const name = getUserName();
+    const profile = element('section', 'rp-profile');
 
-    const profile = element(
-      'section',
-      'rp-profile'
-    );
-
-    profile.appendChild(
-      element(
-        'div',
-        'rp-avatar',
-        getInitials(name) || 'U'
-      )
-    );
-
-    const main = element(
+    const avatar = element(
       'div',
-      'rp-profile-main'
+      'rp-avatar',
+      (user.full_name || user.email || 'U').charAt(0).toUpperCase()
     );
 
-    main.append(
-      element('h3', '', name),
+    const info = element('div', 'rp-profile-info');
+
+    info.append(
       element(
-        'p',
+        'strong',
+        '',
+        user.full_name || user.email || 'Utilisateur'
+      ),
+      element(
+        'small',
         '',
         user.email || 'Adresse électronique non disponible'
+      ),
+      element(
+        'small',
+        '',
+        'Organisation active : ' +
+        (organization.name || organization.nom || 'Non sélectionnée')
+      ),
+      element(
+        'small',
+        '',
+        'Rôle plateforme : ' + (user.global_role || 'Utilisateur')
       )
     );
 
-    profile.append(
-      main,
-      element(
-        'span',
-        'rp-profile-status',
-        user.active === false ? 'Compte inactif' : 'Compte actif'
-      )
-    );
+    profile.append(avatar, info);
 
     container.appendChild(profile);
-
-    const details = element(
-      'div',
-      'rp-profile-details'
-    );
-
-    const fields = [
-      {
-        label: 'Organisation active',
-        value:
-          organization.name ||
-          organization.organization_name ||
-          organization.id ||
-          'Organisation non sélectionnée'
-      },
-      {
-        label: 'Rôle dans la plateforme',
-        value:
-          user.global_role ||
-          user.platform_role ||
-          'Utilisateur'
-      },
-      {
-        label: 'Identifiant utilisateur',
-        value: user.id || 'Non disponible'
-      }
-    ];
-
-    fields.forEach(field => {
-      const item = element('div', 'rp-detail');
-
-      item.append(
-        element('small', '', field.label),
-        element('strong', '', field.value)
-      );
-
-      details.appendChild(item);
-    });
-
-    container.appendChild(details);
   }
 
-  // =======================================================
-  // 6. NAVIGATION INTERNE
-  // =======================================================
+  // =========================================================
+  // 3. NAVIGATION
+  // =========================================================
 
-  function renderNavigation(container) {
-    const navigation = element(
-      'nav',
-      'rp-navigation'
-    );
+  function setActiveTab(tab, root) {
+    activeTab = tab;
 
-    navigation.setAttribute(
-      'aria-label',
-      'Navigation de l’espace personnel'
-    );
+    root.querySelectorAll('.rp-tab').forEach(button => {
+      button.classList.toggle(
+        'active',
+        button.dataset.tab === tab
+      );
+    });
+
+    root.querySelectorAll('[data-panel]').forEach(panel => {
+      panel.hidden = panel.dataset.panel !== tab;
+    });
+  }
+
+  function renderNavigation(root) {
+    const nav = element('nav', 'rp-navigation');
 
     const tabs = [
-      {
-        id: 'overview',
-        label: 'Vue générale',
-        icon: '🏠'
-      },
-      {
-        id: 'workspace',
-        label: 'Mon espace',
-        icon: '📋'
-      },
-      {
-        id: 'responsibilities',
-        label: 'Responsabilités',
-        icon: '🎯'
-      },
-      {
-        id: 'workflow',
-        label: 'Circuit MEAL',
-        icon: '🔄'
-      }
+      ['overview', 'Tableau de bord'],
+      ['workspace', 'Ma boîte de réception'],
+      ['responsibilities', 'Responsabilités'],
+      ['workflow', 'Circuit de validation']
     ];
 
-    tabs.forEach(tab => {
-      const button = createButton(
-        tab.icon + ' ' + tab.label,
-        'rp-tab',
-        () => setActiveTab(tab.id)
-      );
+    tabs.forEach(([code, label]) => {
+      const button = element('button', 'rp-tab', label);
 
-      button.dataset.tab = tab.id;
-      button.setAttribute(
-        'aria-controls',
-        'rp-panel-' + tab.id
-      );
+      button.type = 'button';
+      button.dataset.tab = code;
 
-      navigation.appendChild(button);
+      button.addEventListener('click', () => {
+        setActiveTab(code, root);
+      });
+
+      nav.appendChild(button);
     });
 
-    container.appendChild(navigation);
+    root.appendChild(nav);
   }
 
-  function setActiveTab(tabId, root) {
-    activeTab = tabId;
-
-    const scope = root || document.querySelector(
-      '.rp-container'
-    );
-
-    if (!scope) {
-      return;
-    }
-
-    scope.querySelectorAll('.rp-tab').forEach(button => {
-      const selected = button.dataset.tab === tabId;
-
-      button.classList.toggle('active', selected);
-      button.setAttribute(
-        'aria-current',
-        selected ? 'page' : 'false'
-      );
-    });
-
-    scope.querySelectorAll('.rp-panel').forEach(panel => {
-      panel.hidden =
-        panel.dataset.panel !== tabId;
-    });
-  }
-
-  // =======================================================
-  // 7. TABLEAU DE BORD
-  // =======================================================
+  // =========================================================
+  // 4. TABLEAU DE BORD
+  // =========================================================
 
   function renderOverview(container) {
-    const panel = element(
-      'section',
-      'rp-panel'
-    );
+    const panel = element('section', 'rp-panel');
 
     panel.dataset.panel = 'overview';
-    panel.id = 'rp-panel-overview';
+    panel.hidden = false;
 
     panel.appendChild(
       sectionHeading(
-        'Vue générale de votre espace personnel',
-        'Retrouvez rapidement les informations essentielles liées à votre travail.',
-        'TABLEAU DE BORD'
+        'Tableau de bord personnel',
+        'Accédez à vos responsabilités, affectations et tâches.',
+        'MON ACTIVITÉ'
       )
     );
 
-    const stats = element(
-      'div',
-      'rp-stats'
-    );
+    const stats = element('div', 'rp-stats');
 
-    const statItems = [
-      {
-        icon: '🎯',
-        value: '—',
-        label: 'Responsabilités',
-        help: 'Fonctions qui vous sont attribuées'
-      },
-      {
-        icon: '📋',
-        value: '—',
-        label: 'Affectations',
-        help: 'Missions et projets associés'
-      },
-      {
-        icon: '⏳',
-        value: '—',
-        label: 'Tâches en cours',
-        help: 'Travaux à réaliser'
-      },
-      {
-        icon: '✅',
-        value: '—',
-        label: 'Travaux terminés',
-        help: 'Activités clôturées'
-      }
-    ];
-
-    statItems.forEach(item => {
-      const card = element('article', 'rp-stat');
-
-      const top = element('div', 'rp-stat-top');
-
-      top.append(
-        element('span', 'rp-stat-icon', item.icon),
-        element('strong', 'rp-stat-value', item.value)
-      );
+    [
+      ['—', 'Responsabilités attribuées'],
+      ['—', 'Affectations actives'],
+      ['—', 'Tâches personnelles'],
+      ['—', 'Tâches terminées']
+    ].forEach(([value, label]) => {
+      const card = element('div', 'rp-stat');
 
       card.append(
-        top,
-        element('div', 'rp-stat-label', item.label),
-        element('div', 'rp-stat-help', item.help)
+        element('strong', '', value),
+        element('span', '', label)
       );
 
       stats.appendChild(card);
@@ -1400,174 +925,429 @@
     panel.appendChild(
       sectionHeading(
         'Accès rapide',
-        'Accédez aux principales rubriques de votre espace personnel.',
-        'RACCOURCIS'
+        'Choisissez l’espace de travail à consulter.'
       )
     );
 
-    const grid = element('div', 'rp-grid');
+    const shortcuts = element('div', 'rp-shortcuts');
 
-    const shortcuts = [
-      {
-        icon: '📋',
-        title: 'Mon espace de travail',
-        description:
-          'Consultez les tâches, missions et activités qui vous concernent.',
-        tab: 'workspace'
-      },
-      {
-        icon: '🎯',
-        title: 'Mes responsabilités',
-        description:
-          'Découvrez les fonctions et responsabilités disponibles.',
-        tab: 'responsibilities'
-      },
-      {
-        icon: '🔄',
-        title: 'Circuit de transmission',
-        description:
-          'Comprenez les étapes de contrôle et de validation des données.',
-        tab: 'workflow'
-      }
-    ];
+    shortcuts.append(
+      createButton('Ma boîte de réception', '', () => {
+        const root = container.closest('.rp-container');
+        setActiveTab('workspace', root);
+      }),
+      createButton('Mes responsabilités', 'secondary', () => {
+        const root = container.closest('.rp-container');
+        setActiveTab('responsibilities', root);
+      }),
+      createButton('Circuit de validation', 'secondary', () => {
+        const root = container.closest('.rp-container');
+        setActiveTab('workflow', root);
+      })
+    );
 
-    shortcuts.forEach(item => {
-      const card = element('article', 'rp-card');
-
-      const header = element(
-        'div',
-        'rp-card-header'
-      );
-
-      header.append(
-        element('span', 'rp-card-icon', item.icon),
-        element('h4', 'rp-card-title', item.title)
-      );
-
-      card.append(
-        header,
-        element(
-          'p',
-          'rp-card-description',
-          item.description
-        ),
-        createButton(
-          'Ouvrir',
-          'rp-button secondary',
-          () => setActiveTab(item.tab)
-        )
-      );
-
-      grid.appendChild(card);
-    });
-
-    panel.appendChild(grid);
-
+    panel.appendChild(shortcuts);
     container.appendChild(panel);
   }
 
-  // =======================================================
-  // 8. ESPACE DE TRAVAIL
-  // =======================================================
+  // =========================================================
+  // 5. BOÎTE DE RÉCEPTION PERSONNELLE
+  // =========================================================
 
-  function renderWorkspace(container) {
-    const panel = element(
-      'section',
-      'rp-panel'
+  function taskStatusLabel(status) {
+    const labels = {
+      assigned: 'Attribuée',
+      in_progress: 'En cours',
+      submitted: 'Transmise',
+      completed: 'Terminée',
+      approved: 'Validée',
+      rejected: 'Rejetée',
+      returned: 'Retournée',
+      cancelled: 'Annulée'
+    };
+
+    return labels[status] || status || 'Non défini';
+  }
+
+  function taskPriorityLabel(priority) {
+    const labels = {
+      low: 'Basse',
+      normal: 'Normale',
+      medium: 'Moyenne',
+      high: 'Haute',
+      urgent: 'Urgente'
+    };
+
+    return labels[priority] || priority || 'Normale';
+  }
+
+  function formatDate(value) {
+    if (!value) return 'Non définie';
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+      return 'Non définie';
+    }
+
+    return date.toLocaleString('fr-FR');
+  }
+
+  async function processMyTask(
+    taskId,
+    workflowAction,
+    taskContainer,
+    messageBox
+  ) {
+    const client = getSupabaseClient();
+
+    if (!client) {
+      showMessage(
+        messageBox,
+        'Connexion Supabase indisponible.',
+        'error'
+      );
+      return;
+    }
+
+    const actionLabels = {
+      start: 'Démarrage',
+      submit: 'Transmission'
+    };
+
+    try {
+      showMessage(
+        messageBox,
+        actionLabels[workflowAction] + ' de la tâche...',
+        'info'
+      );
+
+      const { data, error } = await client.functions.invoke(
+        'super-api',
+        {
+          body: {
+            action: 'process_workflow_task',
+            workflow_action: workflowAction,
+            task_id: taskId
+          }
+        }
+      );
+
+      if (error) throw error;
+
+      if (data?.success === false) {
+        throw new Error(
+          data.message || 'Action refusée par le serveur.'
+        );
+      }
+
+      showMessage(
+        messageBox,
+        data?.message || 'Opération effectuée.',
+        'success'
+      );
+
+      await loadMyWorkflowTasks(taskContainer, messageBox);
+
+    } catch (error) {
+      console.error(
+        'U-MEAL PRO : traitement de tâche impossible',
+        error
+      );
+
+      showMessage(
+        messageBox,
+        error.message || 'Impossible de traiter cette tâche.',
+        'error'
+      );
+    }
+  }
+
+  function renderTaskCard(task, taskContainer, messageBox) {
+    const card = element('article', 'rp-task-card');
+
+    card.appendChild(
+      element('h4', '', task.task_title || 'Tâche sans titre')
     );
 
+    card.appendChild(
+      element(
+        'p',
+        '',
+        task.task_description || 'Aucune description disponible.'
+      )
+    );
+
+    const meta = element('div', 'rp-task-meta');
+
+    meta.append(
+      element(
+        'span',
+        'rp-task-tag',
+        'Statut : ' + taskStatusLabel(task.status)
+      ),
+      element(
+        'span',
+        'rp-task-tag',
+        'Priorité : ' + taskPriorityLabel(task.priority)
+      ),
+      element(
+        'span',
+        'rp-task-tag',
+        'Échéance : ' + formatDate(task.due_at)
+      )
+    );
+
+    card.appendChild(meta);
+
+    if (task.review_comment) {
+      const comment = element('div', 'rp-note');
+
+      comment.append(
+        element('strong', '', 'Commentaire de traitement'),
+        document.createTextNode(task.review_comment)
+      );
+
+      card.appendChild(comment);
+    }
+
+    const actions = element('div', 'rp-task-actions');
+
+    if (task.status === 'assigned' || task.status === 'returned') {
+      actions.appendChild(
+        createButton('Commencer la tâche', '', () =>
+          processMyTask(
+            task.id,
+            'start',
+            taskContainer,
+            messageBox
+          )
+        )
+      );
+    }
+
+    if (task.status === 'in_progress') {
+      actions.appendChild(
+        createButton('Soumettre la tâche', '', () =>
+          processMyTask(
+            task.id,
+            'submit',
+            taskContainer,
+            messageBox
+          )
+        )
+      );
+    }
+
+    if (task.status === 'submitted') {
+      actions.appendChild(
+        element(
+          'span',
+          'rp-task-tag',
+          'En attente du traitement par le destinataire suivant'
+        )
+      );
+    }
+
+    if (!actions.children.length) {
+      actions.appendChild(
+        element(
+          'span',
+          'rp-task-tag',
+          'Aucune action disponible pour ce statut'
+        )
+      );
+    }
+
+    card.appendChild(actions);
+
+    return card;
+  }
+
+  async function loadMyWorkflowTasks(taskContainer, messageBox) {
+    const client = getSupabaseClient();
+    const organizationId = getActiveOrganizationId();
+    const user = getCurrentUser();
+
+    if (!client || !organizationId || !user?.id) {
+      taskContainer.replaceChildren();
+
+      taskContainer.appendChild(
+        emptyState(
+          'Espace indisponible',
+          'Vérifiez votre connexion et sélectionnez une organisation active.',
+          '⚠️'
+        )
+      );
+
+      showMessage(
+        messageBox,
+        'Utilisateur, organisation ou connexion indisponible.',
+        'error'
+      );
+
+      return;
+    }
+
+    showMessage(
+      messageBox,
+      'Chargement de votre boîte de réception...',
+      'info'
+    );
+
+    try {
+      const { data, error } = await client.rpc(
+        'get_my_workflow_tasks',
+        {
+          p_organization_id: organizationId
+        }
+      );
+
+      if (error) throw error;
+
+      const tasks = data || [];
+
+      taskContainer.replaceChildren();
+
+      if (!tasks.length) {
+        taskContainer.appendChild(
+          emptyState(
+            'Boîte de réception vide',
+            'Aucune tâche ne vous est actuellement attribuée dans cette organisation.',
+            '📥'
+          )
+        );
+
+        showMessage(
+          messageBox,
+          'Aucune tâche personnelle disponible.',
+          'info'
+        );
+
+        return;
+      }
+
+      tasks.forEach(task => {
+        taskContainer.appendChild(
+          renderTaskCard(task, taskContainer, messageBox)
+        );
+      });
+
+      showMessage(
+        messageBox,
+        tasks.length + ' tâche(s) personnelle(s) chargée(s).',
+        'success'
+      );
+
+    } catch (error) {
+      console.error(
+        'U-MEAL PRO : erreur de chargement des tâches',
+        error
+      );
+
+      taskContainer.replaceChildren();
+
+      taskContainer.appendChild(
+        emptyState(
+          'Chargement impossible',
+          error.message || 'Une erreur est survenue.',
+          '⚠️'
+        )
+      );
+
+      showMessage(
+        messageBox,
+        error.message || 'Erreur de chargement.',
+        'error'
+      );
+    }
+  }
+
+  function renderWorkspace(container) {
+    const panel = element('section', 'rp-panel');
+
     panel.dataset.panel = 'workspace';
-    panel.id = 'rp-panel-workspace';
     panel.hidden = true;
 
     panel.appendChild(
       sectionHeading(
-        'Mon espace de travail',
-        'Cet espace regroupe les tâches et les missions associées à votre compte.',
-        'ACTIVITÉS PERSONNELLES'
+        'Ma boîte de réception',
+        'Consultez les tâches qui vous sont personnellement attribuées dans l’organisation active.',
+        'ESPACE PERSONNEL'
       )
     );
 
-    panel.appendChild(
-      emptyState(
-        'Aucune tâche affichée',
-        'Les tâches apparaîtront ici lorsqu’elles seront créées et attribuées dans le circuit de travail U-MEAL PRO.',
-        '📋'
-      )
-    );
+    const messageBox = element('div', 'rp-message info');
+    messageBox.setAttribute('role', 'status');
 
-    const note = element('div', 'rp-note');
+    const toolbar = element('div', 'rp-assignment-toolbar');
 
-    note.append(
+    toolbar.appendChild(
       element(
         'strong',
         '',
-        'À retenir'
-      ),
-      document.createTextNode(
-        'Une responsabilité définit votre rôle dans le circuit de travail. Une tâche correspond à une action concrète qui vous est attribuée. La création d’un compte ou l’attribution d’une responsabilité ne crée pas automatiquement une tâche.'
+        'Tâches qui me sont attribuées'
       )
     );
 
-    panel.appendChild(note);
+    const taskContainer = element('div', 'rp-task-list');
 
-    container.appendChild(panel);
-  }
-
-  // =======================================================
-  // 9. CATALOGUE DES RESPONSABILITES
-  // =======================================================
-
-  function renderResponsibilities(container) {
-    const panel = element(
-      'section',
-      'rp-panel'
+    toolbar.appendChild(
+      createButton('Actualiser', 'secondary', () =>
+        loadMyWorkflowTasks(taskContainer, messageBox)
+      )
     );
 
+    panel.append(
+      messageBox,
+      toolbar,
+      taskContainer
+    );
+
+    container.appendChild(panel);
+
+    loadMyWorkflowTasks(taskContainer, messageBox);
+  }
+
+  // =========================================================
+  // 6. CATALOGUE DES RESPONSABILITÉS
+  // =========================================================
+
+  function renderResponsibilities(container) {
+    const panel = element('section', 'rp-panel');
+
     panel.dataset.panel = 'responsibilities';
-    panel.id = 'rp-panel-responsibilities';
     panel.hidden = true;
 
     panel.appendChild(
       sectionHeading(
         'Catalogue des responsabilités',
-        'Consultez les fonctions disponibles dans le système universel de gestion MEAL.',
+        'Consultez les rôles disponibles dans le système U-MEAL PRO.',
         'RÉFÉRENTIEL DES FONCTIONS'
       )
     );
 
-    const search = element(
-      'input',
-      'rp-search'
-    );
+    const search = element('input', 'rp-search');
 
     search.type = 'search';
-    search.placeholder =
-      'Rechercher une responsabilité...';
+    search.placeholder = 'Rechercher une responsabilité...';
     search.value = searchQuery;
-    search.setAttribute(
-      'aria-label',
-      'Rechercher une responsabilité'
-    );
 
-    const grid = element(
-      'div',
-      'rp-responsibility-grid'
-    );
+    search.style.cssText =
+      'width:100%;padding:11px;border:1px solid #CBD5D0;border-radius:8px;margin-bottom:15px;';
 
-    function drawCards() {
+    const grid = element('div', 'rp-role-grid');
+
+    function drawRoles() {
       grid.replaceChildren();
 
-      const filtered = RESPONSIBILITIES.filter(item => {
-        const value = (
-          item.title + ' ' +
-          item.category + ' ' +
-          item.mission + ' ' +
-          item.code
-        ).toLowerCase();
+      const query = search.value.trim().toLowerCase();
 
-        return value.includes(
-          searchQuery.toLowerCase()
+      const filtered = RESPONSIBILITIES.filter(role => {
+        return (
+          role.name.toLowerCase().includes(query) ||
+          role.category.toLowerCase().includes(query) ||
+          role.description.toLowerCase().includes(query)
         );
       });
 
@@ -1583,42 +1363,19 @@
         return;
       }
 
-      filtered.forEach(item => {
-        const card = element(
-          'article',
-          'rp-responsibility-card'
-        );
-
-        const header = element(
-          'div',
-          'rp-card-header'
-        );
-
-        const icon = element(
-          'span',
-          'rp-card-icon',
-          item.icon
-        );
-
-        icon.style.background = item.color + '18';
-
-        header.append(
-          icon,
-          element('h4', '', item.title)
-        );
+      filtered.forEach(role => {
+        const card = element('article', 'rp-role-card');
 
         card.append(
-          header,
-          element('span', 'rp-badge', item.category),
-          element('p', '', item.mission)
+          element('h4', '', role.name),
+          element('span', 'rp-task-tag', role.category),
+          element('p', '', role.description)
         );
 
         const list = element('ul');
 
-        item.actions.forEach(action => {
-          list.appendChild(
-            element('li', '', action)
-          );
+        role.actions.forEach(action => {
+          list.appendChild(element('li', '', action));
         });
 
         card.appendChild(list);
@@ -1626,102 +1383,44 @@
       });
     }
 
-    search.addEventListener('input', event => {
-      searchQuery = event.target.value || '';
-      drawCards();
+    search.addEventListener('input', () => {
+      searchQuery = search.value;
+      drawRoles();
     });
 
-    panel.append(
-      search,
-      grid
-    );
-
-    drawCards();
-
-    // Gestion des affectations réelles.
+    panel.append(search, grid);
 
     renderAssignmentManager(panel);
 
     container.appendChild(panel);
+
+    drawRoles();
   }
 
-  // =======================================================
-  // 9.1. GESTION DES AFFECTATIONS VIA SUPABASE
-  // =======================================================
+  // =========================================================
+  // 7. GESTION DES AFFECTATIONS
+  // =========================================================
 
-  function getSupabaseClient() {
-    if (typeof UM.getSupabase === 'function') {
-      return UM.getSupabase();
+  async function invokeAssignmentAction(client, payload) {
+    const { data, error } = await client.functions.invoke(
+      'super-api',
+      {
+        body: {
+          action: 'manage_workflow_responsibility',
+          ...payload
+        }
+      }
+    );
+
+    if (error) throw error;
+
+    if (data?.success === false) {
+      throw new Error(
+        data.message || 'Opération refusée par le serveur.'
+      );
     }
 
-    return UM.supabase || null;
-  }
-
-  function getActiveOrganizationId() {
-    const organization = getOrganization();
-
-    return (
-      organization.id ||
-      organization.organization_id ||
-      UM.activeOrganizationId ||
-      null
-    );
-  }
-
-  function isPlatformSuperAdmin() {
-    const user = getUser();
-
-    return (
-      user.global_role === 'super_admin' ||
-      user.platform_role === 'super_admin' ||
-      user.app_metadata?.global_role === 'super_admin' ||
-      user.user_metadata?.global_role === 'super_admin'
-    );
-  }
-
-  function showAssignmentMessage(box, message, type) {
-    box.className =
-      'rp-assignment-message ' + (type || '');
-
-    box.textContent = message;
-  }
-
-  function createFormField(labelText, control) {
-    const wrapper = element(
-      'div',
-      'rp-form-field'
-    );
-
-    const label = element(
-      'label',
-      '',
-      labelText
-    );
-
-    if (control.id) {
-      label.htmlFor = control.id;
-    }
-
-    wrapper.append(label, control);
-
-    return wrapper;
-  }
-
-  function createSelect(id, placeholder) {
-    const select = element('select');
-
-    select.id = id;
-
-    const option = element(
-      'option',
-      '',
-      placeholder
-    );
-
-    option.value = '';
-    select.appendChild(option);
-
-    return select;
+    return data;
   }
 
   async function loadAssignmentReferenceData(
@@ -1729,122 +1428,88 @@
     organizationId,
     roleSelect,
     memberSelect,
-    projectSelect
+    projectSelect,
+    messageBox
   ) {
-    const [
-      rolesResult,
-      membersResult,
-      projectsResult
-    ] = await Promise.all([
-      client
-        .from('data_workflow_responsibility_roles')
-        .select('code,name,description,active')
-        .eq('active', true)
-        .order('name'),
+    const [rolesResult, membersResult, projectsResult] =
+      await Promise.all([
+        client
+          .from('data_workflow_responsibility_roles')
+          .select('code,name,description,active')
+          .eq('active', true)
+          .order('name'),
 
-      client
-        .from('organization_members')
-        .select('user_id,role,active')
-        .eq('organization_id', organizationId)
-        .eq('active', true),
+        client
+          .from('organization_members')
+          .select('user_id,role,active')
+          .eq('organization_id', organizationId)
+          .eq('active', true),
 
-      client
-        .from('projects')
-        .select('id,name,code')
-        .eq('organization_id', organizationId)
-        .order('name')
-    ]);
+        client
+          .from('projects')
+          .select('id,name,code')
+          .eq('organization_id', organizationId)
+          .order('name')
+      ]);
 
-    if (rolesResult.error) {
-      throw rolesResult.error;
-    }
+    if (rolesResult.error) throw rolesResult.error;
+    if (membersResult.error) throw membersResult.error;
+    if (projectsResult.error) throw projectsResult.error;
 
-    if (membersResult.error) {
-      throw membersResult.error;
-    }
-
-    if (projectsResult.error) {
-      throw projectsResult.error;
-    }
+    (rolesResult.data || []).forEach(role => {
+      addOption(
+        roleSelect,
+        role.code,
+        role.name || role.code
+      );
+    });
 
     const members = membersResult.data || [];
-    const userIds = [
-      ...new Set(
-        members
-          .map(item => item.user_id)
-          .filter(Boolean)
-      )
-    ];
+    const userIds = members.map(item => item.user_id).filter(Boolean);
 
     let profiles = [];
 
     if (userIds.length) {
-      const profilesResult = await client
+      const result = await client
         .from('profiles')
-        .select('id,full_name,active')
+        .select('id,full_name')
         .in('id', userIds);
 
-      if (profilesResult.error) {
-        throw profilesResult.error;
-      }
+      if (result.error) throw result.error;
 
-      profiles = profilesResult.data || [];
+      profiles = result.data || [];
     }
 
     const profileMap = new Map(
       profiles.map(profile => [
         profile.id,
-        profile
+        profile.full_name || 'Utilisateur'
       ])
     );
 
-    (rolesResult.data || []).forEach(role => {
-      const option = element(
-        'option',
-        '',
-        role.name
-      );
-
-      option.value = role.code;
-      option.title = role.description || '';
-
-      roleSelect.appendChild(option);
-    });
-
     members.forEach(member => {
-      const profile = profileMap.get(member.user_id);
-
-      if (profile && profile.active === false) {
-        return;
-      }
-
-      const name =
-        profile?.full_name ||
-        'Utilisateur ' + member.user_id.slice(0, 8);
-
-      const option = element(
-        'option',
-        '',
-        name + ' — ' + member.role
+      addOption(
+        memberSelect,
+        member.user_id,
+        (profileMap.get(member.user_id) || 'Utilisateur') +
+        ' — ' + member.role
       );
-
-      option.value = member.user_id;
-
-      memberSelect.appendChild(option);
     });
 
     (projectsResult.data || []).forEach(project => {
-      const option = element(
-        'option',
-        '',
+      addOption(
+        projectSelect,
+        project.id,
         project.name +
         (project.code ? ' (' + project.code + ')' : '')
       );
-
-      option.value = project.id;
-
-      projectSelect.appendChild(option);
     });
+
+    showMessage(
+      messageBox,
+      'Référentiels des affectations chargés.',
+      'success'
+    );
   }
 
   async function loadAssignments(
@@ -1853,20 +1518,6 @@
     tableBody,
     messageBox
   ) {
-    tableBody.replaceChildren();
-
-    const loadingRow = element('tr');
-
-    const loadingCell = element(
-      'td',
-      '',
-      'Chargement des affectations...'
-    );
-
-    loadingCell.colSpan = 7;
-    loadingRow.appendChild(loadingCell);
-    tableBody.appendChild(loadingRow);
-
     const result = await client
       .from('data_workflow_assignments')
       .select(
@@ -1875,11 +1526,11 @@
       .eq('organization_id', organizationId)
       .order('created_at', { ascending: false });
 
-    if (result.error) {
-      throw result.error;
-    }
+    if (result.error) throw result.error;
 
     const assignments = result.data || [];
+
+    tableBody.replaceChildren();
 
     if (!assignments.length) {
       const row = element('tr');
@@ -1890,96 +1541,69 @@
       );
 
       cell.colSpan = 7;
-
       row.appendChild(cell);
-      tableBody.replaceChildren(row);
+      tableBody.appendChild(row);
 
       return;
     }
 
     const userIds = [
-      ...new Set(
-        assignments
-          .map(item => item.user_id)
-          .filter(Boolean)
-      )
+      ...new Set(assignments.map(item => item.user_id).filter(Boolean))
     ];
 
     const projectIds = [
-      ...new Set(
-        assignments
-          .map(item => item.project_id)
-          .filter(Boolean)
-      )
+      ...new Set(assignments.map(item => item.project_id).filter(Boolean))
     ];
 
     let profiles = [];
     let projects = [];
 
     if (userIds.length) {
-      const profileResult = await client
+      const response = await client
         .from('profiles')
         .select('id,full_name')
         .in('id', userIds);
 
-      if (profileResult.error) {
-        throw profileResult.error;
-      }
+      if (response.error) throw response.error;
 
-      profiles = profileResult.data || [];
+      profiles = response.data || [];
     }
 
     if (projectIds.length) {
-      const projectResult = await client
+      const response = await client
         .from('projects')
         .select('id,name,code')
         .eq('organization_id', organizationId)
         .in('id', projectIds);
 
-      if (projectResult.error) {
-        throw projectResult.error;
-      }
+      if (response.error) throw response.error;
 
-      projects = projectResult.data || [];
+      projects = response.data || [];
     }
 
     const profileMap = new Map(
-      profiles.map(profile => [
-        profile.id,
-        profile.full_name || 'Utilisateur'
-      ])
+      profiles.map(item => [item.id, item.full_name || 'Utilisateur'])
     );
 
     const projectMap = new Map(
-      projects.map(project => [
-        project.id,
-        project.name +
-        (project.code ? ' (' + project.code + ')' : '')
+      projects.map(item => [
+        item.id,
+        item.name + (item.code ? ' (' + item.code + ')' : '')
       ])
     );
-
-    tableBody.replaceChildren();
 
     assignments.forEach(assignment => {
       const row = element('tr');
 
       const userCell = element('td');
 
-      userCell.appendChild(
+      userCell.append(
         element(
           'strong',
           '',
-          profileMap.get(assignment.user_id) ||
-          'Utilisateur inconnu'
-        )
-      );
-
-      userCell.appendChild(
-        element(
-          'small',
-          '',
-          assignment.user_id
-        )
+          profileMap.get(assignment.user_id) || 'Utilisateur inconnu'
+        ),
+        element('small', '', assignment.user_id)
       );
 
       const roleCell = element(
@@ -1993,28 +1617,28 @@
         'td',
         '',
         assignment.project_id
-          ? projectMap.get(assignment.project_id) ||
-            'Projet non retrouvé'
+          ? projectMap.get(assignment.project_id) || 'Projet non retrouvé'
           : 'Tous les projets'
       );
 
-      const periodCell = element('td');
-
-      periodCell.textContent =
+      const periodCell = element(
+        'td',
+        '',
         (assignment.start_date || 'Sans date') +
         ' → ' +
-        (assignment.end_date || 'Indéterminée');
+        (assignment.end_date || 'Indéterminée')
+      );
 
       const statusCell = element('td');
 
-      const status = element(
-        'span',
-        'rp-assignment-status' +
-          (assignment.active ? '' : ' inactive'),
-        assignment.active ? 'Active' : 'Inactive'
+      statusCell.appendChild(
+        element(
+          'span',
+          'rp-assignment-status' +
+            (assignment.active ? '' : ' inactive'),
+          assignment.active ? 'Active' : 'Inactive'
+        )
       );
-
-      statusCell.appendChild(status);
 
       const descriptionCell = element(
         'td',
@@ -2022,64 +1646,50 @@
         assignment.description || '—'
       );
 
-      const actionsCell = element(
-        'td',
-        'rp-assignment-actions'
-      );
+      const actionsCell = element('td', 'rp-assignment-actions');
 
       if (isPlatformSuperAdmin()) {
-        const editButton = createButton(
-          'Modifier',
-          '',
-          async () => {
-            const nextDescription = window.prompt(
-              'Nouvelle description de cette affectation :',
+        actionsCell.append(
+          createButton('Modifier', 'secondary', async () => {
+            const description = window.prompt(
+              'Nouvelle description :',
               assignment.description || ''
             );
 
-            if (nextDescription === null) {
-              return;
-            }
+            if (description === null) return;
 
             await updateAssignment(
               client,
               organizationId,
               assignment.id,
-              nextDescription,
+              description,
               messageBox,
               tableBody
             );
-          }
-        );
+          }),
 
-        const activeButton = createButton(
-          assignment.active ? 'Désactiver' : 'Réactiver',
-          assignment.active ? 'danger' : '',
-          async () => {
-            const confirmed = window.confirm(
-              assignment.active
-                ? 'Désactiver cette affectation ?'
-                : 'Réactiver cette affectation ?'
-            );
+          createButton(
+            assignment.active ? 'Désactiver' : 'Réactiver',
+            'danger',
+            async () => {
+              const confirmed = window.confirm(
+                assignment.active
+                  ? 'Désactiver cette affectation ?'
+                  : 'Réactiver cette affectation ?'
+              );
 
-            if (!confirmed) {
-              return;
+              if (!confirmed) return;
+
+              await setAssignmentActive(
+                client,
+                organizationId,
+                assignment.id,
+                !assignment.active,
+                messageBox,
+                tableBody
+              );
             }
-
-            await setAssignmentActive(
-              client,
-              organizationId,
-              assignment.id,
-              !assignment.active,
-              messageBox,
-              tableBody
-            );
-          }
-        );
-
-        actionsCell.append(
-          editButton,
-          activeButton
+          )
         );
       } else {
         actionsCell.textContent = 'Consultation';
@@ -2099,37 +1709,6 @@
     });
   }
 
-  async function invokeAssignmentAction(
-    client,
-    payload
-  ) {
-    const result = await client.functions.invoke(
-      'super-api',
-      {
-        body: {
-          action: 'manage_workflow_responsibility',
-          ...payload
-        }
-      }
-    );
-
-    if (result.error) {
-      throw result.error;
-    }
-
-    if (
-      result.data &&
-      result.data.success === false
-    ) {
-      throw new Error(
-        result.data.message ||
-        'La demande a été refusée par le serveur.'
-      );
-    }
-
-    return result.data;
-  }
-
   async function createAssignment(
     client,
     organizationId,
@@ -2137,51 +1716,37 @@
     messageBox,
     tableBody
   ) {
-    const userId = form.querySelector(
-      '#rp-assignment-user'
-    ).value;
+    const userId = form.querySelector('#rp-assignment-user').value;
+    const responsibilityCode =
+      form.querySelector('#rp-assignment-role').value;
 
-    const responsibilityCode = form.querySelector(
-      '#rp-assignment-role'
-    ).value;
+    const projectId =
+      form.querySelector('#rp-assignment-project').value || null;
 
-    const projectId = form.querySelector(
-      '#rp-assignment-project'
-    ).value || null;
+    const startDate =
+      form.querySelector('#rp-assignment-start').value || null;
 
-    const startDate = form.querySelector(
-      '#rp-assignment-start'
-    ).value || null;
+    const endDate =
+      form.querySelector('#rp-assignment-end').value || null;
 
-    const endDate = form.querySelector(
-      '#rp-assignment-end'
-    ).value || null;
-
-    const description = form.querySelector(
-      '#rp-assignment-description'
-    ).value.trim();
+    const description =
+      form.querySelector('#rp-assignment-description').value.trim();
 
     if (!userId || !responsibilityCode) {
-      showAssignmentMessage(
+      showMessage(
         messageBox,
-        'Sélectionnez un membre et une responsabilité avant de continuer.',
+        'Sélectionnez un membre et une responsabilité.',
         'error'
       );
-
       return;
     }
 
-    if (
-      startDate &&
-      endDate &&
-      endDate < startDate
-    ) {
-      showAssignmentMessage(
+    if (startDate && endDate && endDate < startDate) {
+      showMessage(
         messageBox,
-        'La date de fin ne peut pas être antérieure à la date de début.',
+        'La date de fin ne peut pas précéder la date de début.',
         'error'
       );
-
       return;
     }
 
@@ -2193,24 +1758,20 @@
     submitButton.textContent = 'Enregistrement...';
 
     try {
-      const result = await invokeAssignmentAction(
-        client,
-        {
-          operation: 'assign',
-          organization_id: organizationId,
-          user_id: userId,
-          responsibility_code: responsibilityCode,
-          project_id: projectId,
-          start_date: startDate,
-          end_date: endDate,
-          description
-        }
-      );
+      const result = await invokeAssignmentAction(client, {
+        operation: 'assign',
+        organization_id: organizationId,
+        user_id: userId,
+        responsibility_code: responsibilityCode,
+        project_id: projectId,
+        start_date: startDate,
+        end_date: endDate,
+        description
+      });
 
-      showAssignmentMessage(
+      showMessage(
         messageBox,
-        result?.message ||
-          'Responsabilité attribuée avec succès.',
+        result?.message || 'Responsabilité attribuée.',
         'success'
       );
 
@@ -2222,18 +1783,16 @@
         tableBody,
         messageBox
       );
-    } catch (error) {
-      console.error(
-        'U-MEAL PRO : erreur création affectation',
-        error
-      );
 
-      showAssignmentMessage(
+    } catch (error) {
+      console.error('Erreur création affectation :', error);
+
+      showMessage(
         messageBox,
-        error.message ||
-          'Impossible de créer cette affectation.',
+        error.message || 'Impossible de créer cette affectation.',
         'error'
       );
+
     } finally {
       submitButton.disabled = false;
       submitButton.textContent = 'Attribuer la responsabilité';
@@ -2249,20 +1808,16 @@
     tableBody
   ) {
     try {
-      const result = await invokeAssignmentAction(
-        client,
-        {
-          operation: 'update',
-          organization_id: organizationId,
-          assignment_id: assignmentId,
-          description
-        }
-      );
+      const result = await invokeAssignmentAction(client, {
+        operation: 'update',
+        organization_id: organizationId,
+        assignment_id: assignmentId,
+        description
+      });
 
-      showAssignmentMessage(
+      showMessage(
         messageBox,
-        result?.message ||
-          'Affectation mise à jour avec succès.',
+        result?.message || 'Affectation mise à jour.',
         'success'
       );
 
@@ -2272,16 +1827,11 @@
         tableBody,
         messageBox
       );
-    } catch (error) {
-      console.error(
-        'U-MEAL PRO : erreur mise à jour affectation',
-        error
-      );
 
-      showAssignmentMessage(
+    } catch (error) {
+      showMessage(
         messageBox,
-        error.message ||
-          'Impossible de modifier cette affectation.',
+        error.message || 'Mise à jour impossible.',
         'error'
       );
     }
@@ -2296,24 +1846,16 @@
     tableBody
   ) {
     try {
-      const result = await invokeAssignmentAction(
-        client,
-        {
-          operation: 'set_active',
-          organization_id: organizationId,
-          assignment_id: assignmentId,
-          active
-        }
-      );
+      const result = await invokeAssignmentAction(client, {
+        operation: 'set_active',
+        organization_id: organizationId,
+        assignment_id: assignmentId,
+        active
+      });
 
-      showAssignmentMessage(
+      showMessage(
         messageBox,
-        result?.message ||
-          (
-            active
-              ? 'Affectation réactivée.'
-              : 'Affectation désactivée.'
-          ),
+        result?.message || 'Statut de l’affectation modifié.',
         'success'
       );
 
@@ -2323,44 +1865,29 @@
         tableBody,
         messageBox
       );
-    } catch (error) {
-      console.error(
-        'U-MEAL PRO : erreur changement statut affectation',
-        error
-      );
 
-      showAssignmentMessage(
+    } catch (error) {
+      showMessage(
         messageBox,
-        error.message ||
-          'Impossible de modifier le statut de cette affectation.',
+        error.message || 'Modification du statut impossible.',
         'error'
       );
     }
   }
 
   function renderAssignmentManager(panel) {
-    const section = element(
-      'section',
-      'rp-assignment-panel'
-    );
+    const section = element('section', 'rp-assignment-panel');
 
     section.appendChild(
       sectionHeading(
         'Gestion des affectations',
-        'Attribuez une responsabilité à un membre de l’organisation active et, si nécessaire, associez-la à un projet.',
+        'Attribuez une responsabilité à un membre de l’organisation active.',
         'ADMINISTRATION DES RESPONSABILITÉS'
       )
     );
 
-    const messageBox = element(
-      'div',
-      'rp-assignment-message'
-    );
-
-    messageBox.setAttribute(
-      'role',
-      'status'
-    );
+    const messageBox = element('div', 'rp-message info');
+    messageBox.setAttribute('role', 'status');
 
     section.appendChild(messageBox);
 
@@ -2384,7 +1911,7 @@
       section.appendChild(
         emptyState(
           'Connexion Supabase indisponible',
-          'Le client Supabase du système U-MEAL PRO n’est pas accessible.',
+          'Le client Supabase du système est inaccessible.',
           '⚠️'
         )
       );
@@ -2393,22 +1920,17 @@
       return;
     }
 
-    const toolbar = element(
-      'div',
-      'rp-assignment-toolbar'
-    );
+    const toolbar = element('div', 'rp-assignment-toolbar');
 
     toolbar.appendChild(
-      element(
-        'strong',
-        '',
-        'Organisation : ' + organizationId
-      )
+      element('strong', '', 'Organisation active : ' + organizationId)
     );
+
+    const tableBody = element('tbody');
 
     const refreshButton = createButton(
       'Actualiser',
-      'rp-button secondary',
+      'secondary',
       async () => {
         try {
           await loadAssignments(
@@ -2418,16 +1940,16 @@
             messageBox
           );
 
-          showAssignmentMessage(
+          showMessage(
             messageBox,
             'Liste des affectations actualisée.',
             'success'
           );
+
         } catch (error) {
-          showAssignmentMessage(
+          showMessage(
             messageBox,
-            error.message ||
-              'Erreur lors de l’actualisation.',
+            error.message || 'Actualisation impossible.',
             'error'
           );
         }
@@ -2438,10 +1960,7 @@
     section.appendChild(toolbar);
 
     if (isPlatformSuperAdmin()) {
-      const form = element(
-        'form',
-        'rp-assignment-form'
-      );
+      const form = element('form', 'rp-assignment-form');
 
       form.addEventListener('submit', event => {
         event.preventDefault();
@@ -2481,7 +2000,7 @@
       const descriptionInput = element('textarea');
       descriptionInput.id = 'rp-assignment-description';
       descriptionInput.placeholder =
-        'Précisions sur la mission ou les responsabilités attribuées...';
+        'Précisions sur la mission ou les responsabilités...';
 
       const submitButton = element(
         'button',
@@ -2492,37 +2011,15 @@
       submitButton.type = 'submit';
 
       form.append(
-        createFormField(
-          'Membre de l’organisation *',
-          memberSelect
-        ),
-        createFormField(
-          'Responsabilité *',
-          roleSelect
-        ),
-        createFormField(
-          'Projet concerné',
-          projectSelect
-        ),
-        createFormField(
-          'Date de début',
-          startInput
-        ),
-        createFormField(
-          'Date de fin',
-          endInput
-        ),
-        createFormField(
-          'Description / mission',
-          descriptionInput
-        )
+        createFormField('Membre de l’organisation', memberSelect, true),
+        createFormField('Responsabilité', roleSelect, true),
+        createFormField('Projet concerné', projectSelect),
+        createFormField('Date de début', startInput),
+        createFormField('Date de fin', endInput),
+        createFormField('Description / mission', descriptionInput)
       );
 
-      const actions = element(
-        'div',
-        'rp-form-actions'
-      );
-
+      const actions = element('div', 'rp-form-actions');
       actions.appendChild(submitButton);
       form.appendChild(actions);
 
@@ -2533,40 +2030,31 @@
         organizationId,
         roleSelect,
         memberSelect,
-        projectSelect
+        projectSelect,
+        messageBox
       ).catch(error => {
-        console.error(
-          'U-MEAL PRO : erreur chargement des références',
-          error
-        );
+        console.error('Chargement des références impossible :', error);
 
-        showAssignmentMessage(
+        showMessage(
           messageBox,
           error.message ||
             'Impossible de charger les membres, projets ou responsabilités.',
           'error'
         );
       });
+
     } else {
       section.appendChild(
         element(
           'div',
           'rp-note',
-          'Vous pouvez consulter les affectations de cette organisation. Seul un super administrateur de la plateforme peut créer ou modifier les affectations depuis cette interface.'
+          'Vous pouvez consulter les affectations de cette organisation. La création et la modification sont réservées aux administrateurs autorisés.'
         )
       );
     }
 
-    const tableWrap = element(
-      'div',
-      'rp-assignment-table-wrap'
-    );
-
-    const table = element(
-      'table',
-      'rp-assignment-table'
-    );
-
+    const tableWrap = element('div', 'rp-assignment-table-wrap');
+    const table = element('table', 'rp-assignment-table');
     const thead = element('thead');
     const headerRow = element('tr');
 
@@ -2579,20 +2067,11 @@
       'Description',
       'Actions'
     ].forEach(label => {
-      headerRow.appendChild(
-        element('th', '', label)
-      );
+      headerRow.appendChild(element('th', '', label));
     });
 
     thead.appendChild(headerRow);
-
-    const tableBody = element('tbody');
-
-    table.append(
-      thead,
-      tableBody
-    );
-
+    table.append(thead, tableBody);
     tableWrap.appendChild(table);
     section.appendChild(tableWrap);
 
@@ -2604,10 +2083,7 @@
       tableBody,
       messageBox
     ).catch(error => {
-      console.error(
-        'U-MEAL PRO : erreur chargement affectations',
-        error
-      );
+      console.error('Chargement des affectations impossible :', error);
 
       tableBody.replaceChildren();
 
@@ -2615,368 +2091,24 @@
       const cell = element(
         'td',
         '',
-        error.message ||
-          'Impossible de charger les affectations.'
+        error.message || 'Impossible de charger les affectations.'
       );
 
       cell.colSpan = 7;
       row.appendChild(cell);
       tableBody.appendChild(row);
 
-      showAssignmentMessage(
+      showMessage(
         messageBox,
-        error.message ||
-          'Erreur de chargement des affectations.',
+        error.message || 'Erreur de chargement.',
         'error'
       );
     });
   }
 
-  // =======================================================
-  // 10. SCHEMA SVG DU CIRCUIT DE TRAVAIL
-  // =======================================================
-
-  function svgElement(tag, attributes, textContent) {
-    const node = document.createElementNS(
-      'http://www.w3.org/2000/svg',
-      tag
-    );
-
-    Object.entries(attributes || {}).forEach(
-      ([key, value]) => {
-        node.setAttribute(key, value);
-      }
-    );
-
-    if (textContent !== undefined) {
-      node.textContent = textContent;
-    }
-
-    return node;
-  }
-
-  function createWorkflowDiagram() {
-    const svg = svgElement(
-      'svg',
-      {
-        viewBox: '0 0 1100 590',
-        class: 'rp-diagram',
-        role: 'img',
-        'aria-label':
-          'Circuit de transmission des données du collecteur au Responsable MEAL, au contrôle qualité, à la validation et à l’archivage.'
-      }
-    );
-
-    const defs = svgElement('defs');
-
-    const marker = svgElement(
-      'marker',
-      {
-        id: 'rp-arrow',
-        markerWidth: '10',
-        markerHeight: '10',
-        refX: '8',
-        refY: '3',
-        orient: 'auto',
-        markerUnits: 'strokeWidth'
-      }
-    );
-
-    marker.appendChild(
-      svgElement(
-        'path',
-        {
-          d: 'M0,0 L0,6 L9,3 z',
-          fill: COLORS.green
-        }
-      )
-    );
-
-    defs.appendChild(marker);
-
-    const correctionMarker = svgElement(
-      'marker',
-      {
-        id: 'rp-arrow-correction',
-        markerWidth: '10',
-        markerHeight: '10',
-        refX: '8',
-        refY: '3',
-        orient: 'auto',
-        markerUnits: 'strokeWidth'
-      }
-    );
-
-    correctionMarker.appendChild(
-      svgElement(
-        'path',
-        {
-          d: 'M0,0 L0,6 L9,3 z',
-          fill: COLORS.orange
-        }
-      )
-    );
-
-    defs.appendChild(correctionMarker);
-    svg.appendChild(defs);
-
-    function addNode(
-      x,
-      y,
-      width,
-      height,
-      number,
-      title,
-      subtitle,
-      type
-    ) {
-      const colors = {
-        normal: COLORS.green,
-        meal: COLORS.burgundy,
-        correction: COLORS.orange,
-        archive: COLORS.blue
-      };
-
-      const color = colors[type] || COLORS.green;
-
-      const group = svgElement('g');
-
-      group.appendChild(
-        svgElement(
-          'rect',
-          {
-            x,
-            y,
-            width,
-            height,
-            rx: '13',
-            fill: '#FFFFFF',
-            stroke: color,
-            'stroke-width': '2'
-          }
-        )
-      );
-
-      group.appendChild(
-        svgElement(
-          'rect',
-          {
-            x: x + 12,
-            y: y + 12,
-            width: 30,
-            height: 30,
-            rx: '8',
-            fill: color
-          }
-        )
-      );
-
-      group.appendChild(
-        svgElement(
-          'text',
-          {
-            x: x + 27,
-            y: y + 32,
-            'text-anchor': 'middle',
-            fill: '#FFFFFF',
-            'font-size': '11',
-            'font-weight': '800'
-          },
-          number
-        )
-      );
-
-      group.appendChild(
-        svgElement(
-          'text',
-          {
-            x: x + 53,
-            y: y + 27,
-            fill: COLORS.text,
-            'font-size': '13',
-            'font-weight': '800'
-          },
-          title
-        )
-      );
-
-      group.appendChild(
-        svgElement(
-          'text',
-          {
-            x: x + 53,
-            y: y + 49,
-            fill: COLORS.muted,
-            'font-size': '10'
-          },
-          subtitle
-        )
-      );
-
-      svg.appendChild(group);
-    }
-
-    function addLine(path, correction) {
-      svg.appendChild(
-        svgElement(
-          'path',
-          {
-            d: path,
-            fill: 'none',
-            stroke: correction
-              ? COLORS.orange
-              : COLORS.green,
-            'stroke-width': correction ? '2.5' : '2',
-            'stroke-linecap': 'round',
-            'stroke-linejoin': 'round',
-            'marker-end': correction
-              ? 'url(#rp-arrow-correction)'
-              : 'url(#rp-arrow)'
-          }
-        )
-      );
-    }
-
-    // Collecte.
-
-    addNode(
-      20, 65, 195, 95,
-      '01',
-      'Enquêteur',
-      'Collecte des données',
-      'normal'
-    );
-
-    addNode(
-      300, 65, 210, 95,
-      '02',
-      'Transmission',
-      'Soumission des données',
-      'normal'
-    );
-
-    addNode(
-      595, 65, 210, 95,
-      '03',
-      'Responsable MEAL',
-      'Réception et contrôle',
-      'meal'
-    );
-
-    addLine('M215 112 H300');
-    addLine('M510 112 H595');
-
-    // Contrôle facultatif du superviseur.
-
-    addNode(
-      595, 235, 210, 95,
-      '04',
-      'Superviseur',
-      'Contrôle intermédiaire',
-      ''
-    );
-
-    addLine('M700 160 V235');
-
-    svg.appendChild(
-      svgElement(
-        'text',
-        {
-          x: 718,
-          y: 205,
-          class: 'rp-diagram-label'
-        },
-        'Si prévu'
-      )
-    );
-
-    // Contrôle MEAL.
-
-    addNode(
-      850, 235, 220, 95,
-      '05',
-      'Contrôle qualité',
-      'Vérification MEAL',
-      'meal'
-    );
-
-    addLine('M805 282 H850');
-
-    // Branche de correction.
-
-    addNode(
-      850, 415, 220, 95,
-      '06',
-      'Correction demandée',
-      'Retour à l’enquêteur',
-      'correction'
-    );
-
-    addLine('M960 330 V415');
-
-    // Validation et archivage.
-
-    addNode(
-      555, 415, 210, 95,
-      '07',
-      'Validation MEAL',
-      'Décision autorisée',
-      'meal'
-    );
-
-    addLine('M850 462 H765');
-
-    addNode(
-      260, 415, 210, 95,
-      '08',
-      'Archivage',
-      'Traçabilité des données',
-      'archive'
-    );
-
-    addLine('M555 462 H470');
-
-    // Retour des corrections vers l'enquêteur.
-
-    addLine(
-      'M850 462 H820 V545 H120 V160',
-      true
-    );
-
-    svg.appendChild(
-      svgElement(
-        'text',
-        {
-          x: 355,
-          y: 535,
-          class: 'rp-diagram-label'
-        },
-        'Après correction : nouvelle transmission'
-      )
-    );
-
-    // Liaison directe possible entre MEAL et contrôle.
-
-    addLine('M805 112 H960 V235', false);
-
-    svg.appendChild(
-      svgElement(
-        'text',
-        {
-          x: 825,
-          y: 100,
-          class: 'rp-diagram-label'
-        },
-        'Circuit direct'
-      )
-    );
-
-    return svg;
-  }
-
-  // =======================================================
-  // 11. CIRCUIT DE TRAVAIL
-  // =======================================================
+  // =========================================================
+  // 8. CIRCUIT DE VALIDATION
+  // =========================================================
 
   function renderWorkflow(container) {
     const panel = element('section', 'rp-panel');
@@ -2987,190 +2119,91 @@
     panel.appendChild(
       sectionHeading(
         'Circuit de transmission et de validation des données',
-        'Découvrez le cheminement des données depuis leur collecte jusqu’à leur validation et leur archivage.',
+        'Cheminement des données depuis leur collecte jusqu’à leur validation et leur archivage.',
         'PROCESSUS MEAL'
       )
     );
 
-    const intro = element(
-      'div',
-      'rp-workflow-intro'
-    );
-
-    intro.append(
-      element(
-        'strong',
-        '',
-        'Qui reçoit les données de l’enquêteur ?'
-      ),
-      document.createTextNode(
-        ' Le Responsable MEAL est le destinataire principal des données transmises pour contrôle et validation. Le superviseur peut intervenir avant lui si l’organisation a prévu cette étape. Le contrôle intermédiaire ne doit pas bloquer une transmission directe vers le Responsable MEAL lorsque ce contrôle n’est pas requis.'
-      )
-    );
-
-    panel.appendChild(intro);
-
-    // Schéma graphique SVG.
-
-    const diagramShell = element(
-      'div',
-      'rp-diagram-shell'
-    );
-
-    diagramShell.setAttribute(
-      'aria-label',
-      'Schéma graphique du circuit MEAL. Faire défiler horizontalement sur petit écran.'
-    );
-
-    diagramShell.appendChild(
-      createWorkflowDiagram()
-    );
-
-    const legend = element(
-      'div',
-      'rp-diagram-legend'
-    );
-
-    const legendItems = [
-      {
-        color: COLORS.green,
-        label: 'Transmission normale'
-      },
-      {
-        color: COLORS.orange,
-        label: 'Retour pour correction'
-      },
-      {
-        color: COLORS.burgundy,
-        label: 'Responsabilité MEAL'
-      },
-      {
-        color: COLORS.blue,
-        label: 'Archivage'
-      }
-    ];
-
-    legendItems.forEach(item => {
-      const entry = element(
-        'span',
-        'rp-legend-item'
-      );
-
-      const dot = element(
-        'span',
-        'rp-legend-dot'
-      );
-
-      dot.style.backgroundColor = item.color;
-
-      entry.append(
-        dot,
-        document.createTextNode(item.label)
-      );
-
-      legend.appendChild(entry);
-    });
-
-    diagramShell.appendChild(legend);
-    panel.appendChild(diagramShell);
-
-    // Détail des étapes.
-
     panel.appendChild(
-      sectionHeading(
-        'Description des étapes',
-        'Les responsabilités associées à chaque étape du circuit.',
-        'PROCÉDURE DE TRAITEMENT'
+      element(
+        'div',
+        'rp-note',
+        'Le Responsable MEAL est le destinataire principal des données soumises. Un superviseur peut intervenir si le circuit du projet prévoit cette étape.'
       )
     );
 
     const steps = [
       {
         number: '01',
-        title: 'Collecte par l’enquêteur',
-        text:
-          'L’enquêteur réalise la collecte sur le terrain, vérifie les formulaires et s’assure que les informations obligatoires sont renseignées.'
+        title: 'Collecte',
+        description:
+          'L’enquêteur collecte les données et vérifie les formulaires.'
       },
       {
         number: '02',
-        title: 'Transmission des données',
-        text:
-          'L’enquêteur soumet les données collectées. La transmission doit identifier l’expéditeur, la date, le formulaire et le projet concerné.'
+        title: 'Transmission',
+        description:
+          'L’enquêteur soumet les données au circuit de traitement.'
       },
       {
         number: '03',
-        title: 'Réception par le Responsable MEAL',
-        text:
-          'Le Responsable MEAL est le destinataire principal. Il doit pouvoir retrouver les soumissions qui lui sont adressées et confirmer leur réception.'
+        title: 'Réception',
+        description:
+          'Le destinataire reçoit la tâche dans sa boîte de réception.'
       },
       {
         number: '04',
-        title: 'Contrôle intermédiaire facultatif',
-        text:
-          'Un superviseur ou un contrôleur peut effectuer une première vérification lorsque cette étape est prévue dans l’organisation du travail.'
+        title: 'Supervision',
+        description:
+          'Un superviseur vérifie les données si cette étape est requise.'
       },
       {
         number: '05',
-        title: 'Contrôle qualité MEAL',
-        text:
-          'Le Responsable MEAL examine la complétude, la cohérence, la fiabilité et la conformité des données.'
+        title: 'Contrôle qualité',
+        description:
+          'Le contrôleur ou Responsable MEAL vérifie la complétude et la cohérence.'
       },
       {
         number: '06',
-        title: 'Correction éventuelle',
-        text:
-          'Si des erreurs sont constatées, le Responsable MEAL formule une demande motivée. L’enquêteur corrige puis transmet à nouveau les données.'
+        title: 'Correction',
+        description:
+          'Les données non conformes peuvent être retournées pour correction.'
       },
       {
         number: '07',
         title: 'Validation',
-        text:
-          'Le Responsable MEAL ou une personne officiellement autorisée valide les données conformes. La validation doit être distincte de la simple réception.'
+        description:
+          'La personne autorisée prend la décision de validation.'
       },
       {
         number: '08',
-        title: 'Archivage et exploitation',
-        text:
-          'Les données validées sont conservées avec leur historique et peuvent alimenter les indicateurs, tableaux de bord, analyses et rapports.'
+        title: 'Archivage',
+        description:
+          'Les données validées sont conservées avec leur historique.'
       }
     ];
 
-    const timeline = element(
-      'div',
-      'rp-timeline'
-    );
+    const grid = element('div', 'rp-workflow-steps');
 
     steps.forEach(step => {
-      const card = element(
-        'article',
-        'rp-step'
-      );
+      const card = element('article', 'rp-workflow-step');
 
       card.append(
-        element(
-          'div',
-          'rp-step-number',
-          step.number
-        ),
-        element('h4', '', step.title),
-        element('p', '', step.text)
+        element('strong', '', step.number + ' — ' + step.title),
+        element('p', '', step.description)
       );
 
-      timeline.appendChild(card);
+      grid.appendChild(card);
     });
 
-    panel.appendChild(timeline);
+    panel.appendChild(grid);
 
     const note = element('div', 'rp-note');
 
     note.append(
-      element(
-        'strong',
-        '',
-        'Règle fondamentale de traçabilité'
-      ),
+      element('strong', '', 'Règle fondamentale de traçabilité'),
       document.createTextNode(
-        'Une transmission ne signifie pas que le destinataire a reçu les données. Un accusé de réception ne signifie pas que les données sont validées. La réception, le contrôle, la demande éventuelle de correction, la validation et l’archivage sont des opérations distinctes.'
+        'La transmission, la réception, le contrôle, la correction et la validation sont des opérations distinctes. Une transmission ne signifie pas que les données sont validées.'
       )
     );
 
@@ -3178,18 +2211,13 @@
 
     const warning = element('div', 'rp-note');
 
-    warning.style.background = '#EDF4F8';
-    warning.style.borderColor = '#C9DCE8';
     warning.style.borderLeftColor = COLORS.blue;
+    warning.style.background = '#EDF4F8';
 
     warning.append(
-      element(
-        'strong',
-        '',
-        'Important : état actuel du module'
-      ),
+      element('strong', '', 'État du circuit'),
       document.createTextNode(
-        'Ce schéma décrit le circuit organisationnel. Il ne crée pas encore les transmissions réelles, les notifications, les accusés de réception ou les validations dans la base de données. Ces fonctions nécessiteront une connexion aux tables, aux droits d’accès et au système de workflow.'
+        'Le traitement des tâches personnelles est connecté au moteur super-api. Les décisions de contrôle, de retour et de validation doivent respecter les actions et autorisations réellement configurées dans le moteur de workflow.'
       )
     );
 
@@ -3198,27 +2226,23 @@
     container.appendChild(panel);
   }
 
-  // =======================================================
-  // 12. PAGE PRINCIPALE
-  // =======================================================
+  // =========================================================
+  // 9. RENDU PRINCIPAL
+  // =========================================================
 
   function render(container) {
+    if (!container) {
+      console.error('U-MEAL PRO : conteneur du module absent.');
+      return;
+    }
+
     injectStyles();
 
-    const root = element(
-      'div',
-      'rp-container'
-    );
+    const root = element('div', 'rp-container');
 
-    const hero = element(
-      'section',
-      'rp-hero'
-    );
+    const hero = element('section', 'rp-hero');
 
-    const heroContent = element(
-      'div',
-      'rp-hero-content'
-    );
+    const heroContent = element('div', '');
 
     heroContent.append(
       element(
@@ -3234,17 +2258,13 @@
       element(
         'p',
         '',
-        'Votre tableau de bord professionnel pour retrouver vos fonctions, vos missions, vos affectations, vos tâches et le suivi de votre travail.'
+        'Retrouvez vos fonctions, vos affectations et les tâches qui vous sont confiées.'
       )
     );
 
     hero.append(
       heroContent,
-      element(
-        'div',
-        'rp-hero-symbol',
-        '👤'
-      )
+      element('div', 'rp-hero-symbol', '👤')
     );
 
     root.appendChild(hero);
@@ -3260,8 +2280,7 @@
       element(
         'div',
         'rp-version',
-        'U-MEAL PRO — Espace personnel et gestion des affectations — v' +
-        VERSION
+        'U-MEAL PRO — Espace personnel — Version ' + VERSION
       )
     );
 
@@ -3270,9 +2289,9 @@
     setActiveTab(activeTab, root);
   }
 
-  // =======================================================
-  // 13. ENREGISTREMENT DU MODULE
-  // =======================================================
+  // =========================================================
+  // 10. ENREGISTREMENT DU MODULE
+  // =========================================================
 
   UM.pages = UM.pages || {};
 
@@ -3281,11 +2300,10 @@
     render: render
   };
 
-  UM.responsibilityCatalog =
-    RESPONSIBILITIES.map(item => ({
-      ...item,
-      actions: [...item.actions]
-    }));
+  UM.responsibilityCatalog = RESPONSIBILITIES.map(item => ({
+    ...item,
+    actions: [...item.actions]
+  }));
 
   console.info(
     'U-MEAL PRO : module Responsabilités v' +
