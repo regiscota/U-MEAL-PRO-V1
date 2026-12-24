@@ -1,27 +1,30 @@
 
   
+
 /* ============================================================
    U-MEAL PRO
    MODULE : RESPONSABILITÉS ET ESPACE PERSONNEL
-   VERSION : 1.3.0
+   VERSION : 1.4.0
 
    FONCTIONS :
    1. Profil personnel
    2. Tableau de bord
    3. Boîte de réception personnelle
    4. Consultation des tâches du workflow
-   5. Démarrage et soumission des tâches
-   6. Catalogue des responsabilités
-   7. Gestion des affectations
-   8. Circuit de transmission et validation
-   9. Isolation par organisation active
+   5. Démarrage, soumission et validation des tâches
+   6. Retour pour correction et rejet autorisé
+   7. Catalogue des responsabilités
+   8. Gestion des affectations
+   9. Circuit de transmission et validation
+   10. Isolation par organisation active
 
    SUPABASE :
    - data_workflow_tasks
    - data_workflow_assignments
    - data_workflow_assignment_history
+   - data_workflow_responsibility_roles
    - get_my_workflow_tasks(uuid)
-   - super-api
+   - super-api v1.5.0
 
    ============================================================ */
 
@@ -35,7 +38,7 @@
     return;
   }
 
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
 
   const COLORS = {
     green: '#356B35',
@@ -172,9 +175,7 @@
   function element(tag, className, content) {
     const node = document.createElement(tag);
 
-    if (className) {
-      node.className = className;
-    }
+    if (className) node.className = className;
 
     if (content !== undefined && content !== null) {
       node.textContent = String(content);
@@ -192,9 +193,7 @@
   }
 
   function getCurrentUser() {
-    return typeof UM.user === 'function'
-      ? UM.user()
-      : null;
+    return typeof UM.user === 'function' ? UM.user() : null;
   }
 
   function getActiveOrganization() {
@@ -206,27 +205,20 @@
   function getActiveOrganizationId() {
     const organization = getActiveOrganization();
 
-    return (
-      organization?.id ||
+    return organization?.id ||
       UM.activeOrganizationId ||
-      null
-    );
+      null;
   }
 
   function isPlatformSuperAdmin() {
-    const user = getCurrentUser();
-
-    return user?.global_role === 'super_admin';
+    return getCurrentUser()?.global_role === 'super_admin';
   }
 
   function showMessage(container, message, type) {
     if (!container) return;
 
     container.replaceChildren();
-
-    container.className =
-      'rp-message ' + (type || 'info');
-
+    container.className = 'rp-message ' + (type || 'info');
     container.textContent = message;
   }
 
@@ -242,10 +234,14 @@
     button.addEventListener('click', async () => {
       if (button.disabled) return;
 
+      button.disabled = true;
+
       try {
         await callback();
       } catch (error) {
         console.error('U-MEAL PRO : action impossible', error);
+      } finally {
+        button.disabled = false;
       }
     });
 
@@ -256,17 +252,13 @@
     const wrapper = element('div', 'rp-section-heading');
 
     if (eyebrow) {
-      wrapper.appendChild(
-        element('span', 'rp-eyebrow', eyebrow)
-      );
+      wrapper.appendChild(element('span', 'rp-eyebrow', eyebrow));
     }
 
     wrapper.appendChild(element('h3', '', title));
 
     if (description) {
-      wrapper.appendChild(
-        element('p', '', description)
-      );
+      wrapper.appendChild(element('p', '', description));
     }
 
     return wrapper;
@@ -287,13 +279,11 @@
   function createFormField(labelText, input, required) {
     const wrapper = element('label', 'rp-form-field');
 
-    const label = element(
-      'span',
-      '',
-      labelText + (required ? ' *' : '')
+    wrapper.appendChild(
+      element('span', '', labelText + (required ? ' *' : ''))
     );
 
-    wrapper.append(label, input);
+    wrapper.appendChild(input);
 
     return wrapper;
   }
@@ -319,24 +309,20 @@
   }
 
   function injectStyles() {
-    if (document.getElementById('rp-module-styles-v130')) {
+    if (document.getElementById('rp-module-styles-v140')) {
       return;
     }
 
     const style = element('style');
-    style.id = 'rp-module-styles-v130';
+    style.id = 'rp-module-styles-v140';
 
     style.textContent = `
       .rp-container {
-        color: ${COLORS.text};
-        width: 100%;
-        box-sizing: border-box;
+        color:${COLORS.text};
+        width:100%;
+        box-sizing:border-box;
       }
-
-      .rp-container * {
-        box-sizing: border-box;
-      }
-
+      .rp-container * { box-sizing:border-box; }
       .rp-hero {
         display:flex;
         justify-content:space-between;
@@ -348,444 +334,147 @@
         color:white;
         background:linear-gradient(120deg,${COLORS.green},#244B2B);
       }
-
-      .rp-hero h2 {
-        margin:8px 0;
-        font-size:24px;
-      }
-
-      .rp-hero p {
-        margin:0;
-        opacity:.9;
-        line-height:1.6;
-      }
-
-      .rp-hero-label {
-        font-size:11px;
-        font-weight:800;
-        letter-spacing:1px;
-      }
-
-      .rp-hero-symbol {
-        font-size:48px;
-      }
-
+      .rp-hero h2 { margin:8px 0; font-size:24px; }
+      .rp-hero p { margin:0; opacity:.9; line-height:1.6; }
+      .rp-hero-label { font-size:11px; font-weight:800; letter-spacing:1px; }
+      .rp-hero-symbol { font-size:48px; }
       .rp-profile {
-        display:flex;
-        flex-wrap:wrap;
-        gap:16px;
-        align-items:center;
-        padding:16px;
-        margin-bottom:18px;
+        display:flex; flex-wrap:wrap; gap:16px;
+        align-items:center; padding:16px; margin-bottom:18px;
         border:1px solid ${COLORS.border};
-        border-radius:12px;
-        background:white;
+        border-radius:12px; background:white;
       }
-
       .rp-avatar {
-        width:48px;
-        height:48px;
-        border-radius:50%;
-        display:grid;
-        place-items:center;
-        color:white;
-        background:${COLORS.green};
-        font-size:20px;
+        width:48px; height:48px; border-radius:50%;
+        display:grid; place-items:center; color:white;
+        background:${COLORS.green}; font-size:20px;
       }
-
-      .rp-profile-info {
-        flex:1;
-        min-width:180px;
-      }
-
-      .rp-profile-info strong,
-      .rp-profile-info small {
-        display:block;
-      }
-
-      .rp-profile-info small {
-        margin-top:4px;
-        color:${COLORS.muted};
-      }
-
-      .rp-navigation {
-        display:flex;
-        flex-wrap:wrap;
-        gap:8px;
-        margin-bottom:18px;
-      }
-
+      .rp-profile-info { flex:1; min-width:180px; }
+      .rp-profile-info strong,.rp-profile-info small { display:block; }
+      .rp-profile-info small { margin-top:4px; color:${COLORS.muted}; }
+      .rp-navigation { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:18px; }
       .rp-tab {
-        padding:10px 15px;
-        border:1px solid ${COLORS.border};
-        border-radius:9px;
-        background:white;
-        color:${COLORS.text};
-        cursor:pointer;
-        font-weight:700;
+        padding:10px 15px; border:1px solid ${COLORS.border};
+        border-radius:9px; background:white; color:${COLORS.text};
+        cursor:pointer; font-weight:700;
       }
-
       .rp-tab.active {
-        background:${COLORS.green};
-        border-color:${COLORS.green};
-        color:white;
+        background:${COLORS.green}; border-color:${COLORS.green}; color:white;
       }
-
       .rp-panel {
-        padding:20px;
-        border:1px solid ${COLORS.border};
-        border-radius:14px;
-        background:white;
-        margin-bottom:18px;
+        padding:20px; border:1px solid ${COLORS.border};
+        border-radius:14px; background:white; margin-bottom:18px;
       }
-
-      .rp-section-heading {
-        margin-bottom:18px;
-      }
-
-      .rp-section-heading h3 {
-        margin:5px 0;
-        font-size:19px;
-      }
-
-      .rp-section-heading p {
-        color:${COLORS.muted};
-        margin:5px 0;
-        line-height:1.5;
-      }
-
-      .rp-eyebrow {
-        color:${COLORS.green};
-        font-size:10px;
-        font-weight:800;
-        letter-spacing:1px;
-      }
-
+      .rp-section-heading { margin-bottom:18px; }
+      .rp-section-heading h3 { margin:5px 0; font-size:19px; }
+      .rp-section-heading p { color:${COLORS.muted}; margin:5px 0; line-height:1.5; }
+      .rp-eyebrow { color:${COLORS.green}; font-size:10px; font-weight:800; letter-spacing:1px; }
       .rp-stats {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
-        gap:12px;
-        margin-bottom:20px;
+        display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+        gap:12px; margin-bottom:20px;
       }
-
       .rp-stat {
-        padding:17px;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        background:#fff;
+        padding:17px; border:1px solid ${COLORS.border};
+        border-radius:12px; background:#fff;
       }
-
-      .rp-stat strong {
-        display:block;
-        font-size:25px;
-        color:${COLORS.green};
-      }
-
-      .rp-stat span {
-        display:block;
-        margin-top:5px;
-        color:${COLORS.muted};
-        font-size:13px;
-      }
-
+      .rp-stat strong { display:block; font-size:25px; color:${COLORS.green}; }
+      .rp-stat span { display:block; margin-top:5px; color:${COLORS.muted}; font-size:13px; }
       .rp-button {
-        padding:10px 14px;
-        border:0;
-        border-radius:8px;
-        background:${COLORS.green};
-        color:white;
-        font-weight:700;
-        cursor:pointer;
+        padding:10px 14px; border:0; border-radius:8px;
+        background:${COLORS.green}; color:white; font-weight:700; cursor:pointer;
       }
-
-      .rp-button.secondary {
-        background:#EEF2EF;
-        color:${COLORS.text};
+      .rp-button.secondary { background:#EEF2EF; color:${COLORS.text}; }
+      .rp-button.danger { background:${COLORS.red}; }
+      .rp-button:disabled { opacity:.55; cursor:not-allowed; }
+      .rp-shortcuts,.rp-task-actions {
+        display:flex; flex-wrap:wrap; gap:9px;
       }
-
-      .rp-button.danger {
-        background:${COLORS.red};
-      }
-
-      .rp-button:disabled {
-        opacity:.55;
-        cursor:not-allowed;
-      }
-
-      .rp-shortcuts {
-        display:flex;
-        flex-wrap:wrap;
-        gap:9px;
-      }
-
-      .rp-task-list {
-        display:grid;
-        gap:12px;
-        margin-top:15px;
-      }
-
+      .rp-task-list { display:grid; gap:12px; margin-top:15px; }
       .rp-task-card {
-        padding:17px;
-        border:1px solid ${COLORS.border};
+        padding:17px; border:1px solid ${COLORS.border};
         border-left:4px solid ${COLORS.green};
-        border-radius:11px;
-        background:white;
+        border-radius:11px; background:white;
       }
-
-      .rp-task-card h4 {
-        margin:0 0 8px;
-        font-size:16px;
-      }
-
-      .rp-task-card p {
-        color:${COLORS.muted};
-        line-height:1.5;
-      }
-
-      .rp-task-meta {
-        display:flex;
-        flex-wrap:wrap;
-        gap:8px;
-        margin:12px 0;
-      }
-
+      .rp-task-card h4 { margin:0 0 8px; font-size:16px; }
+      .rp-task-card p { color:${COLORS.muted}; line-height:1.5; }
+      .rp-task-meta { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
       .rp-task-tag {
-        padding:5px 9px;
-        border-radius:20px;
-        background:#EEF2EF;
-        font-size:12px;
+        padding:5px 9px; border-radius:20px;
+        background:#EEF2EF; font-size:12px;
       }
-
-      .rp-task-actions {
-        display:flex;
-        flex-wrap:wrap;
-        gap:8px;
-        margin-top:12px;
-      }
-
+      .rp-task-actions { margin-top:12px; }
       .rp-message {
-        padding:10px 13px;
-        margin:12px 0;
-        border-radius:8px;
-        font-size:13px;
+        padding:10px 13px; margin:12px 0;
+        border-radius:8px; font-size:13px;
       }
-
-      .rp-message.info {
-        background:#EDF4F8;
-        color:#24516B;
-      }
-
-      .rp-message.success {
-        background:#EAF5EC;
-        color:#276238;
-      }
-
-      .rp-message.error {
-        background:#FDECEC;
-        color:#9B2424;
-      }
-
+      .rp-message.info { background:#EDF4F8; color:#24516B; }
+      .rp-message.success { background:#EAF5EC; color:#276238; }
+      .rp-message.error { background:#FDECEC; color:#9B2424; }
       .rp-empty {
-        padding:30px 15px;
-        text-align:center;
+        padding:30px 15px; text-align:center;
         border:1px dashed ${COLORS.border};
-        border-radius:12px;
-        background:${COLORS.background};
+        border-radius:12px; background:${COLORS.background};
       }
-
-      .rp-empty-icon {
-        font-size:30px;
-        margin-bottom:10px;
-      }
-
-      .rp-empty p {
-        color:${COLORS.muted};
-      }
-
+      .rp-empty-icon { font-size:30px; margin-bottom:10px; }
+      .rp-empty p { color:${COLORS.muted}; }
       .rp-role-grid {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+        display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
         gap:12px;
       }
-
-      .rp-role-card {
-        padding:15px;
-        border:1px solid ${COLORS.border};
-        border-radius:10px;
-      }
-
-      .rp-role-card h4 {
-        margin:0 0 7px;
-      }
-
-      .rp-role-card p {
-        color:${COLORS.muted};
-        font-size:13px;
-        line-height:1.5;
-      }
-
-      .rp-role-card ul {
-        padding-left:18px;
-        font-size:13px;
-      }
-
-      .rp-assignment-panel {
-        margin-top:25px;
-      }
-
+      .rp-role-card { padding:15px; border:1px solid ${COLORS.border}; border-radius:10px; }
+      .rp-role-card h4 { margin:0 0 7px; }
+      .rp-role-card p { color:${COLORS.muted}; font-size:13px; line-height:1.5; }
+      .rp-role-card ul { padding-left:18px; font-size:13px; }
+      .rp-assignment-panel { margin-top:25px; }
       .rp-assignment-form {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
-        gap:12px;
-        padding:16px;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        margin:15px 0;
+        display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+        gap:12px; padding:16px; border:1px solid ${COLORS.border};
+        border-radius:12px; margin:15px 0;
       }
-
-      .rp-form-field {
-        display:flex;
-        flex-direction:column;
-        gap:6px;
-        font-size:13px;
-        font-weight:700;
+      .rp-form-field { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:700; }
+      .rp-form-field input,.rp-form-field select,.rp-form-field textarea {
+        width:100%; min-height:40px; padding:9px;
+        border:1px solid #CBD5D0; border-radius:7px;
+        background:white; font:inherit;
       }
-
-      .rp-form-field input,
-      .rp-form-field select,
-      .rp-form-field textarea {
-        width:100%;
-        min-height:40px;
-        padding:9px;
-        border:1px solid #CBD5D0;
-        border-radius:7px;
-        background:white;
-        font:inherit;
-      }
-
-      .rp-form-field textarea {
-        min-height:75px;
-      }
-
-      .rp-form-actions {
-        display:flex;
-        align-items:end;
-      }
-
+      .rp-form-field textarea { min-height:75px; }
+      .rp-form-actions { display:flex; align-items:end; }
       .rp-assignment-toolbar {
-        display:flex;
-        justify-content:space-between;
-        align-items:center;
-        flex-wrap:wrap;
-        gap:10px;
-        margin:12px 0;
+        display:flex; justify-content:space-between;
+        align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0;
       }
-
-      .rp-assignment-table-wrap {
-        width:100%;
-        overflow-x:auto;
-        margin-top:15px;
+      .rp-assignment-table-wrap { width:100%; overflow-x:auto; margin-top:15px; }
+      .rp-assignment-table { width:100%; border-collapse:collapse; font-size:13px; }
+      .rp-assignment-table th,.rp-assignment-table td {
+        padding:10px; text-align:left;
+        border-bottom:1px solid ${COLORS.border}; vertical-align:top;
       }
-
-      .rp-assignment-table {
-        width:100%;
-        border-collapse:collapse;
-        font-size:13px;
-      }
-
-      .rp-assignment-table th,
-      .rp-assignment-table td {
-        padding:10px;
-        text-align:left;
-        border-bottom:1px solid ${COLORS.border};
-        vertical-align:top;
-      }
-
-      .rp-assignment-table th {
-        background:${COLORS.background};
-      }
-
-      .rp-assignment-table small {
-        display:block;
-        color:${COLORS.muted};
-        margin-top:4px;
-      }
-
-      .rp-assignment-status {
-        color:${COLORS.green};
-        font-weight:800;
-      }
-
-      .rp-assignment-status.inactive {
-        color:${COLORS.red};
-      }
-
-      .rp-assignment-actions {
-        display:flex;
-        flex-wrap:wrap;
-        gap:5px;
-      }
-
-      .rp-assignment-actions button {
-        font-size:11px;
-        padding:7px;
-      }
-
+      .rp-assignment-table th { background:${COLORS.background}; }
+      .rp-assignment-table small { display:block; color:${COLORS.muted}; margin-top:4px; }
+      .rp-assignment-status { color:${COLORS.green}; font-weight:800; }
+      .rp-assignment-status.inactive { color:${COLORS.red}; }
+      .rp-assignment-actions { display:flex; flex-wrap:wrap; gap:5px; }
+      .rp-assignment-actions button { font-size:11px; padding:7px; }
       .rp-note {
-        padding:14px;
-        margin:15px 0;
+        padding:14px; margin:15px 0;
         border-left:4px solid ${COLORS.green};
-        background:#F1F6F1;
-        line-height:1.6;
-        font-size:13px;
+        background:#F1F6F1; line-height:1.6; font-size:13px;
       }
-
-      .rp-note strong {
-        display:block;
-        margin-bottom:5px;
-      }
-
+      .rp-note strong { display:block; margin-bottom:5px; }
       .rp-workflow-steps {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+        display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
         gap:12px;
       }
-
       .rp-workflow-step {
-        padding:15px;
-        border:1px solid ${COLORS.border};
-        border-radius:10px;
+        padding:15px; border:1px solid ${COLORS.border}; border-radius:10px;
       }
-
-      .rp-workflow-step strong {
-        color:${COLORS.green};
-        display:block;
-        margin-bottom:8px;
-      }
-
-      .rp-version {
-        padding:12px;
-        text-align:center;
-        color:${COLORS.muted};
-        font-size:11px;
-      }
-
+      .rp-workflow-step strong { color:${COLORS.green}; display:block; margin-bottom:8px; }
+      .rp-version { padding:12px; text-align:center; color:${COLORS.muted}; font-size:11px; }
       @media(max-width:600px) {
-        .rp-hero {
-          padding:18px;
-        }
-
-        .rp-hero h2 {
-          font-size:19px;
-        }
-
-        .rp-hero-symbol {
-          font-size:34px;
-        }
-
-        .rp-panel {
-          padding:13px;
-        }
+        .rp-hero { padding:18px; }
+        .rp-hero h2 { font-size:19px; }
+        .rp-hero-symbol { font-size:34px; }
+        .rp-panel { padding:13px; }
       }
     `;
 
@@ -811,31 +500,18 @@
     const info = element('div', 'rp-profile-info');
 
     info.append(
-      element(
-        'strong',
-        '',
-        user.full_name || user.email || 'Utilisateur'
-      ),
-      element(
-        'small',
-        '',
-        user.email || 'Adresse électronique non disponible'
-      ),
+      element('strong', '', user.full_name || user.email || 'Utilisateur'),
+      element('small', '', user.email || 'Adresse électronique non disponible'),
       element(
         'small',
         '',
         'Organisation active : ' +
         (organization.name || organization.nom || 'Non sélectionnée')
       ),
-      element(
-        'small',
-        '',
-        'Rôle plateforme : ' + (user.global_role || 'Utilisateur')
-      )
+      element('small', '', 'Rôle plateforme : ' + (user.global_role || 'Utilisateur'))
     );
 
     profile.append(avatar, info);
-
     container.appendChild(profile);
   }
 
@@ -847,10 +523,7 @@
     activeTab = tab;
 
     root.querySelectorAll('.rp-tab').forEach(button => {
-      button.classList.toggle(
-        'active',
-        button.dataset.tab === tab
-      );
+      button.classList.toggle('active', button.dataset.tab === tab);
     });
 
     root.querySelectorAll('[data-panel]').forEach(panel => {
@@ -874,9 +547,7 @@
       button.type = 'button';
       button.dataset.tab = code;
 
-      button.addEventListener('click', () => {
-        setActiveTab(code, root);
-      });
+      button.addEventListener('click', () => setActiveTab(code, root));
 
       nav.appendChild(button);
     });
@@ -911,38 +582,30 @@
       ['—', 'Tâches terminées']
     ].forEach(([value, label]) => {
       const card = element('div', 'rp-stat');
-
       card.append(
         element('strong', '', value),
         element('span', '', label)
       );
-
       stats.appendChild(card);
     });
 
     panel.appendChild(stats);
 
     panel.appendChild(
-      sectionHeading(
-        'Accès rapide',
-        'Choisissez l’espace de travail à consulter.'
-      )
+      sectionHeading('Accès rapide', 'Choisissez l’espace de travail à consulter.')
     );
 
     const shortcuts = element('div', 'rp-shortcuts');
 
     shortcuts.append(
       createButton('Ma boîte de réception', '', () => {
-        const root = container.closest('.rp-container');
-        setActiveTab('workspace', root);
+        setActiveTab('workspace', container.closest('.rp-container'));
       }),
       createButton('Mes responsabilités', 'secondary', () => {
-        const root = container.closest('.rp-container');
-        setActiveTab('responsibilities', root);
+        setActiveTab('responsibilities', container.closest('.rp-container'));
       }),
       createButton('Circuit de validation', 'secondary', () => {
-        const root = container.closest('.rp-container');
-        setActiveTab('workflow', root);
+        setActiveTab('workflow', container.closest('.rp-container'));
       })
     );
 
@@ -959,6 +622,7 @@
       assigned: 'Attribuée',
       in_progress: 'En cours',
       submitted: 'Transmise',
+      under_review: 'En attente de validation',
       completed: 'Terminée',
       approved: 'Validée',
       rejected: 'Rejetée',
@@ -986,25 +650,62 @@
 
     const date = new Date(value);
 
-    if (Number.isNaN(date.getTime())) {
-      return 'Non définie';
-    }
+    if (Number.isNaN(date.getTime())) return 'Non définie';
 
     return date.toLocaleString('fr-FR');
+  }
+
+  async function extractFunctionError(error) {
+    if (error?.context && typeof error.context.json === 'function') {
+      try {
+        const body = await error.context.json();
+
+        return body?.message ||
+          body?.error ||
+          body?.details ||
+          error.message;
+      } catch (_) {
+        // Le corps de réponse n'est pas nécessairement du JSON.
+      }
+    }
+
+    return error?.message || 'Erreur inconnue lors de l’appel à super-api.';
   }
 
   async function processMyTask(
     taskId,
     workflowAction,
     taskContainer,
-    messageBox
+    messageBox,
+    comment = null
   ) {
     const client = getSupabaseClient();
 
     if (!client) {
+      showMessage(messageBox, 'Connexion Supabase indisponible.', 'error');
+      return;
+    }
+
+    const allowedActions = [
+      'start',
+      'submit',
+      'approve',
+      'return',
+      'reject'
+    ];
+
+    if (!allowedActions.includes(workflowAction)) {
+      showMessage(messageBox, 'Action de workflow non reconnue.', 'error');
+      return;
+    }
+
+    if (
+      (workflowAction === 'return' || workflowAction === 'reject') &&
+      (!comment || !comment.trim())
+    ) {
       showMessage(
         messageBox,
-        'Connexion Supabase indisponible.',
+        'Un commentaire est obligatoire pour cette action.',
         'error'
       );
       return;
@@ -1012,7 +713,10 @@
 
     const actionLabels = {
       start: 'Démarrage',
-      submit: 'Transmission'
+      submit: 'Transmission',
+      approve: 'Validation',
+      return: 'Retour pour correction',
+      reject: 'Rejet'
     };
 
     try {
@@ -1028,12 +732,15 @@
           body: {
             action: 'process_workflow_task',
             workflow_action: workflowAction,
-            task_id: taskId
+            task_id: taskId,
+            comment: comment
           }
         }
       );
 
-      if (error) throw error;
+      if (error) {
+        throw new Error(await extractFunctionError(error));
+      }
 
       if (data?.success === false) {
         throw new Error(
@@ -1043,7 +750,7 @@
 
       showMessage(
         messageBox,
-        data?.message || 'Opération effectuée.',
+        data?.message || 'Opération effectuée avec succès.',
         'success'
       );
 
@@ -1101,18 +808,19 @@
     card.appendChild(meta);
 
     if (task.review_comment) {
-      const comment = element('div', 'rp-note');
+      const commentBox = element('div', 'rp-note');
 
-      comment.append(
+      commentBox.append(
         element('strong', '', 'Commentaire de traitement'),
         document.createTextNode(task.review_comment)
       );
 
-      card.appendChild(comment);
+      card.appendChild(commentBox);
     }
 
     const actions = element('div', 'rp-task-actions');
 
+    // Démarrage : uniquement pour une tâche attribuée ou retournée.
     if (task.status === 'assigned' || task.status === 'returned') {
       actions.appendChild(
         createButton('Commencer la tâche', '', () =>
@@ -1126,6 +834,7 @@
       );
     }
 
+    // Soumission : uniquement pour une tâche en cours.
     if (task.status === 'in_progress') {
       actions.appendChild(
         createButton('Soumettre la tâche', '', () =>
@@ -1139,6 +848,83 @@
       );
     }
 
+    // Validation : tâche en cours de revue.
+    if (task.status === 'under_review') {
+      actions.appendChild(
+        createButton('Approuver', '', () =>
+          processMyTask(
+            task.id,
+            'approve',
+            taskContainer,
+            messageBox
+          )
+        )
+      );
+
+      // Si le champ est absent du RPC, le retour reste proposé.
+      // Si le champ vaut false, le bouton est masqué.
+      const canReturn = task.can_return !== false;
+
+      if (canReturn) {
+        actions.appendChild(
+          createButton('Retourner pour correction', 'secondary', () => {
+            const comment = window.prompt(
+              'Indiquez le motif du retour pour correction :'
+            );
+
+            if (comment === null) return;
+
+            if (!comment.trim()) {
+              showMessage(
+                messageBox,
+                'Le commentaire est obligatoire pour retourner une tâche.',
+                'error'
+              );
+              return;
+            }
+
+            processMyTask(
+              task.id,
+              'return',
+              taskContainer,
+              messageBox,
+              comment.trim()
+            );
+          })
+        );
+      }
+
+      // Le rejet n'est proposé que si le moteur l'autorise explicitement.
+      if (task.can_reject === true) {
+        actions.appendChild(
+          createButton('Rejeter', 'danger', () => {
+            const comment = window.prompt(
+              'Indiquez le motif du rejet :'
+            );
+
+            if (comment === null) return;
+
+            if (!comment.trim()) {
+              showMessage(
+                messageBox,
+                'Le commentaire est obligatoire pour rejeter une tâche.',
+                'error'
+              );
+              return;
+            }
+
+            processMyTask(
+              task.id,
+              'reject',
+              taskContainer,
+              messageBox,
+              comment.trim()
+            );
+          })
+        );
+      }
+    }
+
     if (task.status === 'submitted') {
       actions.appendChild(
         element(
@@ -1146,6 +932,24 @@
           'rp-task-tag',
           'En attente du traitement par le destinataire suivant'
         )
+      );
+    }
+
+    if (task.status === 'completed') {
+      actions.appendChild(
+        element('span', 'rp-task-tag', 'Traitement terminé')
+      );
+    }
+
+    if (task.status === 'rejected') {
+      actions.appendChild(
+        element('span', 'rp-task-tag', 'Tâche rejetée')
+      );
+    }
+
+    if (task.status === 'cancelled') {
+      actions.appendChild(
+        element('span', 'rp-task-tag', 'Tâche annulée')
       );
     }
 
@@ -1205,7 +1009,7 @@
 
       if (error) throw error;
 
-      const tasks = data || [];
+      const tasks = Array.isArray(data) ? data : [];
 
       taskContainer.replaceChildren();
 
@@ -1283,11 +1087,7 @@
     const toolbar = element('div', 'rp-assignment-toolbar');
 
     toolbar.appendChild(
-      element(
-        'strong',
-        '',
-        'Tâches qui me sont attribuées'
-      )
+      element('strong', '', 'Tâches qui me sont attribuées')
     );
 
     const taskContainer = element('div', 'rp-task-list');
@@ -1298,11 +1098,7 @@
       )
     );
 
-    panel.append(
-      messageBox,
-      toolbar,
-      taskContainer
-    );
+    panel.append(messageBox, toolbar, taskContainer);
 
     container.appendChild(panel);
 
@@ -1359,7 +1155,6 @@
             '🔎'
           )
         );
-
         return;
       }
 
@@ -1457,11 +1252,7 @@
     if (projectsResult.error) throw projectsResult.error;
 
     (rolesResult.data || []).forEach(role => {
-      addOption(
-        roleSelect,
-        role.code,
-        role.name || role.code
-      );
+      addOption(roleSelect, role.code, role.name || role.code);
     });
 
     const members = membersResult.data || [];
@@ -1500,8 +1291,7 @@
       addOption(
         projectSelect,
         project.id,
-        project.name +
-        (project.code ? ' (' + project.code + ')' : '')
+        project.name + (project.code ? ' (' + project.code + ')' : '')
       );
     });
 
@@ -1609,8 +1399,7 @@
       const roleCell = element(
         'td',
         '',
-        assignment.responsibility_name ||
-        assignment.responsibility_code
+        assignment.responsibility_name || assignment.responsibility_code
       );
 
       const projectCell = element(
@@ -1634,8 +1423,7 @@
       statusCell.appendChild(
         element(
           'span',
-          'rp-assignment-status' +
-            (assignment.active ? '' : ' inactive'),
+          'rp-assignment-status' + (assignment.active ? '' : ' inactive'),
           assignment.active ? 'Active' : 'Inactive'
         )
       );
@@ -1717,6 +1505,7 @@
     tableBody
   ) {
     const userId = form.querySelector('#rp-assignment-user').value;
+
     const responsibilityCode =
       form.querySelector('#rp-assignment-role').value;
 
@@ -1750,9 +1539,7 @@
       return;
     }
 
-    const submitButton = form.querySelector(
-      'button[type="submit"]'
-    );
+    const submitButton = form.querySelector('button[type="submit"]');
 
     submitButton.disabled = true;
     submitButton.textContent = 'Enregistrement...';
@@ -2136,50 +1923,42 @@
       {
         number: '01',
         title: 'Collecte',
-        description:
-          'L’enquêteur collecte les données et vérifie les formulaires.'
+        description: 'L’enquêteur collecte les données et vérifie les formulaires.'
       },
       {
         number: '02',
         title: 'Transmission',
-        description:
-          'L’enquêteur soumet les données au circuit de traitement.'
+        description: 'L’enquêteur soumet les données au circuit de traitement.'
       },
       {
         number: '03',
         title: 'Réception',
-        description:
-          'Le destinataire reçoit la tâche dans sa boîte de réception.'
+        description: 'Le destinataire reçoit la tâche dans sa boîte de réception.'
       },
       {
         number: '04',
         title: 'Supervision',
-        description:
-          'Un superviseur vérifie les données si cette étape est requise.'
+        description: 'Un superviseur vérifie les données si cette étape est requise.'
       },
       {
         number: '05',
         title: 'Contrôle qualité',
-        description:
-          'Le contrôleur ou Responsable MEAL vérifie la complétude et la cohérence.'
+        description: 'Le contrôleur ou Responsable MEAL vérifie la complétude et la cohérence.'
       },
       {
         number: '06',
         title: 'Correction',
-        description:
-          'Les données non conformes peuvent être retournées pour correction.'
+        description: 'Les données non conformes peuvent être retournées pour correction.'
       },
       {
         number: '07',
         title: 'Validation',
-        description:
-          'La personne autorisée prend la décision de validation.'
+        description: 'La personne autorisée prend la décision de validation.'
       },
       {
         number: '08',
         title: 'Archivage',
-        description:
-          'Les données validées sont conservées avec leur historique.'
+        description: 'Les données validées sont conservées avec leur historique.'
       }
     ];
 
@@ -2217,7 +1996,7 @@
     warning.append(
       element('strong', '', 'État du circuit'),
       document.createTextNode(
-        'Le traitement des tâches personnelles est connecté au moteur super-api. Les décisions de contrôle, de retour et de validation doivent respecter les actions et autorisations réellement configurées dans le moteur de workflow.'
+        'Le traitement des tâches personnelles est connecté au moteur super-api. Les décisions de contrôle, de retour et de validation respectent les actions et autorisations configurées dans le moteur de workflow.'
       )
     );
 
@@ -2241,20 +2020,11 @@
     const root = element('div', 'rp-container');
 
     const hero = element('section', 'rp-hero');
-
     const heroContent = element('div', '');
 
     heroContent.append(
-      element(
-        'span',
-        'rp-hero-label',
-        'U-MEAL PRO • ESPACE PERSONNEL'
-      ),
-      element(
-        'h2',
-        '',
-        'Responsabilités et espace personnel'
-      ),
+      element('span', 'rp-hero-label', 'U-MEAL PRO • ESPACE PERSONNEL'),
+      element('h2', '', 'Responsabilités et espace personnel'),
       element(
         'p',
         '',
