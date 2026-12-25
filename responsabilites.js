@@ -1,8 +1,8 @@
 /* =========================================================
    U-MEAL PRO V1
    MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
-   VERSION 1.4.1
-   Compatible avec super-api v1.7.0
+   VERSION 1.5.0
+   Compatible avec super-api v1.8.2
    ========================================================= */
 
 (function () {
@@ -14,7 +14,7 @@
     return;
   }
 
-  const VERSION = '1.4.1';
+  const VERSION = '1.5.0';
   const BUCKET = 'umeal-missions';
   const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
@@ -418,7 +418,16 @@
       .rp-hero p{color:#EAF3EA;font-size:13px;line-height:1.7;margin:0}
       .rp-hero-symbol{font-size:45px}
       .rp-profile{display:flex;align-items:center;gap:14px;padding:16px;background:white;border:1px solid ${COLORS.border};border-radius:12px;margin-bottom:18px}
-      .rp-avatar{width:52px;height:52px;min-width:52px;display:grid;place-items:center;border-radius:14px;background:${COLORS.greenLight};color:${COLORS.green};font-weight:800}
+      .rp-avatar{width:58px;height:58px;min-width:58px;display:grid;place-items:center;overflow:hidden;border-radius:15px;background:${COLORS.greenLight};color:${COLORS.green};font-weight:800}
+      .rp-avatar img{width:100%;height:100%;object-fit:cover}
+      .rp-profile-tools{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+      .rp-profile-tools input{max-width:190px;font-size:10px}
+      .rp-stat small{display:block;color:${COLORS.muted};font-size:10px;margin-top:5px}
+      .rp-task-meta{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0}
+      .rp-task-meta span{padding:5px 8px;border-radius:7px;background:${COLORS.light};font-size:10px;color:${COLORS.muted}}
+      .rp-overdue{color:${COLORS.red}!important;background:#FCEEEE!important}
+      .rp-task-history{margin-top:10px;padding:10px;background:${COLORS.light};border-radius:8px;font-size:11px}
+      .rp-task-history p{margin:5px 0}
       .rp-profile-main{flex:1;min-width:0}
       .rp-profile-main strong{display:block;margin-bottom:5px}
       .rp-profile-main small{color:${COLORS.muted};overflow-wrap:anywhere}
@@ -504,20 +513,110 @@
     const org = getOrganization();
     const name = getUserName();
     const profile = element('section', 'rp-profile');
-
     const initials = name.trim().split(/\s+/).slice(0, 2)
-      .map(part => part.charAt(0).toUpperCase()).join('');
-
+      .map(part => part.charAt(0).toUpperCase()).join('') || 'U';
+    const avatar = element('div', 'rp-avatar', initials);
     const main = element('div', 'rp-profile-main');
+    const role = getResponsibilityLabel();
+    const tools = element('div', 'rp-profile-tools');
+    const photoInput = input('file', '');
+    photoInput.accept = 'image/jpeg,image/png,image/webp';
+    photoInput.setAttribute('aria-label', 'Choisir une photo de profil');
+    const photoButton = button('Mettre à jour la photo', async () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) {
+        window.alert('Choisissez d’abord une image.');
+        return;
+      }
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 5 * 1024 * 1024) {
+        window.alert('Format accepté : JPG, PNG ou WEBP. Taille maximale : 5 Mo.');
+        return;
+      }
+      const organizationId = getOrganizationId();
+      const userId = getUserId();
+      if (!organizationId || !userId) {
+        window.alert('Organisation ou utilisateur introuvable.');
+        return;
+      }
+      photoButton.disabled = true;
+      photoButton.textContent = 'Téléversement…';
+      try {
+        const client = getClient();
+        const extension = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+        const path = organizationId + '/profiles/' + userId + '/avatar.' + extension;
+        const { error: uploadError } = await client.storage
+          .from('umeal-media')
+          .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' });
+        if (uploadError) throw uploadError;
+        if (!client.auth || typeof client.auth.updateUser !== 'function') {
+          throw new Error('Mise à jour du profil Auth indisponible.');
+        }
+        const { error: profileError } = await client.auth.updateUser({
+          data: { umeal_avatar_path: path }
+        });
+        if (profileError) throw profileError;
+        const { data: signed, error: signedError } = await client.storage
+          .from('umeal-media').createSignedUrl(path, 3600);
+        if (signedError) throw signedError;
+        avatar.replaceChildren();
+        const image = document.createElement('img');
+        image.src = signed.signedUrl;
+        image.alt = 'Photo de profil';
+        avatar.appendChild(image);
+        window.alert('Photo de profil mise à jour.');
+      } catch (error) {
+        window.alert('Photo non enregistrée : ' + (error.message || String(error)));
+      } finally {
+        photoButton.disabled = false;
+        photoButton.textContent = 'Mettre à jour la photo';
+      }
+    });
+    tools.append(photoInput, photoButton);
     main.append(
       element('strong', '', name),
       element('small', '', user.email || 'Adresse e-mail non renseignée'),
       document.createElement('br'),
-      element('small', '', org.name || 'Organisation non déterminée')
+      element('small', '', org.name || 'Organisation non déterminée'),
+      document.createElement('br'),
+      element('small', '', 'Espace : ' + role),
+      tools
     );
-
-    profile.append(element('div', 'rp-avatar', initials), main);
+    profile.append(avatar, main);
     root.appendChild(profile);
+
+    const avatarPath = user.user_metadata?.umeal_avatar_path || user.user_metadata?.avatar_path;
+    if (avatarPath) {
+      getClient().storage.from('umeal-media').createSignedUrl(avatarPath, 3600)
+        .then(({ data, error }) => {
+          if (error || !data?.signedUrl || !avatar.isConnected) return;
+          const image = document.createElement('img');
+          image.src = data.signedUrl;
+          image.alt = 'Photo de profil';
+          avatar.replaceChildren(image);
+        })
+        .catch(error => console.warn('Photo de profil indisponible :', error));
+    }
+  }
+
+  function getResponsibilityLabel() {
+    const user = getUser();
+    const code = String(
+      user.responsibility_code || user.user_metadata?.responsibility_code ||
+      user.app_metadata?.responsibility_code || getMembershipRole() || getGlobalRole() || ''
+    ).toLowerCase();
+    const found = RESPONSIBILITIES.find(item => item.code === code);
+    if (found) return found.title;
+    const labels = {
+      collector: 'Agent de collecte',
+      field_supervisor: 'Superviseur de terrain',
+      data_controller: 'Contrôleur des données',
+      meal_manager: 'Responsable MEAL',
+      project_coordinator: 'Coordonnateur / Chef de projet',
+      project_manager: 'Responsable de projet',
+      super_admin: 'Super administrateur',
+      org_admin: 'Administrateur d’organisation'
+    };
+    return labels[code] || 'Collaborateur';
   }
 
   const TABS = [
@@ -569,43 +668,97 @@
   function renderOverview(root) {
     const panel = element('section', 'rp-panel');
     panel.dataset.panel = 'overview';
-
     panel.appendChild(heading(
-      'Vue générale',
-      'Accédez à vos missions, responsabilités et activités.',
-      'TABLEAU DE BORD PERSONNEL'
+      'Mon tableau de bord',
+      'Suivez vos missions, vos activités et les transmissions qui vous sont confiées.',
+      'ESPACE PERSONNEL • ' + getResponsibilityLabel().toUpperCase()
     ));
 
     const stats = element('div', 'rp-stats');
     [
-      ['—', 'Missions attribuées'],
-      ['—', 'Activités'],
-      ['—', 'Rapports'],
-      ['—', 'Tâches de workflow']
-    ].forEach(([value, label]) => {
+      ['missions', 'Missions attribuées'],
+      ['activities', 'Activités enregistrées'],
+      ['reports', 'Rapports enregistrés'],
+      ['tasks', 'Tâches à traiter']
+    ].forEach(([key, label]) => {
       const card = element('div', 'rp-stat');
-      card.append(element('strong', '', value), element('span', '', label));
+      card.dataset.metric = key;
+      card.append(element('strong', '', '…'), element('span', '', label));
+      if (key === 'tasks') card.appendChild(element('small', '', 'Chargement des transmissions…'));
       stats.appendChild(card);
     });
     panel.appendChild(stats);
 
     const grid = element('div', 'rp-grid');
     [
-      ['🧭', 'Missions de terrain', 'Consulter les missions et les affectations.', 'missions'],
-      ['👥', 'Responsabilités', 'Consulter le référentiel des fonctions.', 'responsibilities'],
-      ['🔄', 'Circuit de travail', 'Consulter et traiter les tâches attribuées.', 'workflow']
+      ['🧭', 'Mes missions', 'Consulter les missions et les affectations qui vous concernent.', 'missions'],
+      ['📥', 'Ma boîte de réception', 'Recevoir, traiter ou transmettre les tâches qui vous sont attribuées.', 'workflow'],
+      ['👥', 'Mes responsabilités', 'Consulter le référentiel des fonctions et responsabilités.', 'responsibilities']
     ].forEach(([icon, title, description, tab]) => {
       const card = element('article', 'rp-card');
       card.append(
         element('h4', '', icon + ' ' + title),
         element('p', '', description),
-        button('Ouvrir →', () => setActiveTab(tab, root))
+        button('Ouvrir →', () => setActiveTab(tab, root), 'primary')
       );
       grid.appendChild(card);
     });
-
     panel.appendChild(grid);
     root.appendChild(panel);
+    loadOverviewMetrics(root);
+  }
+
+  async function loadOverviewMetrics(root) {
+    const panel = root.querySelector('[data-panel="overview"]');
+    if (!panel) return;
+    const setMetric = (key, value, detail) => {
+      const card = panel.querySelector('[data-metric="' + key + '"]');
+      if (!card) return;
+      const strong = card.querySelector('strong');
+      if (strong) strong.textContent = String(value);
+      if (detail) {
+        let small = card.querySelector('small');
+        if (!small) { small = element('small'); card.appendChild(small); }
+        small.textContent = detail;
+      }
+    };
+    try {
+      const client = getClient();
+      const organizationId = getOrganizationId();
+      if (!organizationId) throw new Error('Aucune organisation active.');
+      const missions = await fetchMissions();
+      setMetric('missions', missions.length);
+      const ids = missions.map(item => item.id).filter(Boolean);
+      if (!ids.length) {
+        setMetric('activities', 0);
+        setMetric('reports', 0);
+      } else {
+        const [activities, reports] = await Promise.all([
+          client.from('mission_activities').select('id', { count: 'exact', head: true })
+            .eq('organization_id', organizationId).in('mission_id', ids),
+          client.from('mission_reports').select('id', { count: 'exact', head: true })
+            .eq('organization_id', organizationId).in('mission_id', ids)
+        ]);
+        if (activities.error) throw activities.error;
+        if (reports.error) throw reports.error;
+        setMetric('activities', activities.count || 0);
+        setMetric('reports', reports.count || 0);
+      }
+      const inbox = await client.from('v_data_workflow_my_inbox').select('task_id,status,is_overdue')
+        .eq('organization_id', organizationId);
+      if (inbox.error) throw inbox.error;
+      const tasks = inbox.data || [];
+      const actionable = tasks.filter(task => ['assigned', 'pending', 'returned', 'in_progress', 'under_review'].includes(task.status));
+      const overdue = actionable.filter(task => task.is_overdue).length;
+      setMetric('tasks', actionable.length, overdue + ' en retard • ' + tasks.length + ' tâche(s) dans votre boîte');
+    } catch (error) {
+      console.warn('U-MEAL PRO — Indicateurs du tableau de bord :', error);
+      ['missions', 'activities', 'reports', 'tasks'].forEach(key => {
+        const card = panel.querySelector('[data-metric="' + key + '"]');
+        const value = card?.querySelector('strong');
+        if (value && value.textContent === '…') value.textContent = '—';
+      });
+    }
   }
 
   // =======================================================
@@ -1976,26 +2129,17 @@
 
   async function loadMyTasks(root) {
     const panel = root.querySelector('[data-panel="workflow"]');
-
     if (!panel) return;
-
     const target = panel.querySelector('[data-workflow-tasks]');
     const message = panel.querySelector('.rp-message');
     const refreshButton = panel.querySelector('.rp-toolbar .rp-button');
+    if (!target || !message) return;
 
-    if (!target || !message) {
-      console.error('U-MEAL PRO : espace des tâches introuvable.');
-      return;
-    }
-
-    const userId = getUserId();
     const organizationId = getOrganizationId();
-
-    if (!userId) {
+    if (!getUserId()) {
       showMessage(message, 'Utilisateur connecté introuvable.', true);
       return;
     }
-
     if (!organizationId) {
       showMessage(message, 'Aucune organisation active.', true);
       return;
@@ -2005,130 +2149,101 @@
       refreshButton.disabled = true;
       refreshButton.textContent = 'Actualisation…';
     }
-
     target.replaceChildren();
-    showMessage(message, 'Chargement de vos tâches…', false);
+    showMessage(message, 'Chargement de votre boîte de réception…', false);
 
     try {
       const client = getClient();
-
-      const { data, error } = await client.rpc(
-        'get_my_workflow_tasks',
-        {
-          p_organization_id: organizationId
-        }
-      );
-
+      const { data, error } = await client
+        .from('v_data_workflow_my_inbox')
+        .select('*')
+        .eq('organization_id', organizationId)
+        .order('created_at', { ascending: false });
       if (error) throw error;
-
+      const tasks = Array.isArray(data) ? data : [];
       target.replaceChildren();
 
-      if (!Array.isArray(data) || data.length === 0) {
-        target.appendChild(
-          emptyState(
-            'Aucune tâche',
-            'Aucune tâche de workflow ne vous est attribuée.'
-          )
-        );
-
-        showMessage(message, 'Actualisation terminée. Aucune tâche disponible.', false);
+      if (!tasks.length) {
+        target.appendChild(emptyState(
+          'Boîte de réception vide',
+          'Aucune tâche ne vous est actuellement attribuée. Les nouvelles transmissions apparaîtront ici.'
+        ));
+        showMessage(message, 'Boîte de réception actualisée.', false);
+        await loadOverviewMetrics(root);
         return;
       }
 
-      data.forEach(task => {
-        const card = element('article', 'rp-card');
+      const summary = element('div', 'rp-stats');
+      const counts = [
+        ['À traiter', tasks.filter(t => ['assigned', 'pending', 'returned'].includes(t.status)).length],
+        ['En cours', tasks.filter(t => t.status === 'in_progress').length],
+        ['À examiner', tasks.filter(t => t.status === 'under_review').length],
+        ['En retard', tasks.filter(t => t.is_overdue).length]
+      ];
+      counts.forEach(([label, count]) => {
+        const card = element('div', 'rp-stat');
+        card.append(element('strong', '', count), element('span', '', label));
+        summary.appendChild(card);
+      });
+      target.appendChild(summary);
 
+      tasks.forEach(task => {
+        const taskId = task.task_id || task.id;
+        const card = element('article', 'rp-card');
+        const title = task.task_title || task.title || 'Tâche sans titre';
+        const step = task.step_name || task.step_code || 'Étape non précisée';
+        const category = task.inbox_category || statusLabel(task.status);
         card.append(
-          element('span', 'rp-badge', statusLabel(task.status)),
-          element(
-            'h4',
-            '',
-            task.task_title || task.title || 'Tâche sans titre'
-          ),
-          element(
-            'p',
-            '',
-            task.task_description || task.description || 'Aucune description.'
-          ),
-          element(
-            'small',
-            '',
-            'Échéance : ' + formatDate(task.due_at)
-          ),
-          document.createElement('br'),
-          element(
-            'small',
-            '',
-            'Priorité : ' + (task.priority || 'Normale')
-          )
+          element('span', 'rp-badge', category),
+          element('h4', '', title),
+          element('p', '', task.task_description || 'Aucune description.'),
         );
+        const meta = element('div', 'rp-task-meta');
+        [
+          'Étape : ' + step,
+          'Responsable : ' + (task.responsible_role || '—'),
+          'Type : ' + (task.action_type || '—'),
+          'Circuit : ' + (task.template_name || task.template_code || '—'),
+          'Priorité : ' + (task.priority || 'Normale'),
+          'Échéance : ' + formatDate(task.due_at)
+        ].forEach(label => meta.appendChild(element('span', '', label)));
+        if (task.is_overdue) {
+          meta.appendChild(element('span', 'rp-overdue', 'En retard : ' + (task.days_overdue || 0) + ' jour(s)'));
+        }
+        card.appendChild(meta);
+        if (task.review_comment) {
+          const review = element('div', 'rp-message' + (task.status === 'returned' ? ' error' : ''));
+          review.textContent = 'Observation / motif : ' + task.review_comment;
+          card.appendChild(review);
+        }
 
         const actions = element('div', 'rp-actions');
-
         if (['assigned', 'pending', 'returned'].includes(task.status)) {
-          actions.appendChild(
-            button(
-              'Démarrer',
-              () => processTask(task, 'start', root),
-              'primary'
-            )
-          );
+          actions.appendChild(button('Démarrer le traitement', () => processTask(task, 'start', root), 'primary'));
         }
-
-        if (['in_progress', 'returned'].includes(task.status)) {
-          actions.appendChild(
-            button(
-              'Transmettre',
-              () => processTask(task, 'submit', root),
-              'primary'
-            )
-          );
+        if (task.status === 'in_progress' && task.action_type === 'collect') {
+          actions.appendChild(button('Transmettre à l’étape suivante', () => processTask(task, 'submit', root), 'primary'));
         }
-
-        if (['submitted', 'under_review'].includes(task.status)) {
+        if (task.status === 'under_review' && task.action_type !== 'collect') {
           actions.append(
-            button(
-              'Valider',
-              () => processTask(task, 'approve', root),
-              'primary'
-            ),
-            button(
-              'Retourner',
-              () => processTask(task, 'return', root)
-            ),
-            button(
-              'Rejeter',
-              () => processTask(task, 'reject', root),
-              'danger'
-            )
+            button('Valider et transmettre', () => processTask(task, 'approve', root), 'primary'),
+            button('Retourner pour correction', () => processTask(task, 'return', root)),
+            button('Rejeter', () => processTask(task, 'reject', root), 'danger')
           );
         }
+        if (actions.children.length) card.appendChild(actions);
 
-        if (actions.children.length) {
-          card.appendChild(actions);
-        }
-
+        const historyButton = button('Voir l’historique', () => loadTaskHistory(taskId, card));
+        card.appendChild(historyButton);
         target.appendChild(card);
       });
 
-      showMessage(
-        message,
-        data.length + ' tâche(s) chargée(s) avec succès.',
-        false
-      );
-
+      showMessage(message, tasks.length + ' tâche(s) chargée(s) dans votre boîte de réception.', false);
+      await loadOverviewMetrics(root);
     } catch (error) {
       target.replaceChildren();
-
-      showMessage(
-        message,
-        'Impossible de charger les tâches : ' +
-          (error.message || String(error)),
-        true
-      );
-
-      console.error('U-MEAL PRO — Chargement des tâches :', error);
-
+      showMessage(message, 'Impossible de charger la boîte de réception : ' + (error.message || String(error)), true);
+      console.error('U-MEAL PRO — Boîte de réception :', error);
     } finally {
       if (refreshButton) {
         refreshButton.disabled = false;
@@ -2137,55 +2252,74 @@
     }
   }
 
-  async function processTask(task, workflowAction, root) {
-    const labels = {
-      start: 'Démarrage',
-      submit: 'Transmission',
-      approve: 'Validation',
-      return: 'Retour pour correction',
-      reject: 'Rejet'
-    };
-
-    let comment = null;
-
-    if (['return', 'reject'].includes(workflowAction)) {
-      comment = window.prompt('Indique le motif de cette opération :');
-
-      if (comment === null) return;
-
-      if (!clean(comment)) {
-        window.alert('Un commentaire est obligatoire.');
+  async function loadTaskHistory(taskId, card) {
+    if (!taskId) return;
+    const existing = card.querySelector('.rp-task-history');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const historyBox = element('div', 'rp-task-history', 'Chargement de l’historique…');
+    card.appendChild(historyBox);
+    try {
+      const client = getClient();
+      const { data, error } = await client.from('data_workflow_history')
+        .select('action,previous_status,new_status,comment,created_at,actor_id')
+        .eq('task_id', taskId)
+        .order('created_at', { ascending: false })
+        .limit(30);
+      if (error) throw error;
+      historyBox.replaceChildren();
+      if (!data?.length) {
+        historyBox.textContent = 'Aucun événement historisé pour cette tâche.';
         return;
       }
-    } else if (
-      workflowAction === 'submit' ||
-      workflowAction === 'approve'
-    ) {
-      comment = window.prompt('Commentaire (facultatif) :');
+      data.forEach(item => {
+        const line = element('p');
+        line.textContent = new Date(item.created_at).toLocaleString() + ' • ' + item.action +
+          ' • ' + (item.previous_status || '—') + ' → ' + (item.new_status || '—') +
+          (item.comment ? ' • ' + item.comment : '');
+        historyBox.appendChild(line);
+      });
+    } catch (error) {
+      historyBox.textContent = 'Historique indisponible : ' + (error.message || String(error));
+    }
+  }
 
+  async function processTask(task, workflowAction, root) {
+    const labels = {
+      start: 'Démarrage', submit: 'Transmission', approve: 'Validation',
+      return: 'Retour pour correction', reject: 'Rejet'
+    };
+    const taskId = task.task_id || task.id;
+    if (!taskId) {
+      window.alert('Identifiant de tâche introuvable. Actualisez la boîte de réception.');
+      return;
+    }
+    let comment = null;
+    if (['return', 'reject'].includes(workflowAction)) {
+      comment = window.prompt('Indiquez le motif obligatoire de cette opération :');
+      if (comment === null) return;
+      if (!clean(comment)) {
+        window.alert('Un motif détaillé est obligatoire.');
+        return;
+      }
+    } else if (['submit', 'approve'].includes(workflowAction)) {
+      comment = window.prompt('Commentaire de transmission (facultatif) :');
       if (comment === null) return;
     }
-
     try {
       const result = await invokeSuperApi({
         action: 'process_workflow_task',
         workflow_action: workflowAction,
-        task_id: task.id,
+        task_id: taskId,
         comment: clean(comment) || null
       });
-
-      window.alert(
-        result.message || labels[workflowAction] + ' effectué.'
-      );
-
+      window.alert(result.message || labels[workflowAction] + ' effectué.');
       await loadMyTasks(root);
-
+      await loadOverviewMetrics(root);
     } catch (error) {
-      window.alert(
-        'Échec de l’opération : ' +
-        (error.message || String(error))
-      );
-
+      window.alert('Échec de l’opération : ' + (error.message || String(error)));
       console.error('U-MEAL PRO — Traitement workflow :', error);
     }
   }
