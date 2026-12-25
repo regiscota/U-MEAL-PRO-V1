@@ -1,8 +1,7 @@
-
 /* =========================================================
    U-MEAL PRO V1
    MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
-   VERSION 1.4.0
+   VERSION 1.4.1
    Compatible avec super-api v1.7.0
    ========================================================= */
 
@@ -15,7 +14,7 @@
     return;
   }
 
-  const VERSION = '1.4.0';
+  const VERSION = '1.4.1';
   const BUCKET = 'umeal-missions';
   const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
@@ -1233,7 +1232,6 @@
     const filePath =
       organizationId + '/' + missionId + '/' + fileName;
 
-    // Le téléversement est réalisé avec la session JWT de l'utilisateur.
     const { error: uploadError } = await client
       .storage
       .from(BUCKET)
@@ -1250,7 +1248,6 @@
     }
 
     try {
-      // super-api enregistre uniquement les métadonnées.
       const result = await invokeSuperApi({
         action: 'mission_add_document',
         organization_id: organizationId,
@@ -1266,7 +1263,6 @@
 
       return result;
     } catch (error) {
-      // Si les métadonnées échouent, on retire le fichier envoyé.
       await client.storage
         .from(BUCKET)
         .remove([filePath]);
@@ -1685,7 +1681,6 @@
 
     container.appendChild(info);
 
-    // Activités
     const activitiesBox = element('div', 'rp-section');
     activitiesBox.appendChild(
       heading('Activités de la mission', 'Planification et suivi opérationnel.', 'ACTIVITÉS')
@@ -1700,7 +1695,6 @@
       );
     }
 
-    // Affectations
     const assignmentsBox = element('div', 'rp-section');
     assignmentsBox.appendChild(
       heading('Équipe de mission', 'Membres affectés à la mission.', 'AFFECTATIONS')
@@ -1715,7 +1709,6 @@
       );
     }
 
-    // Rapports
     const reportsBox = element('div', 'rp-section');
     reportsBox.appendChild(
       heading('Rapports de mission', 'Production, transmission et validation des rapports.', 'RAPPORTAGE')
@@ -1728,7 +1721,6 @@
       loadReports(mission, reportsList)
     );
 
-    // Documents
     const documentsBox = element('div', 'rp-section');
     documentsBox.appendChild(
       heading('Documents et pièces jointes', 'Téléversement et consultation des documents.', 'MÉDIATHÈQUE DE MISSION')
@@ -1741,7 +1733,6 @@
       loadDocuments(mission, documentsList)
     );
 
-    // Historique
     const historyBox = element('div', 'rp-section');
     historyBox.appendChild(
       heading('Historique de la mission', 'Traçabilité des opérations effectuées.', 'AUDIT')
@@ -1924,9 +1915,7 @@
   }
 
   // =======================================================
- 
-  // =======================================================
-  // 16. CIRCUIT DE TRAVAIL ET TÂCHES — VERSION CORRIGÉE
+  // 16. CIRCUIT DE TRAVAIL ET TÂCHES
   // =======================================================
 
   function renderWorkflow(root) {
@@ -1999,8 +1988,16 @@
       return;
     }
 
-    if (!getUserId()) {
+    const userId = getUserId();
+    const organizationId = getOrganizationId();
+
+    if (!userId) {
       showMessage(message, 'Utilisateur connecté introuvable.', true);
+      return;
+    }
+
+    if (!organizationId) {
+      showMessage(message, 'Aucune organisation active.', true);
       return;
     }
 
@@ -2009,6 +2006,7 @@
       refreshButton.textContent = 'Actualisation…';
     }
 
+    target.replaceChildren();
     showMessage(message, 'Chargement de vos tâches…', false);
 
     try {
@@ -2016,7 +2014,9 @@
 
       const { data, error } = await client.rpc(
         'get_my_workflow_tasks',
-        { p_user_id: getUserId() }
+        {
+          p_organization_id: organizationId
+        }
       );
 
       if (error) throw error;
@@ -2053,7 +2053,7 @@
           element(
             'small',
             '',
-            'Échéance : ' + formatDate(task.due_date)
+            'Échéance : ' + formatDate(task.due_at)
           ),
           document.createElement('br'),
           element(
