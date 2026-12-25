@@ -1,20 +1,23 @@
+
 /* =========================================================
    U-MEAL PRO V1
    MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
-   VERSION 1.3.0
+   VERSION 1.4.0
+   Compatible avec super-api v1.7.0
    ========================================================= */
 
 (function () {
   'use strict';
 
   const UM = window.UM;
-
   if (!UM) {
     console.error('U-MEAL PRO : moteur indisponible.');
     return;
   }
 
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
+  const BUCKET = 'umeal-missions';
+  const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
   const COLORS = {
     green: '#356B35',
@@ -35,6 +38,8 @@
   let activeTab = 'overview';
   let searchQuery = '';
   let missionCache = [];
+  let currentMission = null;
+  let currentMissionContainer = null;
 
   const RESPONSIBILITIES = [
     {
@@ -177,13 +182,10 @@
 
   function element(tag, className, content) {
     const node = document.createElement(tag);
-
     if (className) node.className = className;
-
     if (content !== undefined && content !== null) {
       node.textContent = String(content);
     }
-
     return node;
   }
 
@@ -193,17 +195,42 @@
       'rp-button' + (type ? ' ' + type : ''),
       label
     );
-
     node.type = 'button';
     node.addEventListener('click', callback);
+    return node;
+  }
 
+  function input(type, placeholder, value) {
+    const node = document.createElement('input');
+    node.type = type || 'text';
+    node.placeholder = placeholder || '';
+    if (value !== undefined && value !== null) {
+      node.value = value;
+    }
+    return node;
+  }
+
+  function textarea(placeholder, value) {
+    const node = document.createElement('textarea');
+    node.placeholder = placeholder || '';
+    if (value !== undefined && value !== null) {
+      node.value = value;
+    }
+    return node;
+  }
+
+  function select(options, selected) {
+    const node = document.createElement('select');
+    options.forEach(([value, label]) => {
+      const option = new Option(label, value);
+      if (value === selected) option.selected = true;
+      node.appendChild(option);
+    });
     return node;
   }
 
   function getUser() {
-    return typeof UM.user === 'function'
-      ? UM.user() || {}
-      : {};
+    return typeof UM.user === 'function' ? UM.user() || {} : {};
   }
 
   function getOrganization() {
@@ -214,25 +241,16 @@
 
   function getOrganizationId() {
     const org = getOrganization();
-
-    return org.id ||
-      org.organization_id ||
-      org.org_id ||
-      null;
+    return org.id || org.organization_id || org.org_id || null;
   }
 
   function getUserId() {
     const user = getUser();
-
-    return user.id ||
-      user.user_id ||
-      user.sub ||
-      null;
+    return user.id || user.user_id || user.sub || null;
   }
 
   function getUserName() {
     const user = getUser();
-
     return user.full_name ||
       user.name ||
       user.user_metadata?.full_name ||
@@ -243,10 +261,7 @@
   function getClient() {
     if (typeof UM.getSupabase === 'function') {
       const client = UM.getSupabase();
-
-      if (client && typeof client.from === 'function') {
-        return client;
-      }
+      if (client && typeof client.from === 'function') return client;
     }
 
     if (UM.supabase && typeof UM.supabase.from === 'function') {
@@ -258,7 +273,6 @@
 
   function getGlobalRole() {
     const user = getUser();
-
     return String(
       user.global_role ||
       user.platform_role ||
@@ -268,72 +282,83 @@
     ).toLowerCase();
   }
 
-  function isSuperAdmin() {
-    return getGlobalRole() === 'super_admin';
-  }
-
-  function isOrganizationAdmin() {
+  function getMembershipRole() {
     const user = getUser();
-
-    const role = String(
+    return String(
       user.organization_role ||
       user.membership_role ||
       user.role ||
       ''
     ).toLowerCase();
+  }
 
-    return isSuperAdmin() ||
-      role === 'org_admin';
+  function isSuperAdmin() {
+    return getGlobalRole() === 'super_admin';
+  }
+
+  function isOrganizationAdmin() {
+    return isSuperAdmin() || getMembershipRole() === 'org_admin';
+  }
+
+  function isMissionManager() {
+    return isOrganizationAdmin() ||
+      ['project_manager', 'meal_manager'].includes(getMembershipRole());
   }
 
   function showMessage(target, message, error) {
+    if (!target) return;
     target.replaceChildren();
-
     target.appendChild(
-      element(
-        'div',
-        'rp-message' + (error ? ' error' : ''),
-        message
-      )
+      element('div', 'rp-message' + (error ? ' error' : ''), message)
     );
   }
 
   function field(labelText, control) {
     const wrapper = element('div', 'rp-field');
-
     wrapper.append(
       element('label', '', labelText),
       control
     );
-
     return wrapper;
   }
 
   function heading(title, description, eyebrow) {
     const box = element('div', 'rp-heading');
-
-    if (eyebrow) {
-      box.appendChild(element('span', 'rp-eyebrow', eyebrow));
-    }
-
+    if (eyebrow) box.appendChild(element('span', 'rp-eyebrow', eyebrow));
     box.append(
       element('h3', '', title),
       element('p', '', description)
     );
-
     return box;
   }
 
   function emptyState(title, description) {
     const box = element('div', 'rp-empty');
-
     box.append(
       element('div', 'rp-empty-icon', '📂'),
       element('h4', '', title),
       element('p', '', description)
     );
-
     return box;
+  }
+
+  function formatDate(value) {
+    if (!value) return '—';
+    return String(value).slice(0, 10);
+  }
+
+  function clean(value) {
+    return String(value || '').trim();
+  }
+
+  function safeFileName(name) {
+    return String(name || '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/_{2,}/g, '_')
+      .replace(/^\.+/, '')
+      .slice(0, 150);
   }
 
   // =======================================================
@@ -342,11 +367,14 @@
 
   async function invokeSuperApi(body) {
     const client = getClient();
+    const payload = {
+      ...body,
+      organization_id: body.organization_id || getOrganizationId()
+    };
 
-    const result = await client.functions.invoke(
-      'super-api',
-      { body }
-    );
+    const result = await client.functions.invoke('super-api', {
+      body: payload
+    });
 
     if (result.error) {
       let message = result.error.message ||
@@ -357,29 +385,20 @@
         typeof result.error.context.json === 'function'
       ) {
         try {
-          const payload = await result.error.context.json();
-
-          message =
-            payload.message ||
-            payload.error ||
-            message;
+          const response = await result.error.context.json();
+          message = response.message || response.error || message;
         } catch (_) {}
       }
 
       throw new Error(message);
     }
 
-    const payload = result.data || {};
-
-    if (payload.success === false) {
-      throw new Error(
-        payload.message ||
-        payload.error ||
-        'Opération refusée.'
-      );
+    const data = result.data || {};
+    if (data.success === false) {
+      throw new Error(data.message || data.error || 'Opération refusée.');
     }
 
-    return payload;
+    return data;
   }
 
   // =======================================================
@@ -390,434 +409,107 @@
     if (document.getElementById('rp-module-styles')) return;
 
     const style = document.createElement('style');
-
     style.id = 'rp-module-styles';
 
     style.textContent = `
-      .rp-container {
-        width:100%;
-        max-width:1500px;
-        margin:auto;
-        color:${COLORS.text};
-        font-family:inherit;
-        box-sizing:border-box;
-      }
-
-      .rp-container *,
-      .rp-container *::before,
-      .rp-container *::after {
-        box-sizing:border-box;
-      }
-
-      .rp-hero {
-        display:flex;
-        align-items:center;
-        justify-content:space-between;
-        gap:20px;
-        padding:28px;
-        border-radius:16px;
-        color:white;
-        background:linear-gradient(120deg,
-          ${COLORS.greenDark},${COLORS.green});
-        margin-bottom:20px;
-      }
-
-      .rp-hero h2 {
-        color:white;
-        font-size:25px;
-        margin:8px 0;
-      }
-
-      .rp-hero p {
-        color:#EAF3EA;
-        font-size:13px;
-        line-height:1.7;
-        margin:0;
-      }
-
-      .rp-hero-symbol {
-        font-size:45px;
-      }
-
-      .rp-profile {
-        display:flex;
-        align-items:center;
-        gap:14px;
-        padding:16px;
-        background:white;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        margin-bottom:18px;
-      }
-
-      .rp-avatar {
-        width:52px;
-        height:52px;
-        min-width:52px;
-        display:grid;
-        place-items:center;
-        border-radius:14px;
-        background:${COLORS.greenLight};
-        color:${COLORS.green};
-        font-weight:800;
-      }
-
-      .rp-profile-main {
-        flex:1;
-        min-width:0;
-      }
-
-      .rp-profile-main strong {
-        display:block;
-        margin-bottom:5px;
-      }
-
-      .rp-profile-main small {
-        color:${COLORS.muted};
-        overflow-wrap:anywhere;
-      }
-
-      .rp-navigation {
-        display:flex;
-        flex-wrap:wrap;
-        gap:7px;
-        padding:7px;
-        background:white;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        margin-bottom:20px;
-      }
-
-      .rp-tab {
-        padding:11px 14px;
-        border:0;
-        border-radius:8px;
-        background:transparent;
-        color:${COLORS.muted};
-        font-size:12px;
-        font-weight:700;
-        cursor:pointer;
-      }
-
-      .rp-tab.active {
-        color:white;
-        background:${COLORS.green};
-      }
-
-      .rp-panel[hidden] {
-        display:none !important;
-      }
-
-      .rp-heading {
-        margin-bottom:16px;
-      }
-
-      .rp-heading h3 {
-        font-size:19px;
-        margin:5px 0;
-      }
-
-      .rp-heading p {
-        color:${COLORS.muted};
-        font-size:12px;
-        line-height:1.6;
-        margin:0;
-      }
-
-      .rp-eyebrow {
-        color:${COLORS.green};
-        font-size:10px;
-        font-weight:800;
-        letter-spacing:1px;
-      }
-
-      .rp-stats {
-        display:grid;
-        grid-template-columns:repeat(4,minmax(0,1fr));
-        gap:12px;
-        margin-bottom:22px;
-      }
-
-      .rp-stat {
-        padding:16px;
-        background:white;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-      }
-
-      .rp-stat strong {
-        display:block;
-        color:${COLORS.green};
-        font-size:24px;
-        margin-bottom:7px;
-      }
-
-      .rp-stat span {
-        font-size:12px;
-        font-weight:700;
-      }
-
-      .rp-grid {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
-        gap:13px;
-      }
-
-      .rp-card {
-        padding:16px;
-        background:white;
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        min-width:0;
-      }
-
-      .rp-card h4 {
-        margin:0 0 8px;
-        font-size:14px;
-      }
-
-      .rp-card p {
-        color:${COLORS.muted};
-        font-size:12px;
-        line-height:1.7;
-      }
-
-      .rp-card small {
-        color:${COLORS.muted};
-        font-size:11px;
-      }
-
-      .rp-badge {
-        display:inline-block;
-        padding:5px 9px;
-        border-radius:20px;
-        background:${COLORS.greenLight};
-        color:${COLORS.green};
-        font-size:10px;
-        font-weight:800;
-      }
-
-      .rp-button {
-        padding:9px 12px;
-        border:1px solid ${COLORS.border};
-        border-radius:8px;
-        background:white;
-        color:${COLORS.green};
-        font-size:11px;
-        font-weight:700;
-        cursor:pointer;
-      }
-
-      .rp-button.primary {
-        color:white;
-        background:${COLORS.green};
-        border-color:${COLORS.green};
-      }
-
-      .rp-button.danger {
-        color:${COLORS.red};
-      }
-
-      .rp-button:disabled {
-        opacity:.5;
-        cursor:not-allowed;
-      }
-
-      .rp-toolbar {
-        display:flex;
-        justify-content:space-between;
-        align-items:center;
-        gap:10px;
-        flex-wrap:wrap;
-        margin:15px 0;
-      }
-
-      .rp-form {
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
-        gap:12px;
-        padding:16px;
-        background:${COLORS.light};
-        border:1px solid ${COLORS.border};
-        border-radius:12px;
-        margin:15px 0;
-      }
-
-      .rp-field {
-        display:flex;
-        flex-direction:column;
-        gap:6px;
-        min-width:0;
-      }
-
-      .rp-field label {
-        font-size:11px;
-        font-weight:700;
-        color:${COLORS.muted};
-      }
-
-      .rp-field input,
-      .rp-field select,
-      .rp-field textarea {
-        width:100%;
-        padding:10px;
-        border:1px solid ${COLORS.border};
-        border-radius:8px;
-        background:white;
-        color:${COLORS.text};
-        font:inherit;
-        font-size:12px;
-      }
-
-      .rp-field textarea {
-        min-height:75px;
-        resize:vertical;
-      }
-
-      .rp-table-wrap {
-        width:100%;
-        overflow-x:auto;
-      }
-
-      .rp-table {
-        width:100%;
-        min-width:750px;
-        border-collapse:collapse;
-        font-size:11px;
-      }
-
-      .rp-table th,
-      .rp-table td {
-        padding:11px;
-        border-bottom:1px solid ${COLORS.border};
-        text-align:left;
-        vertical-align:top;
-      }
-
-      .rp-table th {
-        background:${COLORS.light};
-        color:${COLORS.muted};
-      }
-
-      .rp-message {
-        padding:11px 13px;
-        margin:10px 0;
-        border-radius:8px;
-        background:${COLORS.greenLight};
-        color:${COLORS.greenDark};
-        font-size:12px;
-        line-height:1.6;
-      }
-
-      .rp-message.error {
-        background:#FCEEEE;
-        color:${COLORS.red};
-      }
-
-      .rp-empty {
-        padding:25px;
-        text-align:center;
-        border:1px dashed ${COLORS.border};
-        border-radius:12px;
-        background:${COLORS.light};
-      }
-
-      .rp-empty-icon {
-        font-size:30px;
-        margin-bottom:8px;
-      }
-
-      .rp-empty h4 {
-        margin:5px;
-      }
-
-      .rp-empty p {
-        color:${COLORS.muted};
-        font-size:12px;
-        line-height:1.6;
-      }
-
-      .rp-search {
-        width:100%;
-        max-width:420px;
-        padding:11px;
-        border:1px solid ${COLORS.border};
-        border-radius:8px;
-        margin-bottom:15px;
-      }
-
-      .rp-version {
-        margin-top:25px;
-        padding:14px 0;
-        border-top:1px solid ${COLORS.border};
-        text-align:right;
-        color:${COLORS.muted};
-        font-size:10px;
-      }
-
-      @media(max-width:800px) {
-        .rp-stats {
-          grid-template-columns:repeat(2,minmax(0,1fr));
-        }
-      }
-
-      @media(max-width:550px) {
-        .rp-navigation {
-          display:grid;
-          grid-template-columns:1fr 1fr;
-        }
-
-        .rp-tab {
-          font-size:10px;
-          padding:10px 5px;
-        }
-
-        .rp-hero {
-          padding:18px;
-        }
-
-        .rp-hero-symbol {
-          display:none;
-        }
-
-        .rp-stats {
-          gap:8px;
-        }
-      }
+      .rp-container{width:100%;max-width:1500px;margin:auto;color:${COLORS.text};font-family:inherit;box-sizing:border-box}
+      .rp-container *,.rp-container *:before,.rp-container *:after{box-sizing:border-box}
+      .rp-hero{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:28px;border-radius:16px;color:white;background:linear-gradient(120deg,${COLORS.greenDark},${COLORS.green});margin-bottom:20px}
+      .rp-hero h2{color:white;font-size:25px;margin:8px 0}
+      .rp-hero p{color:#EAF3EA;font-size:13px;line-height:1.7;margin:0}
+      .rp-hero-symbol{font-size:45px}
+      .rp-profile{display:flex;align-items:center;gap:14px;padding:16px;background:white;border:1px solid ${COLORS.border};border-radius:12px;margin-bottom:18px}
+      .rp-avatar{width:52px;height:52px;min-width:52px;display:grid;place-items:center;border-radius:14px;background:${COLORS.greenLight};color:${COLORS.green};font-weight:800}
+      .rp-profile-main{flex:1;min-width:0}
+      .rp-profile-main strong{display:block;margin-bottom:5px}
+      .rp-profile-main small{color:${COLORS.muted};overflow-wrap:anywhere}
+      .rp-navigation{display:flex;flex-wrap:wrap;gap:7px;padding:7px;background:white;border:1px solid ${COLORS.border};border-radius:12px;margin-bottom:20px}
+      .rp-tab{padding:11px 14px;border:0;border-radius:8px;background:transparent;color:${COLORS.muted};font-size:12px;font-weight:700;cursor:pointer}
+      .rp-tab.active{color:white;background:${COLORS.green}}
+      .rp-panel[hidden]{display:none!important}
+      .rp-heading{margin-bottom:16px}
+      .rp-heading h3{font-size:19px;margin:5px 0}
+      .rp-heading p{color:${COLORS.muted};font-size:12px;line-height:1.6;margin:0}
+      .rp-eyebrow{color:${COLORS.green};font-size:10px;font-weight:800;letter-spacing:1px}
+      .rp-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:22px}
+      .rp-stat{padding:16px;background:white;border:1px solid ${COLORS.border};border-radius:12px}
+      .rp-stat strong{display:block;color:${COLORS.green};font-size:24px;margin-bottom:7px}
+      .rp-stat span{font-size:12px;font-weight:700}
+      .rp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:13px}
+      .rp-card{padding:16px;background:white;border:1px solid ${COLORS.border};border-radius:12px;min-width:0;margin:12px 0}
+      .rp-card h4{margin:8px 0;font-size:14px}
+      .rp-card p{color:${COLORS.muted};font-size:12px;line-height:1.7}
+      .rp-card small{color:${COLORS.muted};font-size:11px}
+      .rp-badge{display:inline-block;padding:5px 9px;border-radius:20px;background:${COLORS.greenLight};color:${COLORS.green};font-size:10px;font-weight:800}
+      .rp-button{padding:9px 12px;border:1px solid ${COLORS.border};border-radius:8px;background:white;color:${COLORS.green};font-size:11px;font-weight:700;cursor:pointer;margin:3px}
+      .rp-button.primary{color:white;background:${COLORS.green};border-color:${COLORS.green}}
+      .rp-button.danger{color:${COLORS.red}}
+      .rp-button:disabled{opacity:.5;cursor:not-allowed}
+      .rp-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:15px 0}
+      .rp-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;padding:16px;background:${COLORS.light};border:1px solid ${COLORS.border};border-radius:12px;margin:15px 0}
+      .rp-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+      .rp-field label{font-size:11px;font-weight:700;color:${COLORS.muted}}
+      .rp-field input,.rp-field select,.rp-field textarea{width:100%;padding:10px;border:1px solid ${COLORS.border};border-radius:8px;background:white;color:${COLORS.text};font:inherit;font-size:12px}
+      .rp-field textarea{min-height:75px;resize:vertical}
+      .rp-table-wrap{width:100%;overflow-x:auto}
+      .rp-table{width:100%;min-width:700px;border-collapse:collapse;font-size:11px}
+      .rp-table th,.rp-table td{padding:11px;border-bottom:1px solid ${COLORS.border};text-align:left;vertical-align:top}
+      .rp-table th{background:${COLORS.light};color:${COLORS.muted}}
+      .rp-message{padding:11px 13px;margin:10px 0;border-radius:8px;background:${COLORS.greenLight};color:${COLORS.greenDark};font-size:12px;line-height:1.6}
+      .rp-message.error{background:#FCEEEE;color:${COLORS.red}}
+      .rp-empty{padding:25px;text-align:center;border:1px dashed ${COLORS.border};border-radius:12px;background:${COLORS.light}}
+      .rp-empty-icon{font-size:30px;margin-bottom:8px}
+      .rp-empty h4{margin:5px}
+      .rp-empty p{color:${COLORS.muted};font-size:12px;line-height:1.6}
+      .rp-search{width:100%;max-width:420px;padding:11px;border:1px solid ${COLORS.border};border-radius:8px;margin-bottom:15px}
+      .rp-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}
+      .rp-section{padding:15px;margin:15px 0;border:1px solid ${COLORS.border};border-radius:12px;background:white}
+      .rp-version{margin-top:25px;padding:14px 0;border-top:1px solid ${COLORS.border};text-align:right;color:${COLORS.muted};font-size:10px}
+      @media(max-width:800px){.rp-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:550px){.rp-navigation{display:grid;grid-template-columns:1fr 1fr}.rp-tab{font-size:10px;padding:10px 5px}.rp-hero{padding:18px}.rp-hero-symbol{display:none}.rp-stats{gap:8px}}
     `;
 
     document.head.appendChild(style);
   }
 
   // =======================================================
-  // 4. PROFIL ET NAVIGATION
+  // 4. TABLEAUX ET PROFIL
   // =======================================================
 
-  const TABS = [
-    { id: 'overview', label: 'Vue générale', icon: '▦' },
-    { id: 'missions', label: 'Missions de terrain', icon: '🧭' },
-    { id: 'responsibilities', label: 'Responsabilités', icon: '👥' },
-    { id: 'workflow', label: 'Circuit de travail', icon: '🔄' }
-  ];
+  function createTable(headers) {
+    const wrapper = element('div', 'rp-table-wrap');
+    const table = element('table', 'rp-table');
+    const thead = element('thead');
+    const row = element('tr');
+
+    headers.forEach(header => row.appendChild(element('th', '', header)));
+
+    thead.appendChild(row);
+    const body = element('tbody');
+    table.append(thead, body);
+    wrapper.appendChild(table);
+
+    return { wrapper, table, body };
+  }
+
+  function addTableRow(body, values) {
+    const row = element('tr');
+    values.forEach(value => {
+      row.appendChild(element('td', '', value === null || value === undefined || value === '' ? '—' : value));
+    });
+    body.appendChild(row);
+  }
 
   function renderProfile(root) {
     const user = getUser();
     const org = getOrganization();
     const name = getUserName();
-
     const profile = element('section', 'rp-profile');
 
-    const initials = name
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map(part => part.charAt(0).toUpperCase())
-      .join('');
-
-    const avatar = element('div', 'rp-avatar', initials);
+    const initials = name.trim().split(/\s+/).slice(0, 2)
+      .map(part => part.charAt(0).toUpperCase()).join('');
 
     const main = element('div', 'rp-profile-main');
-
     main.append(
       element('strong', '', name),
       element('small', '', user.email || 'Adresse e-mail non renseignée'),
@@ -825,17 +517,20 @@
       element('small', '', org.name || 'Organisation non déterminée')
     );
 
-    profile.append(avatar, main);
+    profile.append(element('div', 'rp-avatar', initials), main);
     root.appendChild(profile);
   }
 
+  const TABS = [
+    { id: 'overview', label: 'Vue générale', icon: '▦' },
+    { id: 'missions', label: 'Missions', icon: '🧭' },
+    { id: 'responsibilities', label: 'Responsabilités', icon: '👥' },
+    { id: 'workflow', label: 'Circuit de travail', icon: '🔄' }
+  ];
+
   function renderNavigation(root) {
     const nav = element('nav', 'rp-navigation');
-
-    nav.setAttribute(
-      'aria-label',
-      'Navigation du module Responsabilités'
-    );
+    nav.setAttribute('aria-label', 'Navigation du module');
 
     TABS.forEach(tab => {
       const control = button(
@@ -843,9 +538,7 @@
         () => setActiveTab(tab.id, root),
         'rp-tab' + (activeTab === tab.id ? ' active' : '')
       );
-
       control.dataset.tab = tab.id;
-
       nav.appendChild(control);
     });
 
@@ -854,7 +547,6 @@
 
   function setActiveTab(tabId, root) {
     if (!TABS.some(tab => tab.id === tabId)) return;
-
     activeTab = tabId;
 
     root.querySelectorAll('.rp-panel').forEach(panel => {
@@ -862,15 +554,13 @@
     });
 
     root.querySelectorAll('.rp-tab').forEach(tab => {
-      const selected = tab.dataset.tab === tabId;
-
-      tab.classList.toggle('active', selected);
-      tab.setAttribute('aria-pressed', String(selected));
+      const active = tab.dataset.tab === tabId;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-pressed', String(active));
     });
 
-    if (tabId === 'missions') {
-      loadMissions(root);
-    }
+    if (tabId === 'missions') loadMissions(root);
+    if (tabId === 'workflow') loadMyTasks(root);
   }
 
   // =======================================================
@@ -881,66 +571,37 @@
     const panel = element('section', 'rp-panel');
     panel.dataset.panel = 'overview';
 
-    panel.appendChild(
-      heading(
-        'Vue générale',
-        'Accédez à vos missions, responsabilités et activités.',
-        'TABLEAU DE BORD PERSONNEL'
-      )
-    );
+    panel.appendChild(heading(
+      'Vue générale',
+      'Accédez à vos missions, responsabilités et activités.',
+      'TABLEAU DE BORD PERSONNEL'
+    ));
 
     const stats = element('div', 'rp-stats');
-
     [
       ['—', 'Missions attribuées'],
       ['—', 'Activités'],
       ['—', 'Rapports'],
-      ['—', 'Notifications']
-    ].forEach(item => {
+      ['—', 'Tâches de workflow']
+    ].forEach(([value, label]) => {
       const card = element('div', 'rp-stat');
-
-      card.append(
-        element('strong', '', item[0]),
-        element('span', '', item[1])
-      );
-
+      card.append(element('strong', '', value), element('span', '', label));
       stats.appendChild(card);
     });
-
     panel.appendChild(stats);
 
     const grid = element('div', 'rp-grid');
-
-    const shortcuts = [
-      {
-        icon: '🧭',
-        title: 'Missions de terrain',
-        description: 'Consulter les missions et les affectations.',
-        tab: 'missions'
-      },
-      {
-        icon: '👥',
-        title: 'Responsabilités',
-        description: 'Consulter le référentiel des fonctions.',
-        tab: 'responsibilities'
-      },
-      {
-        icon: '🔄',
-        title: 'Circuit de travail',
-        description: 'Consulter les étapes de transmission et validation.',
-        tab: 'workflow'
-      }
-    ];
-
-    shortcuts.forEach(item => {
+    [
+      ['🧭', 'Missions de terrain', 'Consulter les missions et les affectations.', 'missions'],
+      ['👥', 'Responsabilités', 'Consulter le référentiel des fonctions.', 'responsibilities'],
+      ['🔄', 'Circuit de travail', 'Consulter et traiter les tâches attribuées.', 'workflow']
+    ].forEach(([icon, title, description, tab]) => {
       const card = element('article', 'rp-card');
-
       card.append(
-        element('h4', '', item.icon + ' ' + item.title),
-        element('p', '', item.description),
-        button('Ouvrir →', () => setActiveTab(item.tab, root))
+        element('h4', '', icon + ' ' + title),
+        element('p', '', description),
+        button('Ouvrir →', () => setActiveTab(tab, root))
       );
-
       grid.appendChild(card);
     });
 
@@ -949,78 +610,49 @@
   }
 
   // =======================================================
-  // 6. MISSIONS : LECTURE DES DONNEES
+  // 6. MISSIONS : LECTURE ET AUTORISATIONS
   // =======================================================
 
   async function fetchMissions() {
     const organizationId = getOrganizationId();
     const userId = getUserId();
 
-    if (!organizationId) {
-      throw new Error('Aucune organisation active.');
-    }
-
-    if (!userId) {
-      throw new Error('Utilisateur connecté introuvable.');
-    }
+    if (!organizationId) throw new Error('Aucune organisation active.');
+    if (!userId) throw new Error('Utilisateur connecté introuvable.');
 
     const client = getClient();
-
-    const { data: missions, error } = await client
+    const { data, error } = await client
       .from('missions')
       .select(`
-        id,
-        organization_id,
-        project_id,
-        mission_code,
-        title,
-        mission_type,
-        objective,
-        start_date,
-        end_date,
-        destination,
-        country,
-        region,
-        prefecture,
-        sub_prefecture,
-        locality,
-        status,
-        created_by,
-        created_at
+        id, organization_id, project_id, mission_code, title,
+        mission_type, objective, start_date, end_date, destination,
+        country, region, prefecture, sub_prefecture, locality,
+        status, created_by, created_at
       `)
       .eq('organization_id', organizationId)
       .order('created_at', { ascending: false });
 
     if (error) throw error;
 
-    let rows = missions || [];
+    let rows = data || [];
 
     if (!isOrganizationAdmin()) {
-      const { data: assignments, error: assignmentError } =
-        await client
-          .from('mission_assignments')
-          .select('mission_id')
-          .eq('organization_id', organizationId)
-          .eq('user_id', userId)
-          .eq('active', true);
+      const { data: assignments, error: assignmentError } = await client
+        .from('mission_assignments')
+        .select('mission_id')
+        .eq('organization_id', organizationId)
+        .eq('user_id', userId)
+        .eq('active', true);
 
       if (assignmentError) throw assignmentError;
 
-      const assignedIds = new Set(
-        (assignments || []).map(item => item.mission_id)
-      );
-
-      rows = rows.filter(item => assignedIds.has(item.id));
+      const assigned = new Set((assignments || []).map(item => item.mission_id));
+      rows = rows.filter(mission => assigned.has(mission.id));
     }
 
     missionCache = rows;
-
     return rows;
   }
-
-  // =======================================================
-  // 7. MISSIONS : AFFICHAGE
-  // =======================================================
 
   function statusLabel(status) {
     const labels = {
@@ -1030,15 +662,19 @@
       completed: 'Terminée',
       suspended: 'Suspendue',
       cancelled: 'Annulée',
-      archived: 'Archivée'
+      archived: 'Archivée',
+      pending: 'En attente',
+      submitted: 'Transmis',
+      under_review: 'En examen',
+      returned: 'Retourné',
+      approved: 'Validé',
+      rejected: 'Rejeté'
     };
-
     return labels[status] || status || 'Non défini';
   }
 
   function renderMissionCard(mission, container) {
     const card = element('article', 'rp-card');
-
     const location = [
       mission.locality,
       mission.sub_prefecture,
@@ -1048,224 +684,35 @@
     ].filter(Boolean).join(' • ');
 
     card.append(
-      element(
-        'span',
-        'rp-badge',
-        statusLabel(mission.status)
-      ),
-      element(
-        'h4',
-        '',
-        (mission.mission_code ? mission.mission_code + ' — ' : '') +
-        mission.title
-      ),
-      element(
-        'p',
-        '',
-        mission.objective || 'Aucun objectif renseigné.'
-      ),
-      element(
-        'small',
-        '',
-        'Destination : ' + (location || mission.destination || 'Non renseignée')
-      ),
+      element('span', 'rp-badge', statusLabel(mission.status)),
+      element('h4', '', (mission.mission_code ? mission.mission_code + ' — ' : '') + mission.title),
+      element('p', '', mission.objective || 'Aucun objectif renseigné.'),
+      element('small', '', 'Destination : ' + (location || mission.destination || 'Non renseignée')),
       document.createElement('br'),
-      element(
-        'small',
-        '',
-        'Période : ' +
-        (mission.start_date || '—') +
-        ' au ' +
-        (mission.end_date || '—')
-      ),
-      document.createElement('br'),
-      button(
-        'Consulter les détails',
-        () => showMissionDetails(mission, container)
-      )
+      element('small', '', 'Période : ' + formatDate(mission.start_date) + ' au ' + formatDate(mission.end_date)),
+      document.createElement('div')
     );
+
+    card.appendChild(button(
+      'Consulter les détails',
+      () => showMissionDetails(mission, container)
+    ));
 
     return card;
   }
 
-  async function showMissionDetails(mission, container) {
-    const client = getClient();
-
-    container.replaceChildren();
-
-    const back = button(
-      '← Retour aux missions',
-      () => loadMissions(container.closest('.rp-container'))
-    );
-
-    container.appendChild(back);
-
-    container.appendChild(
-      heading(
-        mission.title,
-        mission.objective || 'Aucun objectif renseigné.',
-        mission.mission_code || 'DÉTAILS DE LA MISSION'
-      )
-    );
-
-    const info = element('div', 'rp-grid');
-
-    const details = [
-      ['Code', mission.mission_code],
-      ['Type', mission.mission_type],
-      ['Statut', statusLabel(mission.status)],
-      ['Destination', mission.destination],
-      ['Pays', mission.country],
-      ['Région', mission.region],
-      ['Préfecture', mission.prefecture],
-      ['Sous-préfecture', mission.sub_prefecture],
-      ['Localité', mission.locality],
-      ['Date de début', mission.start_date],
-      ['Date de fin', mission.end_date]
-    ];
-
-    details.forEach(([label, value]) => {
-      const card = element('article', 'rp-card');
-
-      card.append(
-        element('small', '', label),
-        element('h4', '', value || 'Non renseigné')
-      );
-
-      info.appendChild(card);
-    });
-
-    container.appendChild(info);
-
-    const activitiesBox = element('div', 'rp-card');
-
-    activitiesBox.appendChild(
-      heading(
-        'Activités de la mission',
-        'Activités opérationnelles enregistrées.',
-        'SUIVI DES ACTIVITÉS'
-      )
-    );
-
-    const { data: activities, error } = await client
-      .from('mission_activities')
-      .select(`
-        id,
-        title,
-        description,
-        zone,
-        start_date,
-        due_date,
-        priority,
-        status,
-        completion_rate
-      `)
-      .eq('organization_id', mission.organization_id)
-      .eq('mission_id', mission.id)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      activitiesBox.appendChild(
-        element('p', '', error.message)
-      );
-    } else if (!activities || !activities.length) {
-      activitiesBox.appendChild(
-        emptyState(
-          'Aucune activité',
-          'Aucune activité enregistrée pour cette mission.'
-        )
-      );
-    } else {
-      const table = createTable(
-        ['Activité', 'Zone', 'Échéance', 'Statut', 'Progression']
-      );
-
-      activities.forEach(activity => {
-        addTableRow(table.body, [
-          activity.title,
-          activity.zone || '—',
-          activity.due_date || '—',
-          activity.status,
-          String(activity.completion_rate || 0) + '%'
-        ]);
-      });
-
-      activitiesBox.appendChild(table.wrapper);
-    }
-
-    container.appendChild(activitiesBox);
-
-    const reportsBox = element('div', 'rp-card');
-
-    reportsBox.appendChild(
-      heading(
-        'Rapports de mission',
-        'Rapports enregistrés pour cette mission.',
-        'RAPPORTAGE'
-      )
-    );
-
-    const { data: reports, error: reportsError } = await client
-      .from('mission_reports')
-      .select(`
-        id,
-        title,
-        status,
-        submitted_at,
-        author_id
-      `)
-      .eq('organization_id', mission.organization_id)
-      .eq('mission_id', mission.id)
-      .order('created_at', { ascending: false });
-
-    if (reportsError) {
-      reportsBox.appendChild(
-        element('p', '', reportsError.message)
-      );
-    } else if (!reports || !reports.length) {
-      reportsBox.appendChild(
-        emptyState(
-          'Aucun rapport',
-          'Aucun rapport enregistré pour cette mission.'
-        )
-      );
-    } else {
-      const table = createTable(
-        ['Rapport', 'Statut', 'Date de transmission']
-      );
-
-      reports.forEach(report => {
-        addTableRow(table.body, [
-          report.title,
-          report.status,
-          report.submitted_at || '—'
-        ]);
-      });
-
-      reportsBox.appendChild(table.wrapper);
-    }
-
-    container.appendChild(reportsBox);
-  }
-
   // =======================================================
-  // 8. MISSIONS : CREATION
+  // 7. CREATION ET MODIFICATION D'UNE MISSION
   // =======================================================
 
-  function createMissionForm(container, reload) {
+  function createMissionForm(container, reload, existing) {
+    const mission = existing || {};
     const form = element('form', 'rp-form');
     form.noValidate = true;
 
-    const title = document.createElement('input');
-    title.required = true;
-    title.placeholder = 'Titre de la mission';
-
-    const code = document.createElement('input');
-    code.placeholder = 'Code de la mission';
-
-    const type = document.createElement('select');
-
-    [
+    const title = input('text', 'Titre de la mission', mission.title);
+    const code = input('text', 'Code de la mission', mission.mission_code);
+    const type = select([
       ['supervision', 'Supervision'],
       ['suivi', 'Suivi'],
       ['evaluation', 'Évaluation'],
@@ -1273,51 +720,24 @@
       ['formation', 'Formation'],
       ['distribution', 'Distribution'],
       ['autre', 'Autre']
-    ].forEach(([value, label]) => {
-      type.appendChild(new Option(label, value));
-    });
+    ], mission.mission_type || 'suivi');
 
-    const objective = document.createElement('textarea');
-    objective.placeholder = 'Objectif de la mission';
-
-    const destination = document.createElement('input');
-    destination.placeholder = 'Destination';
-
-    const country = document.createElement('input');
-    country.placeholder = 'Pays';
-
-    const region = document.createElement('input');
-    region.placeholder = 'Région';
-
-    const prefecture = document.createElement('input');
-    prefecture.placeholder = 'Préfecture';
-
-    const locality = document.createElement('input');
-    locality.placeholder = 'Localité';
-
-    const startDate = document.createElement('input');
-    startDate.type = 'date';
-
-    const endDate = document.createElement('input');
-    endDate.type = 'date';
-
-    const status = document.createElement('select');
-
-    [
+    const objective = textarea('Objectif de la mission', mission.objective);
+    const destination = input('text', 'Destination', mission.destination);
+    const country = input('text', 'Pays', mission.country);
+    const region = input('text', 'Région', mission.region);
+    const prefecture = input('text', 'Préfecture', mission.prefecture);
+    const subPrefecture = input('text', 'Sous-préfecture', mission.sub_prefecture);
+    const locality = input('text', 'Localité', mission.locality);
+    const startDate = input('date', '', formatDate(mission.start_date) === '—' ? '' : formatDate(mission.start_date));
+    const endDate = input('date', '', formatDate(mission.end_date) === '—' ? '' : formatDate(mission.end_date));
+    const status = select([
       ['draft', 'Brouillon'],
       ['planned', 'Planifiée']
-    ].forEach(([value, label]) => {
-      status.appendChild(new Option(label, value));
-    });
+    ], ['draft', 'planned'].includes(mission.status) ? mission.status : 'draft');
 
     const message = element('div');
-
-    const submit = element(
-      'button',
-      'rp-button primary',
-      'Enregistrer la mission'
-    );
-
+    const submit = element('button', 'rp-button primary', existing ? 'Enregistrer les modifications' : 'Enregistrer la mission');
     submit.type = 'submit';
 
     form.append(
@@ -1329,6 +749,7 @@
       field('Pays', country),
       field('Région', region),
       field('Préfecture', prefecture),
+      field('Sous-préfecture', subPrefecture),
       field('Localité', locality),
       field('Date de début', startDate),
       field('Date de fin', endDate),
@@ -1339,63 +760,45 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
 
-      if (!title.value.trim()) {
+      if (!clean(title.value)) {
         showMessage(message, 'Le titre de la mission est obligatoire.', true);
         return;
       }
 
-      if (
-        startDate.value &&
-        endDate.value &&
-        endDate.value < startDate.value
-      ) {
-        showMessage(
-          message,
-          'La date de fin ne peut pas précéder la date de début.',
-          true
-        );
+      if (startDate.value && endDate.value && endDate.value < startDate.value) {
+        showMessage(message, 'La date de fin ne peut pas précéder la date de début.', true);
         return;
       }
 
       submit.disabled = true;
-      submit.textContent = 'Enregistrement…';
-
       try {
-        const result = await invokeSuperApi({
-          action: 'mission_create',
+        const body = {
+          action: existing ? 'mission_update' : 'mission_create',
           organization_id: getOrganizationId(),
-          title: title.value.trim(),
-          mission_code: code.value.trim() || null,
+          title: clean(title.value),
+          mission_code: clean(code.value) || null,
           mission_type: type.value,
-          objective: objective.value.trim() || null,
-          destination: destination.value.trim() || null,
-          country: country.value.trim() || null,
-          region: region.value.trim() || null,
-          prefecture: prefecture.value.trim() || null,
-          locality: locality.value.trim() || null,
+          objective: clean(objective.value) || null,
+          destination: clean(destination.value) || null,
+          country: clean(country.value) || null,
+          region: clean(region.value) || null,
+          prefecture: clean(prefecture.value) || null,
+          sub_prefecture: clean(subPrefecture.value) || null,
+          locality: clean(locality.value) || null,
           start_date: startDate.value || null,
           end_date: endDate.value || null,
           status: status.value
-        });
+        };
 
-        showMessage(
-          message,
-          result.message || 'Mission enregistrée.',
-          false
-        );
+        if (existing) body.mission_id = existing.id;
 
-        form.reset();
+        const result = await invokeSuperApi(body);
+        showMessage(message, result.message || 'Mission enregistrée.', false);
         await reload();
-
       } catch (error) {
-        showMessage(
-          message,
-          error.message || String(error),
-          true
-        );
+        showMessage(message, error.message || String(error), true);
       } finally {
         submit.disabled = false;
-        submit.textContent = 'Enregistrer la mission';
       }
     });
 
@@ -1403,12 +806,982 @@
   }
 
   // =======================================================
-  // 9. MISSIONS : PAGE PRINCIPALE
+  // 8. ACTIVITES DE MISSION
+  // =======================================================
+
+  function renderActivityForm(container, mission, reload) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const title = input('text', 'Titre de l’activité');
+    const description = textarea('Description');
+    const zone = input('text', 'Zone d’intervention');
+    const expected = textarea('Résultat attendu');
+    const deliverable = input('text', 'Livrable attendu');
+    const start = input('date', '');
+    const due = input('date', '');
+    const priority = select([
+      ['low', 'Faible'],
+      ['normal', 'Normale'],
+      ['high', 'Élevée'],
+      ['urgent', 'Urgente']
+    ], 'normal');
+
+    const message = element('div');
+    const submit = element('button', 'rp-button primary', 'Ajouter l’activité');
+    submit.type = 'submit';
+
+    form.append(
+      field('Intitulé *', title),
+      field('Description', description),
+      field('Zone', zone),
+      field('Résultat attendu', expected),
+      field('Livrable', deliverable),
+      field('Date de début', start),
+      field('Date limite', due),
+      field('Priorité', priority),
+      submit
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!clean(title.value)) {
+        showMessage(message, 'Le titre de l’activité est obligatoire.', true);
+        return;
+      }
+
+      submit.disabled = true;
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_activity_create',
+          organization_id: mission.organization_id,
+          mission_id: mission.id,
+          title: clean(title.value),
+          description: clean(description.value) || null,
+          zone: clean(zone.value) || null,
+          expected_result: clean(expected.value) || null,
+          deliverable: clean(deliverable.value) || null,
+          start_date: start.value || null,
+          due_date: due.value || null,
+          priority: priority.value
+        });
+
+        showMessage(message, result.message || 'Activité enregistrée.', false);
+        form.reset();
+        await reload();
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    container.append(form, message);
+  }
+
+  async function loadActivities(mission, target) {
+    const client = getClient();
+    const { data, error } = await client
+      .from('mission_activities')
+      .select('id,title,description,zone,expected_result,deliverable,start_date,due_date,priority,status,completion_rate,assigned_to')
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    target.replaceChildren();
+
+    if (!data || !data.length) {
+      target.appendChild(emptyState('Aucune activité', 'Aucune activité enregistrée pour cette mission.'));
+      return;
+    }
+
+    const table = createTable(['Activité', 'Zone', 'Échéance', 'Priorité', 'Statut', 'Progression', 'Action']);
+
+    data.forEach(activity => {
+      const row = element('tr');
+      [
+        activity.title,
+        activity.zone || '—',
+        formatDate(activity.due_date),
+        activity.priority || 'normal',
+        statusLabel(activity.status),
+        String(activity.completion_rate || 0) + '%'
+      ].forEach(value => row.appendChild(element('td', '', value)));
+
+      const actionCell = element('td');
+      actionCell.appendChild(button('Modifier', () => editActivity(activity, mission, target)));
+      row.appendChild(actionCell);
+      table.body.appendChild(row);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  function editActivity(activity, mission, target) {
+    const form = element('form', 'rp-form');
+    const title = input('text', 'Titre', activity.title);
+    const description = textarea('Description', activity.description);
+    const zone = input('text', 'Zone', activity.zone);
+    const expected = textarea('Résultat attendu', activity.expected_result);
+    const deliverable = input('text', 'Livrable', activity.deliverable);
+    const due = input('date', '', formatDate(activity.due_date) === '—' ? '' : formatDate(activity.due_date));
+    const status = select([
+      ['pending', 'En attente'],
+      ['assigned', 'Affectée'],
+      ['in_progress', 'En cours'],
+      ['completed', 'Terminée'],
+      ['cancelled', 'Annulée']
+    ], activity.status || 'pending');
+    const rate = input('number', 'Progression (%)', activity.completion_rate || 0);
+    rate.min = '0';
+    rate.max = '100';
+
+    const message = element('div');
+    const submit = element('button', 'rp-button primary', 'Enregistrer');
+    submit.type = 'submit';
+
+    form.append(
+      field('Titre', title),
+      field('Description', description),
+      field('Zone', zone),
+      field('Résultat attendu', expected),
+      field('Livrable', deliverable),
+      field('Date limite', due),
+      field('Statut', status),
+      field('Progression (%)', rate),
+      submit,
+      button('Annuler', () => loadActivities(mission, target))
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const percentage = Number(rate.value);
+
+      if (!clean(title.value) || !Number.isInteger(percentage) || percentage < 0 || percentage > 100) {
+        showMessage(message, 'Vérifie le titre et la progression (0 à 100).', true);
+        return;
+      }
+
+      submit.disabled = true;
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_activity_update',
+          organization_id: mission.organization_id,
+          mission_id: mission.id,
+          activity_id: activity.id,
+          title: clean(title.value),
+          description: clean(description.value) || null,
+          zone: clean(zone.value) || null,
+          expected_result: clean(expected.value) || null,
+          deliverable: clean(deliverable.value) || null,
+          due_date: due.value || null,
+          status: status.value,
+          completion_rate: percentage
+        });
+
+        showMessage(message, result.message || 'Activité mise à jour.', false);
+        await loadActivities(mission, target);
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    target.replaceChildren(form, message);
+  }
+
+  // =======================================================
+  // 9. RAPPORTS DE MISSION
+  // =======================================================
+
+  function renderReportForm(container, mission, reload) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const title = input('text', 'Titre du rapport');
+    const summary = textarea('Résumé exécutif');
+    const completed = textarea('Activités réalisées');
+    const results = textarea('Résultats obtenus');
+    const difficulties = textarea('Difficultés rencontrées');
+    const recommendations = textarea('Recommandations');
+    const conclusion = textarea('Conclusion');
+
+    const message = element('div');
+    const submit = element('button', 'rp-button primary', 'Enregistrer et transmettre le rapport');
+    submit.type = 'submit';
+
+    form.append(
+      field('Titre du rapport *', title),
+      field('Résumé exécutif', summary),
+      field('Activités réalisées', completed),
+      field('Résultats obtenus', results),
+      field('Difficultés', difficulties),
+      field('Recommandations', recommendations),
+      field('Conclusion', conclusion),
+      submit
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+
+      if (!clean(title.value)) {
+        showMessage(message, 'Le titre du rapport est obligatoire.', true);
+        return;
+      }
+
+      submit.disabled = true;
+
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_report_save',
+          organization_id: mission.organization_id,
+          mission_id: mission.id,
+          title: clean(title.value),
+          executive_summary: clean(summary.value) || null,
+          activities_completed: clean(completed.value) || null,
+          results_obtained: clean(results.value) || null,
+          difficulties: clean(difficulties.value) || null,
+          recommendations: clean(recommendations.value) || null,
+          conclusion: clean(conclusion.value) || null,
+          submit: true
+        });
+
+        showMessage(
+          message,
+          result.message || 'Rapport enregistré.',
+          false
+        );
+
+        form.reset();
+        await reload();
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    container.append(form, message);
+  }
+
+  async function loadReports(mission, target) {
+    const client = getClient();
+
+    const { data, error } = await client
+      .from('mission_reports')
+      .select(`
+        id,
+        title,
+        executive_summary,
+        status,
+        submitted_at,
+        author_id,
+        reviewer_id,
+        review_comment,
+        reviewed_at
+      `)
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    target.replaceChildren();
+
+    if (!data || !data.length) {
+      target.appendChild(
+        emptyState('Aucun rapport', 'Aucun rapport enregistré pour cette mission.')
+      );
+      return;
+    }
+
+    const table = createTable([
+      'Rapport',
+      'Statut',
+      'Transmission',
+      'Observation',
+      'Action'
+    ]);
+
+    data.forEach(report => {
+      const row = element('tr');
+
+      [
+        report.title,
+        statusLabel(report.status),
+        formatDate(report.submitted_at),
+        report.review_comment || '—'
+      ].forEach(value => {
+        row.appendChild(element('td', '', value));
+      });
+
+      const actionCell = element('td');
+
+      if (
+        isMissionManager() &&
+        report.author_id !== getUserId() &&
+        ['submitted', 'under_review'].includes(report.status)
+      ) {
+        actionCell.append(
+          button('Valider', () => reviewReport(
+            mission,
+            report,
+            'approve',
+            target
+          ), 'primary'),
+          button('Retourner', () => reviewReport(
+            mission,
+            report,
+            'return',
+            target
+          ))
+        );
+      } else {
+        actionCell.textContent = '—';
+      }
+
+      row.appendChild(actionCell);
+      table.body.appendChild(row);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  async function reviewReport(mission, report, decision, target) {
+    const comment = window.prompt(
+      decision === 'approve'
+        ? 'Commentaire de validation (facultatif) :'
+        : 'Motif du retour pour correction :'
+    );
+
+    if (comment === null) return;
+
+    if (decision === 'return' && !clean(comment)) {
+      window.alert('Le motif du retour est obligatoire.');
+      return;
+    }
+
+    try {
+      const result = await invokeSuperApi({
+        action: 'mission_report_review',
+        organization_id: mission.organization_id,
+        mission_id: mission.id,
+        report_id: report.id,
+        decision,
+        review_comment: clean(comment) || null
+      });
+
+      window.alert(result.message || 'Traitement du rapport effectué.');
+      await loadReports(mission, target);
+    } catch (error) {
+      window.alert(error.message || String(error));
+    }
+  }
+
+  // =======================================================
+  // 10. DOCUMENTS ET TELEVERSEMENT STORAGE
+  // =======================================================
+
+  const DOCUMENT_TYPES = [
+    ['report', 'Rapport'],
+    ['photo', 'Photo'],
+    ['attendance_sheet', 'Liste de présence'],
+    ['terms_of_reference', 'Termes de référence'],
+    ['travel_document', 'Document de voyage'],
+    ['receipt', 'Justificatif'],
+    ['other', 'Autre']
+  ];
+
+  async function uploadMissionDocument(mission, file, metadata) {
+    if (!file) throw new Error('Aucun fichier sélectionné.');
+
+    if (file.size > MAX_FILE_SIZE) {
+      throw new Error('Le fichier dépasse la limite de 100 Mo.');
+    }
+
+    if (!Number.isInteger(file.size) || file.size < 0) {
+      throw new Error('Taille de fichier invalide.');
+    }
+
+    const organizationId = mission.organization_id;
+    const missionId = mission.id;
+
+    if (!organizationId || !missionId) {
+      throw new Error('Organisation ou mission introuvable.');
+    }
+
+    const client = getClient();
+    const safeName = safeFileName(file.name);
+
+    if (
+      !safeName ||
+      safeName.includes('/') ||
+      safeName.includes('\\') ||
+      safeName === '.' ||
+      safeName === '..' ||
+      safeName.includes('..')
+    ) {
+      throw new Error('Nom de fichier non autorisé.');
+    }
+
+    const fileName =
+      Date.now() + '_' + safeName;
+
+    const filePath =
+      organizationId + '/' + missionId + '/' + fileName;
+
+    // Le téléversement est réalisé avec la session JWT de l'utilisateur.
+    const { error: uploadError } = await client
+      .storage
+      .from(BUCKET)
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: file.type || 'application/octet-stream'
+      });
+
+    if (uploadError) {
+      throw new Error(
+        'Échec du téléversement Storage : ' + uploadError.message
+      );
+    }
+
+    try {
+      // super-api enregistre uniquement les métadonnées.
+      const result = await invokeSuperApi({
+        action: 'mission_add_document',
+        organization_id: organizationId,
+        mission_id: missionId,
+        activity_id: metadata.activity_id || null,
+        document_type: metadata.document_type,
+        file_name: fileName,
+        file_path: filePath,
+        mime_type: file.type || 'application/octet-stream',
+        file_size: file.size,
+        description: metadata.description || null
+      });
+
+      return result;
+    } catch (error) {
+      // Si les métadonnées échouent, on retire le fichier envoyé.
+      await client.storage
+        .from(BUCKET)
+        .remove([filePath]);
+
+      throw error;
+    }
+  }
+
+  function renderDocumentForm(container, mission, reload) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const type = select(DOCUMENT_TYPES, 'other');
+    const file = input('file', '');
+    file.required = true;
+
+    const description = textarea('Description du document');
+    const message = element('div');
+
+    const submit = element('button', 'rp-button primary', 'Téléverser le document');
+    submit.type = 'submit';
+
+    form.append(
+      field('Type de document', type),
+      field('Fichier à téléverser *', file),
+      field('Description', description),
+      submit
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+
+      const selectedFile = file.files && file.files[0];
+
+      if (!selectedFile) {
+        showMessage(message, 'Sélectionne un fichier.', true);
+        return;
+      }
+
+      submit.disabled = true;
+      submit.textContent = 'Téléversement en cours…';
+
+      try {
+        const result = await uploadMissionDocument(
+          mission,
+          selectedFile,
+          {
+            document_type: type.value,
+            description: clean(description.value)
+          }
+        );
+
+        showMessage(
+          message,
+          result.message || 'Document téléversé et enregistré.',
+          false
+        );
+
+        form.reset();
+        await reload();
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+        submit.textContent = 'Téléverser le document';
+      }
+    });
+
+    container.append(form, message);
+  }
+
+  async function loadDocuments(mission, target) {
+    const client = getClient();
+
+    const { data, error } = await client
+      .from('mission_documents')
+      .select(`
+        id,
+        document_type,
+        file_name,
+        file_path,
+        mime_type,
+        file_size,
+        description,
+        created_at
+      `)
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    target.replaceChildren();
+
+    if (!data || !data.length) {
+      target.appendChild(
+        emptyState('Aucun document', 'Aucun document associé à cette mission.')
+      );
+      return;
+    }
+
+    const table = createTable([
+      'Nom du fichier',
+      'Type',
+      'Taille',
+      'Description',
+      'Action'
+    ]);
+
+    data.forEach(doc => {
+      const row = element('tr');
+
+      row.append(
+        element('td', '', doc.file_name),
+        element('td', '', doc.document_type),
+        element('td', '', (Number(doc.file_size || 0) / 1024).toFixed(1) + ' Ko'),
+        element('td', '', doc.description || '—')
+      );
+
+      const actionCell = element('td');
+
+      actionCell.appendChild(
+        button('Télécharger', async () => {
+          try {
+            const { data: signed, error: signedError } = await client
+              .storage
+              .from(BUCKET)
+              .createSignedUrl(doc.file_path, 60);
+
+            if (signedError) throw signedError;
+
+            if (!signed || !signed.signedUrl) {
+              throw new Error('Lien de téléchargement indisponible.');
+            }
+
+            const link = document.createElement('a');
+            link.href = signed.signedUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.click();
+          } catch (downloadError) {
+            window.alert(downloadError.message || String(downloadError));
+          }
+        })
+      );
+
+      row.appendChild(actionCell);
+      table.body.appendChild(row);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  // =======================================================
+  // 11. AFFECTATIONS DES MEMBRES
+  // =======================================================
+
+  function renderAssignmentForm(container, mission, reload) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const userId = input('text', 'UUID de l’utilisateur à affecter');
+    const role = select([
+      ['member', 'Membre de mission'],
+      ['team_leader', 'Chef d’équipe'],
+      ['supervisor', 'Superviseur'],
+      ['observer', 'Observateur']
+    ], 'member');
+
+    const description = textarea('Description de l’affectation');
+    const message = element('div');
+
+    const submit = element('button', 'rp-button primary', 'Affecter le membre');
+    submit.type = 'submit';
+
+    form.append(
+      field('Identifiant utilisateur *', userId),
+      field('Rôle dans la mission', role),
+      field('Description', description),
+      submit
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+
+      if (!clean(userId.value)) {
+        showMessage(message, 'L’identifiant utilisateur est obligatoire.', true);
+        return;
+      }
+
+      submit.disabled = true;
+
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_assign',
+          organization_id: mission.organization_id,
+          mission_id: mission.id,
+          user_id: clean(userId.value),
+          assignment_role: role.value,
+          description: clean(description.value) || null
+        });
+
+        showMessage(message, result.message || 'Affectation enregistrée.', false);
+        form.reset();
+        await reload();
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    container.append(form, message);
+  }
+
+  async function loadAssignments(mission, target) {
+    const client = getClient();
+
+    const { data, error } = await client
+      .from('mission_assignments')
+      .select(`
+        id,
+        user_id,
+        assignment_role,
+        description,
+        active,
+        created_at
+      `)
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    target.replaceChildren();
+
+    if (!data || !data.length) {
+      target.appendChild(
+        emptyState('Aucune affectation', 'Aucun membre affecté à cette mission.')
+      );
+      return;
+    }
+
+    const table = createTable([
+      'Utilisateur',
+      'Rôle',
+      'Description',
+      'État',
+      'Action'
+    ]);
+
+    data.forEach(assignment => {
+      const row = element('tr');
+
+      [
+        assignment.user_id,
+        assignment.assignment_role,
+        assignment.description || '—',
+        assignment.active ? 'Active' : 'Inactive'
+      ].forEach(value => row.appendChild(element('td', '', value)));
+
+      const actionCell = element('td');
+
+      if (isMissionManager()) {
+        actionCell.appendChild(
+          button(
+            assignment.active ? 'Désaffecter' : 'Réactiver',
+            async () => {
+              try {
+                const result = await invokeSuperApi({
+                  action: assignment.active ? 'mission_unassign' : 'mission_assign',
+                  organization_id: mission.organization_id,
+                  mission_id: mission.id,
+                  user_id: assignment.user_id,
+                  assignment_role: assignment.assignment_role,
+                  description: assignment.description || null
+                });
+
+                window.alert(result.message || 'Affectation mise à jour.');
+                await loadAssignments(mission, target);
+              } catch (actionError) {
+                window.alert(actionError.message || String(actionError));
+              }
+            },
+            assignment.active ? 'danger' : 'primary'
+          )
+        );
+      } else {
+        actionCell.textContent = '—';
+      }
+
+      row.appendChild(actionCell);
+      table.body.appendChild(row);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  // =======================================================
+  // 12. HISTORIQUE ET NOTIFICATIONS
+  // =======================================================
+
+  async function loadMissionHistory(mission, target) {
+    const client = getClient();
+
+    const { data, error } = await client
+      .from('mission_history')
+      .select('id,actor_id,action,comment,created_at')
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (error) throw error;
+
+    target.replaceChildren();
+
+    if (!data || !data.length) {
+      target.appendChild(
+        emptyState('Aucun historique', 'Aucune opération enregistrée.')
+      );
+      return;
+    }
+
+    const table = createTable(['Date', 'Utilisateur', 'Action', 'Commentaire']);
+
+    data.forEach(item => {
+      addTableRow(table.body, [
+        new Date(item.created_at).toLocaleString(),
+        item.actor_id,
+        item.action,
+        item.comment || '—'
+      ]);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  // =======================================================
+  // 13. DETAILS COMPLETS D'UNE MISSION
+  // =======================================================
+
+  async function showMissionDetails(mission, container) {
+    currentMission = mission;
+    currentMissionContainer = container;
+
+    container.replaceChildren();
+
+    container.appendChild(
+      button('← Retour aux missions', () => {
+        const root = container.closest('.rp-container');
+        if (root) loadMissions(root);
+      })
+    );
+
+    container.appendChild(
+      heading(
+        mission.title,
+        mission.objective || 'Aucun objectif renseigné.',
+        mission.mission_code || 'DÉTAILS DE LA MISSION'
+      )
+    );
+
+    if (isMissionManager()) {
+      const editBox = element('div', 'rp-section');
+      editBox.appendChild(
+        heading(
+          'Modifier la mission',
+          'Mettez à jour les informations générales de la mission.',
+          'ADMINISTRATION'
+        )
+      );
+
+      const editToggle = button('Afficher le formulaire de modification');
+      const editFormBox = element('div');
+      editFormBox.hidden = true;
+
+      editToggle.addEventListener('click', () => {
+        editFormBox.hidden = !editFormBox.hidden;
+        editToggle.textContent = editFormBox.hidden
+          ? 'Afficher le formulaire de modification'
+          : 'Masquer le formulaire';
+      });
+
+      createMissionForm(editFormBox, async () => {
+        const root = container.closest('.rp-container');
+        if (root) await loadMissions(root);
+      }, mission);
+
+      editBox.append(editToggle, editFormBox);
+      container.appendChild(editBox);
+    }
+
+    const info = element('div', 'rp-grid');
+
+    [
+      ['Code', mission.mission_code],
+      ['Type', mission.mission_type],
+      ['Statut', statusLabel(mission.status)],
+      ['Destination', mission.destination],
+      ['Pays', mission.country],
+      ['Région', mission.region],
+      ['Préfecture', mission.prefecture],
+      ['Sous-préfecture', mission.sub_prefecture],
+      ['Localité', mission.locality],
+      ['Date de début', mission.start_date],
+      ['Date de fin', mission.end_date]
+    ].forEach(([label, value]) => {
+      const card = element('article', 'rp-card');
+      card.append(
+        element('small', '', label),
+        element('h4', '', value || 'Non renseigné')
+      );
+      info.appendChild(card);
+    });
+
+    container.appendChild(info);
+
+    // Activités
+    const activitiesBox = element('div', 'rp-section');
+    activitiesBox.appendChild(
+      heading('Activités de la mission', 'Planification et suivi opérationnel.', 'ACTIVITÉS')
+    );
+
+    const activitiesList = element('div');
+    activitiesBox.appendChild(activitiesList);
+
+    if (isMissionManager()) {
+      renderActivityForm(activitiesBox, mission, () =>
+        loadActivities(mission, activitiesList)
+      );
+    }
+
+    // Affectations
+    const assignmentsBox = element('div', 'rp-section');
+    assignmentsBox.appendChild(
+      heading('Équipe de mission', 'Membres affectés à la mission.', 'AFFECTATIONS')
+    );
+
+    const assignmentsList = element('div');
+    assignmentsBox.appendChild(assignmentsList);
+
+    if (isMissionManager()) {
+      renderAssignmentForm(assignmentsBox, mission, () =>
+        loadAssignments(mission, assignmentsList)
+      );
+    }
+
+    // Rapports
+    const reportsBox = element('div', 'rp-section');
+    reportsBox.appendChild(
+      heading('Rapports de mission', 'Production, transmission et validation des rapports.', 'RAPPORTAGE')
+    );
+
+    const reportsList = element('div');
+    reportsBox.appendChild(reportsList);
+
+    renderReportForm(reportsBox, mission, () =>
+      loadReports(mission, reportsList)
+    );
+
+    // Documents
+    const documentsBox = element('div', 'rp-section');
+    documentsBox.appendChild(
+      heading('Documents et pièces jointes', 'Téléversement et consultation des documents.', 'MÉDIATHÈQUE DE MISSION')
+    );
+
+    const documentsList = element('div');
+    documentsBox.appendChild(documentsList);
+
+    renderDocumentForm(documentsBox, mission, () =>
+      loadDocuments(mission, documentsList)
+    );
+
+    // Historique
+    const historyBox = element('div', 'rp-section');
+    historyBox.appendChild(
+      heading('Historique de la mission', 'Traçabilité des opérations effectuées.', 'AUDIT')
+    );
+
+    const historyList = element('div');
+    historyBox.appendChild(historyList);
+
+    container.append(
+      activitiesBox,
+      assignmentsBox,
+      reportsBox,
+      documentsBox,
+      historyBox
+    );
+
+    const loaders = [
+      () => loadActivities(mission, activitiesList),
+      () => loadAssignments(mission, assignmentsList),
+      () => loadReports(mission, reportsList),
+      () => loadDocuments(mission, documentsList),
+      () => loadMissionHistory(mission, historyList)
+    ];
+
+    for (const load of loaders) {
+      try {
+        await load();
+      } catch (error) {
+        const warning = element('div', 'rp-message error', error.message || String(error));
+        container.appendChild(warning);
+      }
+    }
+  }
+
+  // =======================================================
+  // 14. PAGE PRINCIPALE DES MISSIONS
   // =======================================================
 
   async function loadMissions(root) {
     const panel = root.querySelector('[data-panel="missions"]');
-
     if (!panel) return;
 
     const container = element('div');
@@ -1416,7 +1789,7 @@
     container.appendChild(
       heading(
         'Missions de terrain',
-        'Consultez les missions de votre organisation et les missions auxquelles vous êtes affecté.',
+        'Consultez les missions de votre organisation et celles auxquelles vous êtes affecté.',
         'GESTION OPÉRATIONNELLE'
       )
     );
@@ -1425,20 +1798,15 @@
     container.appendChild(message);
 
     const toolbar = element('div', 'rp-toolbar');
-
-    toolbar.appendChild(
-      element('strong', '', 'Missions disponibles')
-    );
-
-    toolbar.appendChild(
+    toolbar.append(
+      element('strong', '', 'Missions disponibles'),
       button('Actualiser', () => loadMissions(root))
     );
 
     container.appendChild(toolbar);
 
-    if (isOrganizationAdmin()) {
-      const createBox = element('div', 'rp-card');
-
+    if (isMissionManager()) {
+      const createBox = element('div', 'rp-section');
       createBox.appendChild(
         heading(
           'Créer une mission',
@@ -1452,16 +1820,13 @@
     }
 
     const list = element('div', 'rp-grid');
-
     container.appendChild(list);
-
     panel.replaceChildren(container);
 
     try {
       showMessage(message, 'Chargement des missions…', false);
 
       const missions = await fetchMissions();
-
       message.replaceChildren();
 
       if (!missions.length) {
@@ -1471,63 +1836,19 @@
             'Aucune mission ne correspond à votre organisation ou à vos affectations.'
           )
         );
-
         return;
       }
 
       missions.forEach(mission => {
-        list.appendChild(
-          renderMissionCard(mission, container)
-        );
+        list.appendChild(renderMissionCard(mission, container));
       });
-
     } catch (error) {
-      showMessage(
-        message,
-        error.message || String(error),
-        true
-      );
+      showMessage(message, error.message || String(error), true);
     }
   }
 
   // =======================================================
-  // 10. OUTILS TABLEAUX
-  // =======================================================
-
-  function createTable(headers) {
-    const wrapper = element('div', 'rp-table-wrap');
-    const table = element('table', 'rp-table');
-    const thead = element('thead');
-    const row = element('tr');
-
-    headers.forEach(header => {
-      row.appendChild(element('th', '', header));
-    });
-
-    thead.appendChild(row);
-
-    const body = element('tbody');
-
-    table.append(thead, body);
-    wrapper.appendChild(table);
-
-    return { wrapper, table, body };
-  }
-
-  function addTableRow(body, values) {
-    const row = element('tr');
-
-    values.forEach(value => {
-      row.appendChild(
-        element('td', '', value || '—')
-      );
-    });
-
-    body.appendChild(row);
-  }
-
-  // =======================================================
-  // 11. CATALOGUE DES RESPONSABILITES
+  // 15. CATALOGUE DES RESPONSABILITES
   // =======================================================
 
   function renderResponsibilities(root) {
@@ -1566,12 +1887,8 @@
 
       if (!filtered.length) {
         grid.appendChild(
-          emptyState(
-            'Aucun résultat',
-            'Aucune responsabilité ne correspond à votre recherche.'
-          )
+          emptyState('Aucun résultat', 'Aucune responsabilité ne correspond à votre recherche.')
         );
-
         return;
       }
 
@@ -1602,14 +1919,12 @@
     });
 
     renderCards();
-
     panel.append(search, grid);
-
     root.appendChild(panel);
   }
 
   // =======================================================
-  // 12. CIRCUIT DE TRAVAIL
+  // 16. CIRCUIT DE TRAVAIL ET TÂCHES
   // =======================================================
 
   function renderWorkflow(root) {
@@ -1620,87 +1935,166 @@
     panel.appendChild(
       heading(
         'Circuit de transmission et de validation',
-        'Le cheminement des données depuis la collecte jusqu’à la validation.',
+        'Consultez et traitez les tâches qui vous sont attribuées.',
         'PROCESSUS MEAL'
       )
     );
 
-    const steps = [
-      [
-        '01',
-        'Collecte',
-        'L’agent de collecte recueille les informations sur le terrain.'
-      ],
-      [
-        '02',
-        'Transmission',
-        'Les données sont transmises au responsable désigné.'
-      ],
-      [
-        '03',
-        'Réception',
-        'Le destinataire accuse réception des éléments transmis.'
-      ],
-      [
-        '04',
-        'Contrôle qualité',
-        'Le Responsable MEAL examine la cohérence et la complétude.'
-      ],
-      [
-        '05',
-        'Correction',
-        'Les éléments non conformes sont retournés avec des observations.'
-      ],
-      [
-        '06',
-        'Validation',
-        'Une personne autorisée valide les données conformes.'
-      ],
-      [
-        '07',
-        'Archivage',
-        'Les données validées sont conservées avec leur historique.'
-      ]
-    ];
+    const message = element('div');
+    const toolbar = element('div', 'rp-toolbar');
+    toolbar.append(
+      element('strong', '', 'Mes tâches'),
+      button('Actualiser', () => loadMyTasks(root))
+    );
 
-    const grid = element('div', 'rp-grid');
+    const tasks = element('div');
+    panel.append(toolbar, message, tasks);
 
-    steps.forEach(([number, title, description]) => {
+    const steps = element('div', 'rp-grid');
+
+    [
+      ['01', 'Collecte', 'L’agent recueille les informations sur le terrain.'],
+      ['02', 'Transmission', 'Les données sont transmises au responsable désigné.'],
+      ['03', 'Réception', 'Le destinataire accuse réception des éléments transmis.'],
+      ['04', 'Contrôle qualité', 'Le Responsable MEAL examine les données.'],
+      ['05', 'Correction', 'Les éléments non conformes sont retournés.'],
+      ['06', 'Validation', 'Une personne autorisée valide les données.'],
+      ['07', 'Archivage', 'Les données validées sont conservées avec leur historique.']
+    ].forEach(([number, title, description]) => {
       const card = element('article', 'rp-card');
-
       card.append(
         element('span', 'rp-badge', number),
         element('h4', '', title),
         element('p', '', description)
       );
-
-      grid.appendChild(card);
+      steps.appendChild(card);
     });
 
-    panel.appendChild(grid);
-
-    panel.appendChild(
-      element(
-        'div',
-        'rp-message',
-        'La transmission, la réception, le contrôle, la correction et la validation sont des opérations distinctes. Chaque opération doit être tracée.'
-      )
-    );
-
+    panel.appendChild(steps);
     root.appendChild(panel);
   }
 
+  async function loadMyTasks(root) {
+    const panel = root.querySelector('[data-panel="workflow"]');
+    if (!panel) return;
+
+    const target = panel.querySelector('.rp-grid');
+    const message = panel.querySelector('.rp-message');
+
+    if (!target) return;
+
+    try {
+      const client = getClient();
+
+      const { data, error } = await client.rpc(
+        'get_my_workflow_tasks',
+        { p_user_id: getUserId() }
+      );
+
+      if (error) throw error;
+
+      target.replaceChildren();
+
+      if (!data || !data.length) {
+        target.appendChild(
+          emptyState('Aucune tâche', 'Aucune tâche de workflow ne vous est attribuée.')
+        );
+        return;
+      }
+
+      data.forEach(task => {
+        const card = element('article', 'rp-card');
+
+        card.append(
+          element('span', 'rp-badge', statusLabel(task.status)),
+          element('h4', '', task.task_title || task.title || 'Tâche sans titre'),
+          element('p', '', task.task_description || task.description || 'Aucune description.'),
+          element('small', '', 'Échéance : ' + formatDate(task.due_date)),
+          document.createElement('br'),
+          element('small', '', 'Priorité : ' + (task.priority || 'Normale'))
+        );
+
+        const actions = element('div', 'rp-actions');
+
+        if (['assigned', 'pending', 'returned'].includes(task.status)) {
+          actions.appendChild(button('Démarrer', () =>
+            processTask(task, 'start', root), 'primary'));
+        }
+
+        if (['in_progress', 'returned'].includes(task.status)) {
+          actions.appendChild(button('Transmettre', () =>
+            processTask(task, 'submit', root), 'primary'));
+        }
+
+        if (['submitted', 'under_review'].includes(task.status)) {
+          actions.append(
+            button('Valider', () => processTask(task, 'approve', root), 'primary'),
+            button('Retourner', () => processTask(task, 'return', root)),
+            button('Rejeter', () => processTask(task, 'reject', root), 'danger')
+          );
+        }
+
+        card.appendChild(actions);
+        target.appendChild(card);
+      });
+
+      if (message) message.replaceChildren();
+    } catch (error) {
+      showMessage(message, error.message || String(error), true);
+    }
+  }
+
+  async function processTask(task, workflowAction, root) {
+    const labels = {
+      start: 'Démarrer',
+      submit: 'Transmettre',
+      approve: 'Valider',
+      return: 'Retourner pour correction',
+      reject: 'Rejeter'
+    };
+
+    let comment = null;
+
+    if (['return', 'reject'].includes(workflowAction)) {
+      comment = window.prompt('Commentaire obligatoire :');
+      if (comment === null) return;
+
+      if (!clean(comment)) {
+        window.alert('Un commentaire est obligatoire.');
+        return;
+      }
+    } else if (workflowAction === 'submit' || workflowAction === 'approve') {
+      comment = window.prompt('Commentaire (facultatif) :');
+      if (comment === null) return;
+    }
+
+    try {
+      const result = await invokeSuperApi({
+        action: 'process_workflow_task',
+        workflow_action: workflowAction,
+        task_id: task.id,
+        comment: clean(comment) || null
+      });
+
+      window.alert(
+        result.message || labels[workflowAction] + ' effectué.'
+      );
+
+      await loadMyTasks(root);
+    } catch (error) {
+      window.alert(error.message || String(error));
+    }
+  }
+
   // =======================================================
-  // 13. RENDU PRINCIPAL
+  // 17. RENDU PRINCIPAL
   // =======================================================
 
   function render(container) {
     injectStyles();
 
     const root = element('div', 'rp-container');
-
     const hero = element('section', 'rp-hero');
-
     const heroContent = element('div');
 
     heroContent.append(
@@ -1734,6 +2128,7 @@
         'GESTION OPÉRATIONNELLE'
       )
     );
+
     root.appendChild(missionsPanel);
 
     renderResponsibilities(root);
@@ -1748,12 +2143,11 @@
     );
 
     container.replaceChildren(root);
-
     setActiveTab(activeTab, root);
   }
 
   // =======================================================
-  // 14. ENREGISTREMENT DU MODULE
+  // 18. ENREGISTREMENT DU MODULE
   // =======================================================
 
   UM.pages = UM.pages || {};
