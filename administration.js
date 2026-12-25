@@ -1,36 +1,21 @@
 /* =========================================================
    U-MEAL PRO
    MODULE D'ADMINISTRATION GENERALE
-   VERSION 1.4.2
+   VERSION 1.4.3
 
    Compatible :
    - core.js 7.1.0+
    - app.js 5.8+
    - Supabase Auth
    - Supabase PostgreSQL
-   - Supabase Edge Function super-api 1.7.1
+   - Supabase Edge Function super-api
 
-   FONCTIONS :
-   - Tableau de bord administratif
-   - Consultation des profils
-   - Consultation des appartenances
-   - Création des utilisateurs
-   - Affichage du mot de passe temporaire
-   - Copie du mot de passe
-   - Modification des utilisateurs
-   - Activation / désactivation
-   - Suppression des comptes
-   - Modification des appartenances
-   - Suppression des appartenances
-   - Recherche et filtres
-   - Actualisation des données
-
-   SECURITE :
-   - Client central UM.getSupabase()
-   - Aucune clé secrète côté navigateur
-   - Ecritures par Edge Function sécurisée
-   - Vérification super_admin côté interface
-   - Diagnostic détaillé des erreurs réseau
+   CORRECTION :
+   - Ajout du champ Mot de passe initial
+   - Minimum 8 caractères
+   - Transmission du mot de passe à super-api
+   - Validation côté navigateur
+   - Conservation des fonctionnalités existantes
 
    IMPORTANT :
    - Ne modifie jamais UM.pages.importation
@@ -47,7 +32,7 @@
     return;
   }
 
-  const VERSION = '1.4.2';
+  const VERSION = '1.4.3';
   const EDGE_FUNCTION = 'super-api';
 
   UM.pages = UM.pages || {};
@@ -120,7 +105,6 @@
   function getSupabaseClient() {
     if (typeof UM.getSupabase === 'function') {
       const client = UM.getSupabase();
-
       if (client) return client;
     }
 
@@ -282,8 +266,10 @@
     try {
       const client = getSupabaseClient();
 
-      if (!client.functions ||
-          typeof client.functions.invoke !== 'function') {
+      if (
+        !client.functions ||
+        typeof client.functions.invoke !== 'function'
+      ) {
         throw new Error(
           'Le service Supabase Edge Functions est indisponible.'
         );
@@ -753,7 +739,6 @@
 
   function closeModal() {
     const modal = document.querySelector('.adm-modal');
-
     if (modal) modal.remove();
   }
 
@@ -765,7 +750,6 @@
     closeModal();
 
     const modal = document.createElement('div');
-
     modal.className = 'adm-modal';
 
     modal.innerHTML = `
@@ -816,7 +800,6 @@
           );
 
           closeModal();
-
           await refreshCurrentPage();
 
           return result;
@@ -832,7 +815,6 @@
           if (!message) {
             message = document.createElement('div');
             message.className = 'adm-alert adm-modal-error';
-
             modal.querySelector('form').prepend(message);
           }
 
@@ -867,7 +849,7 @@
   }
 
   /* =====================================================
-     AFFICHAGE DES IDENTIFIANTS TEMPORAIRES
+     AFFICHAGE IDENTIFIANTS TEMPORAIRES
      ===================================================== */
 
   function showCreatedCredentials(result) {
@@ -933,7 +915,6 @@
     closeModal();
 
     const modal = document.createElement('div');
-
     modal.className = 'adm-modal';
 
     modal.innerHTML = `
@@ -954,7 +935,6 @@
 
         try {
           await navigator.clipboard.writeText(password);
-
           button.textContent = 'Copié !';
 
         } catch (_) {
@@ -983,7 +963,8 @@
         <input class="adm-input"
           name="full_name"
           required
-          maxlength="150">
+          maxlength="150"
+          autocomplete="name">
       </div>
 
       <div class="adm-field">
@@ -991,7 +972,24 @@
         <input class="adm-input"
           type="email"
           name="email"
-          required>
+          required
+          autocomplete="email">
+      </div>
+
+      <div class="adm-field">
+        <label>Mot de passe initial *</label>
+        <input class="adm-input"
+          type="password"
+          name="password"
+          required
+          minlength="8"
+          autocomplete="new-password"
+          placeholder="Minimum 8 caractères">
+
+        <p class="adm-help">
+          Ce mot de passe sera utilisé pour la première connexion.
+          Il doit contenir au moins 8 caractères.
+        </p>
       </div>
 
       <div class="adm-field">
@@ -1024,7 +1022,7 @@
 
       <div class="adm-info">
         Le serveur sécurisé créera le compte et son profil.
-        Le mot de passe temporaire sera affiché après la création.
+        Le mot de passe initial sera transmis à Supabase Auth.
       </div>
     `;
 
@@ -1040,12 +1038,36 @@
           form.get('email') || ''
         ).trim().toLowerCase();
 
+        const password = String(
+          form.get('password') || ''
+        );
+
         const organizationId =
           form.get('organization_id') || null;
+
+        const globalRole = String(
+          form.get('global_role') || 'user'
+        );
+
+        const membershipRole = String(
+          form.get('membership_role') || 'member'
+        );
 
         if (!fullName || !email) {
           throw new Error(
             'Le nom complet et l’adresse e-mail sont obligatoires.'
+          );
+        }
+
+        if (password.length < 8) {
+          throw new Error(
+            'Le mot de passe doit contenir au moins 8 caractères.'
+          );
+        }
+
+        if (!organizationId && membershipRole !== 'member') {
+          throw new Error(
+            'Un rôle organisationnel nécessite une organisation.'
           );
         }
 
@@ -1054,9 +1076,10 @@
           {
             full_name:fullName,
             email:email,
-            global_role:form.get('global_role'),
+            password:password,
+            global_role:globalRole,
             organization_id:organizationId,
-            membership_role:form.get('membership_role')
+            membership_role:membershipRole
           }
         );
 
@@ -1067,7 +1090,12 @@
         }
 
         setTimeout(() => {
-          showCreatedCredentials(result);
+          showCreatedCredentials({
+            ...result,
+            email:result.email || email,
+            temporary_password:
+              result.temporary_password || password
+          });
         }, 300);
 
         return result;
@@ -1386,7 +1414,6 @@
 
                   <td>
                     <div class="adm-actions">
-
                       <button class="adm-button adm-button-secondary"
                         data-action="edit-user"
                         data-id="${escapeHTML(user.id)}">
@@ -1406,7 +1433,6 @@
                         data-id="${escapeHTML(user.id)}">
                         Supprimer
                       </button>
-
                     </div>
                   </td>
                 </tr>
@@ -1481,7 +1507,6 @@
 
                   <td>
                     <div class="adm-actions">
-
                       <button class="adm-button adm-button-secondary"
                         data-action="edit-membership"
                         data-id="${escapeHTML(item.id)}">
@@ -1493,7 +1518,6 @@
                         data-id="${escapeHTML(item.id)}">
                         Supprimer
                       </button>
-
                     </div>
                   </td>
                 </tr>
@@ -1544,9 +1568,7 @@
      ===================================================== */
 
   function bindActionButtons(container) {
-    if (boundActionContainers.has(container)) {
-      return;
-    }
+    if (boundActionContainers.has(container)) return;
 
     boundActionContainers.add(container);
 
@@ -1576,10 +1598,7 @@
         }
 
       } catch (error) {
-        console.error(
-          '[U-MEAL PRO] Action :',
-          error
-        );
+        console.error('[U-MEAL PRO] Action :', error);
 
         notify(
           error.message || 'Opération impossible.',
@@ -2122,5 +2141,3 @@
   }
 
 })(window);
-
-
