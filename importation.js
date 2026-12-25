@@ -1,30 +1,9 @@
 
-  
-/* =========================================================
+/* ============================================================
    U-MEAL PRO
    MODULE D'IMPORTATION UNIVERSELLE DES DONNEES
-   Version 1.4.2
-
-   - CSV, TXT, JSON, XLS, XLSX
-   - Bouton explicite Analyser le fichier
-   - Analyse automatique et détection d'anomalies
-   - Correspondance intelligente sans doublons
-   - Prévisualisation avant importation
-   - Sélection d'une organisation accessible
-   - Association à un projet
-   - Accès au module Projets
-   - Deux confirmations obligatoires distinctes
-   - Réinitialisation accessible
-   - Messages et progression
-   - Conservation des données brutes
-   - Traçabilité des lots et des lignes
-   - Validation humaine obligatoire
-
-   Compatible :
-   - core.js 7.1.0+
-   - ui.js 3.0+
-   - pages.js 5.1+
-   ========================================================= */
+   VERSION 1.4.3
+   ============================================================ */
 
 (function () {
   'use strict';
@@ -35,7 +14,7 @@
   }
 
   const UM = window.UM;
-  const VERSION = '1.4.2';
+  const VERSION = '1.4.3';
   const STORE = 'records';
   const MODULE = 'universal_import';
   const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -60,169 +39,28 @@
     xlsxPromise: null
   };
 
-  /* =====================================================
-     1. OUTILS GENERAUX
-     ===================================================== */
-
-  function uid() {
-    if (
-      window.crypto &&
-      typeof window.crypto.randomUUID === 'function'
-    ) {
-      return window.crypto.randomUUID();
-    }
-
-    return 'umeal-' + Date.now().toString(36) + '-' +
-      Math.random().toString(36).slice(2, 12);
-  }
-
-  function escapeHTML(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  function normalize(value) {
-    return String(value == null ? '' : value)
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '');
-  }
-
-  function isEmpty(value) {
-    return value === null ||
-      value === undefined ||
-      String(value).trim() === '';
-  }
-
-  function getOrganization() {
-    try {
-      return typeof UM.organization === 'function'
-        ? UM.organization()
-        : null;
-    } catch (error) {
-      console.warn(error);
-      return null;
-    }
-  }
-
-  function getOrganizationId() {
-    const org = getOrganization();
-    return org && org.id ? org.id : null;
-  }
-
-  function getOrganizationName() {
-    const org = getOrganization();
-    return org && org.name ? org.name : 'Organisation active';
-  }
-
-  function getCurrentUser() {
-    try {
-      return typeof UM.user === 'function' ? UM.user() : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function notify(message, type) {
-    const method = type === 'error'
-      ? 'error'
-      : type === 'success'
-        ? 'success'
-        : 'info';
-
-    if (UM.ui && typeof UM.ui[method] === 'function') {
-      try {
-        UM.ui[method](message);
-      } catch (error) {
-        console.warn(error);
-      }
-    }
-  }
-
-  function showMessage(container, message, type) {
-    if (!container) return;
-
-    const element = container.querySelector(
-      '#umeal-import-message'
-    );
-
-    if (!element) return;
-
-    const styles = {
-      success: 'success',
-      error: 'alert',
-      warning: 'alert',
-      info: 'info'
-    };
-
-    element.className =
-      'ui-import-message ui-import-' +
-      (styles[type] || 'info');
-
-    element.textContent = message;
-    element.classList.remove('ui-import-hidden');
-    element.setAttribute(
-      'role',
-      type === 'error' ? 'alert' : 'status'
-    );
-  }
-
-  function clearMessage(container) {
-    if (!container) return;
-
-    const element = container.querySelector(
-      '#umeal-import-message'
-    );
-
-    if (!element) return;
-
-    element.textContent = '';
-    element.className =
-      'ui-import-message ui-import-hidden';
-  }
-
-  function getFileExtension(name) {
-    const parts = String(name || '').split('.');
-    return parts.length > 1 ? parts.pop().toLowerCase() : '';
-  }
-
-  function resetConfirmations() {
-    state.confirmedRead = false;
-    state.confirmedData = false;
-  }
-
-  /* =====================================================
-     2. DICTIONNAIRE DES CHAMPS MEAL
-     ===================================================== */
-
-  const FIELD_DICTIONARY = {
-    identifiant: ['id', 'identifiant', 'code', 'reference', 'numero', 'num'],
-    nom: ['nom', 'name', 'nom_complet', 'full_name', 'beneficiaire', 'participant'],
+  const FIELDS = {
+    identifiant: ['id', 'identifiant', 'code', 'reference', 'numero'],
+    nom: ['nom', 'name', 'nom_complet', 'beneficiaire', 'participant'],
     sexe: ['sexe', 'sex', 'genre', 'gender'],
-    age: ['age', 'annee_naissance', 'birth_year'],
-    telephone: ['telephone', 'phone', 'contact', 'numero_telephone', 'mobile'],
+    age: ['age'],
+    telephone: ['telephone', 'phone', 'contact', 'mobile'],
     localite: ['localite', 'locality', 'village', 'quartier', 'site', 'lieu'],
-    region: ['region', 'province'],
-    prefecture: ['prefecture', 'district'],
-    organisation: ['organisation', 'organization', 'ong', 'structure'],
-    projet: ['projet', 'project', 'code_projet', 'project_name'],
+    region: ['region'],
+    prefecture: ['prefecture'],
+    organisation: ['organisation', 'organization', 'ong'],
+    projet: ['projet', 'project', 'code_projet'],
     groupe: ['groupement', 'groupe', 'group', 'association'],
-    date: ['date', 'date_enquete', 'submission_date', 'date_collecte'],
+    date: ['date', 'date_enquete', 'date_collecte'],
     latitude: ['latitude', 'lat'],
     longitude: ['longitude', 'long', 'lon'],
-    indicateur: ['indicateur', 'indicator', 'code_indicateur'],
-    valeur: ['valeur', 'value', 'resultat', 'result', 'score'],
-    observation: ['observation', 'commentaire', 'comment', 'remarque', 'note'],
+    indicateur: ['indicateur', 'indicator'],
+    valeur: ['valeur', 'value', 'resultat', 'result'],
+    observation: ['observation', 'commentaire', 'remarque', 'note'],
     statut: ['statut', 'status', 'etat']
   };
 
-  const FIELD_LABELS = {
+  const LABELS = {
     identifiant: 'Identifiant',
     nom: 'Nom / Bénéficiaire',
     sexe: 'Sexe',
@@ -243,401 +81,336 @@
     statut: 'Statut'
   };
 
-  function suggestFieldMapping(headers) {
+  function uid() {
+    return crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'umeal-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  }
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function normalize(value) {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+  }
+
+  function empty(value) {
+    return value === null || value === undefined ||
+      String(value).trim() === '';
+  }
+
+  function org() {
+    try {
+      return typeof UM.organization === 'function'
+        ? UM.organization()
+        : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function orgId() {
+    const current = org();
+    return current && current.id ? String(current.id) : '';
+  }
+
+  function user() {
+    try {
+      return typeof UM.user === 'function' ? UM.user() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function notify(message, type) {
+    const method = type === 'error' ? 'error' :
+      type === 'success' ? 'success' : 'info';
+
+    if (UM.ui && typeof UM.ui[method] === 'function') {
+      UM.ui[method](message);
+    }
+  }
+
+  function message(container, text, type) {
+    const el = container.querySelector('#umeal-import-message');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'ui-import-message ui-import-' +
+      (type === 'error' ? 'alert' :
+       type === 'success' ? 'success' : 'info');
+  }
+
+  function resetConfirmations() {
+    state.confirmedRead = false;
+    state.confirmedData = false;
+  }
+
+  function suggestMappings(headers) {
     const result = {};
-    const usedTargets = new Set();
+    const used = new Set();
 
-    headers.forEach(function (header) {
-      const normalizedHeader = normalize(header);
-      let bestMatch = '';
+    headers.forEach(header => {
+      const source = normalize(header);
+      let match = '';
 
-      Object.keys(FIELD_DICTIONARY).some(function (field) {
-        if (usedTargets.has(field)) return false;
+      for (const field of Object.keys(FIELDS)) {
+        if (used.has(field)) continue;
 
-        const exact = FIELD_DICTIONARY[field].some(function (alias) {
-          return normalizedHeader === normalize(alias);
-        });
-
-        if (exact) {
-          bestMatch = field;
-          return true;
+        if (FIELDS[field].some(alias => normalize(alias) === source)) {
+          match = field;
+          break;
         }
-
-        return false;
-      });
-
-      if (!bestMatch) {
-        Object.keys(FIELD_DICTIONARY).some(function (field) {
-          if (usedTargets.has(field)) return false;
-
-          const found = FIELD_DICTIONARY[field].some(function (alias) {
-            const normalizedAlias = normalize(alias);
-
-            return normalizedHeader.length >= 3 &&
-              normalizedAlias.length >= 3 &&
-              normalizedHeader.includes(normalizedAlias);
-          });
-
-          if (found) {
-            bestMatch = field;
-            return true;
-          }
-
-          return false;
-        });
       }
 
-      if (bestMatch) usedTargets.add(bestMatch);
-      result[header] = bestMatch;
+      if (!match) {
+        for (const field of Object.keys(FIELDS)) {
+          if (used.has(field)) continue;
+
+          if (FIELDS[field].some(alias =>
+            source.length >= 3 &&
+            normalize(alias).length >= 3 &&
+            source.includes(normalize(alias))
+          )) {
+            match = field;
+            break;
+          }
+        }
+      }
+
+      if (match) used.add(match);
+      result[header] = match;
     });
 
     return result;
   }
 
-  /* =====================================================
-     3. LECTURE CSV ET TXT
-     ===================================================== */
-
   function detectDelimiter(content) {
-    const firstLine = String(content || '')
-      .split(/\r?\n/)
-      .find(function (line) {
-        return line.trim() !== '';
-      }) || '';
+    const line = String(content).split(/\r?\n/)
+      .find(item => item.trim()) || '';
 
-    const delimiters = [';', ',', '\t', '|'];
-    let selected = ';';
-    let maxCount = -1;
-
-    delimiters.forEach(function (delimiter) {
-      const count = firstLine.split(delimiter).length - 1;
-
-      if (count > maxCount) {
-        maxCount = count;
-        selected = delimiter;
-      }
-    });
-
-    return selected;
+    return [';', ',', '\t', '|'].sort((a, b) =>
+      line.split(b).length - line.split(a).length
+    )[0];
   }
 
   function parseCSV(content, delimiter) {
-    const text = String(content || '').replace(/^\uFEFF/, '');
+    const text = String(content).replace(/^\uFEFF/, '');
     delimiter = delimiter || detectDelimiter(text);
 
-    const rows = [];
+    const result = [];
     let row = [];
     let cell = '';
     let quoted = false;
 
     for (let i = 0; i < text.length; i++) {
-      const char = text[i];
+      const c = text[i];
       const next = text[i + 1];
 
-      if (char === '"') {
+      if (c === '"') {
         if (quoted && next === '"') {
           cell += '"';
           i++;
         } else {
           quoted = !quoted;
         }
-        continue;
-      }
-
-      if (char === delimiter && !quoted) {
+      } else if (c === delimiter && !quoted) {
         row.push(cell);
         cell = '';
-        continue;
-      }
-
-      if ((char === '\n' || char === '\r') && !quoted) {
-        if (char === '\r' && next === '\n') i++;
-
+      } else if ((c === '\n' || c === '\r') && !quoted) {
+        if (c === '\r' && next === '\n') i++;
         row.push(cell);
-
-        if (row.some(function (value) {
-          return String(value).trim() !== '';
-        })) {
-          rows.push(row);
-        }
-
+        if (row.some(v => String(v).trim())) result.push(row);
         row = [];
         cell = '';
-        continue;
+      } else {
+        cell += c;
       }
-
-      cell += char;
     }
 
-    if (quoted) {
-      throw new Error('Le fichier contient un guillemet non fermé.');
-    }
+    if (quoted) throw new Error('Guillemet non fermé dans le fichier.');
 
     row.push(cell);
+    if (row.some(v => String(v).trim())) result.push(row);
 
-    if (row.some(function (value) {
-      return String(value).trim() !== '';
-    })) {
-      rows.push(row);
-    }
-
-    return rows;
+    return result;
   }
 
-  function convertTableToObjects(table) {
+  function tableToObjects(table) {
     if (!Array.isArray(table) || table.length < 2) {
-      throw new Error(
-        'Le fichier doit contenir des en-têtes et au moins une ligne de données.'
-      );
+      throw new Error('Le fichier doit contenir des en-têtes et des données.');
     }
 
-    const headers = table[0].map(function (header, index) {
-      return String(header || '').trim() || 'colonne_' + (index + 1);
-    });
-
-    const uniqueHeaders = [];
     const counts = {};
-
-    headers.forEach(function (header) {
-      counts[header] = (counts[header] || 0) + 1;
-
-      uniqueHeaders.push(
-        counts[header] === 1
-          ? header
-          : header + '_' + counts[header]
-      );
+    const headers = table[0].map((value, index) => {
+      const name = String(value || '').trim() || 'colonne_' + (index + 1);
+      counts[name] = (counts[name] || 0) + 1;
+      return counts[name] === 1 ? name : name + '_' + counts[name];
     });
 
-    const rows = table.slice(1).map(function (line) {
+    const rows = table.slice(1).map(line => {
       const item = {};
-
-      uniqueHeaders.forEach(function (header, index) {
-        item[header] = line[index] === undefined ? '' : line[index];
+      headers.forEach((header, index) => {
+        item[header] = line[index] == null ? '' : line[index];
       });
-
       return item;
-    }).filter(function (item) {
-      return Object.values(item).some(function (value) {
-        return !isEmpty(value);
-      });
-    });
+    }).filter(item => Object.values(item).some(v => !empty(v)));
 
-    if (!rows.length) {
-      throw new Error('Aucune ligne de données exploitable trouvée.');
-    }
-
-    return {
-      headers: uniqueHeaders,
-      rows: rows
-    };
+    if (!rows.length) throw new Error('Aucune ligne exploitable.');
+    return { headers, rows };
   }
-
-  /* =====================================================
-     4. LECTURE JSON
-     ===================================================== */
 
   function parseJSON(content) {
     const parsed = JSON.parse(content);
-    let data = parsed;
+    const data = Array.isArray(parsed) ? parsed :
+      parsed && (parsed.results || parsed.data || parsed.records);
 
-    if (!Array.isArray(data)) {
-      if (data && Array.isArray(data.results)) data = data.results;
-      else if (data && Array.isArray(data.data)) data = data.data;
-      else if (data && Array.isArray(data.records)) data = data.records;
-      else throw new Error('Le JSON doit contenir une liste de données.');
+    if (!Array.isArray(data) || !data.length) {
+      throw new Error('Le JSON doit contenir une liste d’objets.');
     }
 
-    if (!data.length) {
-      throw new Error('Le fichier JSON ne contient aucune donnée.');
+    if (data.some(item =>
+      !item || typeof item !== 'object' || Array.isArray(item)
+    )) {
+      throw new Error('Structure JSON invalide.');
     }
 
-    if (data.some(function (item) {
-      return !item || typeof item !== 'object' || Array.isArray(item);
-    })) {
-      throw new Error(
-        'Le JSON doit contenir une liste d’objets structurés.'
-      );
-    }
+    const headers = [...new Set(data.flatMap(item => Object.keys(item)))];
 
-    const headers = Array.from(new Set(
-      data.reduce(function (all, item) {
-        return all.concat(Object.keys(item));
-      }, [])
-    ));
-
-    if (!headers.length) {
-      throw new Error('Les objets JSON ne contiennent aucun champ exploitable.');
-    }
-
-    const rows = data.map(function (item) {
-      const result = {};
-
-      headers.forEach(function (header) {
+    const rows = data.map(item => {
+      const row = {};
+      headers.forEach(header => {
         const value = item[header];
-
-        result[header] = value === null || value === undefined
-          ? ''
-          : typeof value === 'object'
-            ? JSON.stringify(value)
-            : value;
+        row[header] = value == null ? '' :
+          typeof value === 'object' ? JSON.stringify(value) : value;
       });
-
-      return result;
+      return row;
     });
 
-    return { headers: headers, rows: rows };
+    return { headers, rows };
   }
 
-  /* =====================================================
-     5. LECTURE EXCEL
-     ===================================================== */
-
-  function loadSheetJS() {
+  function loadXLSX() {
     if (window.XLSX) return Promise.resolve(window.XLSX);
     if (state.xlsxPromise) return state.xlsxPromise;
 
-    state.xlsxPromise = new Promise(function (resolve, reject) {
-      let script = document.querySelector(
-        'script[data-umeal-xlsx="true"]'
-      );
-
-      function success() {
-        if (window.XLSX) {
-          resolve(window.XLSX);
-        } else {
-          state.xlsxPromise = null;
-          reject(new Error('La bibliothèque Excel est indisponible.'));
-        }
-      }
-
-      function failure() {
-        state.xlsxPromise = null;
-        reject(new Error(
-          'Impossible de charger la bibliothèque Excel. Vérifiez Internet.'
-        ));
-      }
-
-      if (script && window.XLSX) {
-        resolve(window.XLSX);
-        return;
-      }
-
-      if (script && script.dataset.loaded === 'true') {
-        success();
-        return;
-      }
+    state.xlsxPromise = new Promise((resolve, reject) => {
+      let script = document.querySelector('script[data-umeal-xlsx]');
 
       if (!script) {
         script = document.createElement('script');
-        script.src =
-          'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-        script.async = true;
+        script.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
         script.dataset.umealXlsx = 'true';
+        script.async = true;
         document.head.appendChild(script);
       }
 
-      script.addEventListener('load', function () {
-        script.dataset.loaded = 'true';
-        success();
+      script.addEventListener('load', () => {
+        if (window.XLSX) resolve(window.XLSX);
+        else reject(new Error('Bibliothèque Excel indisponible.'));
       }, { once: true });
 
-      script.addEventListener('error', failure, { once: true });
+      script.addEventListener('error', () => {
+        state.xlsxPromise = null;
+        reject(new Error('Chargement Excel impossible. Vérifiez Internet.'));
+      }, { once: true });
     });
 
     return state.xlsxPromise;
   }
 
-  async function parseExcel(file) {
-    const XLSX = await loadSheetJS();
-    const buffer = await file.arrayBuffer();
+  async function readFile(file) {
+    if (!file) throw new Error('Aucun fichier sélectionné.');
+    if (!file.size) throw new Error('Le fichier est vide.');
+    if (file.size > MAX_FILE_SIZE) throw new Error('Fichier supérieur à 50 Mo.');
 
-    const workbook = XLSX.read(buffer, {
-      type: 'array',
-      cellDates: true
-    });
+    const ext = file.name.split('.').pop().toLowerCase();
+    let result;
 
-    if (!workbook.SheetNames.length) {
-      throw new Error('Aucune feuille Excel trouvée.');
+    if (['csv', 'txt'].includes(ext)) {
+      result = tableToObjects(parseCSV(await file.text()));
+    } else if (ext === 'json') {
+      result = parseJSON(await file.text());
+    } else if (['xls', 'xlsx'].includes(ext)) {
+      const XLSX = await loadXLSX();
+      const workbook = XLSX.read(await file.arrayBuffer(), {
+        type: 'array',
+        cellDates: true
+      });
+
+      if (!workbook.SheetNames.length) {
+        throw new Error('Aucune feuille Excel trouvée.');
+      }
+
+      result = tableToObjects(
+        XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], {
+          header: 1,
+          defval: '',
+          raw: false
+        })
+      );
+    } else {
+      throw new Error('Format accepté : CSV, TXT, JSON, XLS ou XLSX.');
     }
 
-    const sheetName = workbook.SheetNames[0];
-    const worksheet = workbook.Sheets[sheetName];
-
-    const table = XLSX.utils.sheet_to_json(worksheet, {
-      header: 1,
-      defval: '',
-      raw: false
-    });
-
-    const result = convertTableToObjects(table);
-    result.sheetName = sheetName;
+    state.file = file;
+    state.fileName = file.name;
+    state.fileType = ext.toUpperCase();
+    state.headers = result.headers;
+    state.rows = result.rows;
+    state.mappings = suggestMappings(result.headers);
+    state.analysis = analyzeData(result.headers, result.rows);
+    resetConfirmations();
 
     return result;
   }
 
-  /* =====================================================
-     6. ANALYSE ET ANOMALIES
-     ===================================================== */
-
   function analyzeData(headers, rows) {
-    const emptyRows = [];
     const columns = {};
     const signatures = new Map();
-    const potentialDuplicates = [];
+    const duplicates = [];
 
-    headers.forEach(function (header) {
-      columns[header] = {
-        empty: 0,
-        filled: 0,
-        unique: new Set()
-      };
+    headers.forEach(header => {
+      columns[header] = { empty: 0, filled: 0, unique: new Set() };
     });
 
-    rows.forEach(function (row, index) {
-      let emptyCount = 0;
-
-      headers.forEach(function (header) {
+    rows.forEach((row, index) => {
+      headers.forEach(header => {
         const value = row[header];
-
-        if (isEmpty(value)) {
-          emptyCount++;
-          columns[header].empty++;
-        } else {
+        if (empty(value)) columns[header].empty++;
+        else {
           columns[header].filled++;
           columns[header].unique.add(String(value).trim());
         }
       });
 
-      if (emptyCount === headers.length) {
-        emptyRows.push(index + 1);
-      }
+      const signature = headers.map(header =>
+        String(row[header] == null ? '' : row[header]).trim().toLowerCase()
+      ).join('|');
 
-      const signature = headers.map(function (header) {
-        return String(row[header] == null ? '' : row[header])
-          .trim()
-          .toLowerCase();
-      }).join('|');
-
-      const hasContent = headers.some(function (header) {
-        return !isEmpty(row[header]);
-      });
-
-      if (hasContent) {
-        if (signatures.has(signature)) {
-          potentialDuplicates.push({
-            first: signatures.get(signature),
-            duplicate: index + 1
-          });
-        } else {
-          signatures.set(signature, index + 1);
-        }
+      if (signatures.has(signature)) {
+        duplicates.push({
+          first: signatures.get(signature),
+          duplicate: index + 1
+        });
+      } else {
+        signatures.set(signature, index + 1);
       }
     });
 
-    const columnResults = {};
-
-    headers.forEach(function (header) {
-      columnResults[header] = {
+    const result = {};
+    headers.forEach(header => {
+      result[header] = {
         empty: columns[header].empty,
         filled: columns[header].filled,
         unique: columns[header].unique.size
@@ -647,1262 +420,364 @@
     return {
       totalRows: rows.length,
       totalColumns: headers.length,
-      emptyRows: emptyRows,
-      potentialDuplicates: potentialDuplicates,
-      columns: columnResults,
+      emptyRows: [],
+      potentialDuplicates: duplicates,
+      columns: result,
       analyzedAt: new Date().toISOString()
     };
   }
 
-  /* =====================================================
-     7. ANALYSE EXPLICITE DU FICHIER
-     ===================================================== */
-
-  async function readFile(file) {
-    if (!file) throw new Error('Aucun fichier sélectionné.');
-
-    if (file.size > MAX_FILE_SIZE) {
-      throw new Error('Le fichier dépasse la limite de 50 Mo.');
-    }
-
-    if (file.size === 0) {
-      throw new Error('Le fichier sélectionné est vide.');
-    }
-
-    const extension = getFileExtension(file.name);
-    let result;
-
-    if (['csv', 'txt'].includes(extension)) {
-      const content = await file.text();
-
-      if (
-        extension === 'txt' &&
-        !/[;,\t|]/.test(content.split(/\r?\n/)[0] || '')
-      ) {
-        throw new Error('Le fichier TXT doit être structuré en colonnes.');
-      }
-
-      result = convertTableToObjects(parseCSV(content));
-
-    } else if (extension === 'json') {
-      result = parseJSON(await file.text());
-
-    } else if (['xls', 'xlsx'].includes(extension)) {
-      result = await parseExcel(file);
-
-    } else {
-      throw new Error(
-        'Format non pris en charge. Utilisez CSV, TXT, JSON, XLS ou XLSX.'
-      );
-    }
-
-    if (!result.rows.length || !result.headers.length) {
-      throw new Error('Aucune donnée exploitable trouvée.');
-    }
-
-    state.file = file;
-    state.fileName = file.name;
-    state.fileType = extension.toUpperCase();
-    state.headers = result.headers;
-    state.rows = result.rows;
-    state.mappings = suggestFieldMapping(result.headers);
-    state.analysis = analyzeData(result.headers, result.rows);
-
-    resetConfirmations();
-
-    return {
-      headers: state.headers,
-      rows: state.rows,
-      mappings: state.mappings,
-      analysis: state.analysis,
-      sheetName: result.sheetName || null
-    };
-  }
-
-  async function analyzeSelectedFile(container) {
-    const input = container.querySelector('#umeal-import-file');
-    const file = input && input.files ? input.files[0] : null;
-
-    if (!file) {
-      throw new Error('Veuillez d’abord sélectionner un fichier.');
-    }
-
-    const button = container.querySelector('[data-action="analyze"]');
-
-    if (button) {
-      button.disabled = true;
-      button.textContent = 'Analyse en cours...';
-    }
-
-    try {
-      showMessage(container, 'Analyse du fichier en cours...', 'info');
-
-      await readFile(file);
-
-      const info = container.querySelector('#umeal-import-file-info');
-
-      if (info) {
-        info.textContent =
-          state.fileName + ' — ' + state.fileType + ' — ' +
-          (file.size / 1024 / 1024).toFixed(2) + ' Mo';
-      }
-
-      refreshAnalysis(container);
-
-      showMessage(
-        container,
-        'Analyse terminée. Vérifiez les anomalies, les correspondances et l’aperçu.',
-        'success'
-      );
-
-    } catch (error) {
-      state.file = null;
-      state.fileName = '';
-      state.fileType = '';
-      state.headers = [];
-      state.rows = [];
-      state.mappings = {};
-      state.analysis = null;
-      resetConfirmations();
-
-      refreshAnalysis(container);
-      showMessage(container, error.message, 'error');
-      notify(error.message, 'error');
-
-    } finally {
-      if (button) {
-        button.disabled = false;
-        button.textContent = 'Analyser le fichier';
-      }
-    }
-  }
-
-  /* =====================================================
-     8. ORGANISATIONS ACCESSIBLES
-     ===================================================== */
-
-  function getOrganizationNameFromObject(org) {
-    return org && (org.name || org.organization_name)
-      ? (org.name || org.organization_name)
-      : 'Organisation sans nom';
-  }
-
   async function loadOrganizations() {
     if (typeof UM.organizations !== 'function') {
-      throw new Error(
-        'La fonction UM.organizations() est indisponible.'
-      );
+      throw new Error('UM.organizations() indisponible.');
     }
 
-    const result = UM.organizations();
-    state.organizations = Array.isArray(result) ? result.slice() : [];
+    const result = await UM.organizations();
+    state.organizations = Array.isArray(result) ? result : [];
 
-    const active = getOrganization();
-
-    if (active && active.id) {
-      state.organizationId = active.id;
-    }
+    const active = org();
+    if (active && active.id) state.organizationId = String(active.id);
 
     if (!state.organizations.length) {
-      throw new Error('Aucune organisation accessible à ce compte.');
+      throw new Error('Aucune organisation accessible.');
     }
-
-    return state.organizations;
   }
 
-  function buildOrganizationOptions() {
-    let html = '<option value="">Sélectionner une organisation</option>';
+  async function loadProjects() {
+    const activeId = orgId();
+    if (!activeId) throw new Error('Aucune organisation active.');
+    if (typeof UM.all !== 'function') throw new Error('UM.all() indisponible.');
 
-    state.organizations.forEach(function (org) {
-      if (!org || !org.id) return;
+    const result = await UM.all('projects');
 
-      const selected =
-        String(state.organizationId) === String(org.id)
-          ? ' selected'
-          : '';
+    state.projects = (Array.isArray(result) ? result : []).filter(project => {
+      const projectOrg = project.organization_id ||
+        project.organizationId || project.orgId;
 
-      html += '<option value="' + escapeHTML(org.id) + '"' +
-        selected + '>' +
-        escapeHTML(getOrganizationNameFromObject(org)) +
-        '</option>';
+      // Isolation stricte : aucun projet sans organisation n'est accepté.
+      return projectOrg && String(projectOrg) === activeId;
     });
-
-    return html;
   }
 
-  async function changeOrganization(container, organizationId) {
-    if (!organizationId) {
-      throw new Error('Veuillez sélectionner une organisation.');
-    }
+  function projectName(project) {
+    return project.name || project.project_name ||
+      project.title || project.code || 'Projet sans nom';
+  }
 
+  async function changeOrganization(container, id) {
+    if (!id) throw new Error('Sélectionnez une organisation.');
     if (typeof UM.switchOrg !== 'function') {
-      throw new Error(
-        'Le changement d’organisation est indisponible dans le moteur central.'
-      );
+      throw new Error('Changement d’organisation indisponible.');
     }
 
-    const previousId = getOrganizationId();
+    const previous = orgId();
+    if (String(previous) === String(id)) return;
 
-    if (String(previousId) === String(organizationId)) {
-      state.organizationId = organizationId;
-      return;
-    }
-
-    const select = container.querySelector(
-      '#umeal-import-organization'
-    );
-
+    const select = container.querySelector('#umeal-import-organization');
     if (select) select.disabled = true;
 
     try {
-      const organization = await UM.switchOrg(organizationId);
+      await UM.switchOrg(id);
 
-      if (!organization || !organization.id) {
-        throw new Error('Le changement d’organisation n’a pas abouti.');
+      const active = org();
+      if (!active || String(active.id) !== String(id)) {
+        throw new Error('Impossible de confirmer l’organisation active.');
       }
 
-      state.organizationId = organization.id;
+      state.organizationId = String(active.id);
       state.projectId = '';
       state.projects = [];
       resetConfirmations();
 
-      const projectSelect = container.querySelector(
-        '#umeal-import-project'
-      );
-
-      if (projectSelect) {
-        projectSelect.innerHTML =
-          '<option value="">Chargement des projets...</option>';
-      }
-
       await refreshProjects(container);
       refreshAnalysis(container);
 
-      showMessage(
-        container,
-        'Organisation sélectionnée : ' +
-          getOrganizationNameFromObject(organization) +
-          '. Les prochaines données seront associées à cette organisation.',
-        'success'
-      );
+      const label = container.querySelector('#umeal-import-active-org');
+      if (label) label.textContent = active.name || active.organization_name || 'Organisation active';
 
+      message(container, 'Organisation active mise à jour.', 'success');
     } catch (error) {
-      if (select) select.value = previousId || '';
+      if (select) select.value = previous;
       throw error;
-
     } finally {
       if (select) select.disabled = false;
     }
-  }
-
-  /* =====================================================
-     9. PROJETS DE L’ORGANISATION ACTIVE
-     ===================================================== */
-
-  function getProjectName(project) {
-    return project.name ||
-      project.project_name ||
-      project.title ||
-      project.code ||
-      project.project_code ||
-      'Projet sans nom';
-  }
-
-  function getProjectCode(project) {
-    return project.code || project.project_code || '';
-  }
-
-  async function loadProjects() {
-    state.projects = [];
-
-    if (typeof UM.all !== 'function') {
-      throw new Error('Le moteur central ne permet pas de charger les projets.');
-    }
-
-    const organizationId = getOrganizationId();
-
-    if (!organizationId) {
-      throw new Error('Aucune organisation active.');
-    }
-
-    const result = await UM.all('projects');
-    const projects = Array.isArray(result) ? result : [];
-
-    state.projects = projects.filter(function (project) {
-      const projectOrg =
-        project.organization_id ||
-        project.organizationId ||
-        project.orgId;
-
-      return !projectOrg ||
-        String(projectOrg) === String(organizationId);
-    });
-
-    return state.projects;
-  }
-
-  function buildProjectOptions() {
-    let html = '<option value="">Sans projet associé</option>';
-
-    state.projects.forEach(function (project) {
-      if (!project.id) return;
-
-      const name = getProjectName(project);
-      const code = getProjectCode(project);
-      const label = code ? code + ' — ' + name : name;
-
-      html += '<option value="' + escapeHTML(project.id) + '"' +
-        (String(state.projectId) === String(project.id)
-          ? ' selected'
-          : '') +
-        '>' + escapeHTML(label) + '</option>';
-    });
-
-    return html;
   }
 
   async function refreshProjects(container) {
     const select = container.querySelector('#umeal-import-project');
     if (!select) return;
 
-    select.innerHTML =
-      '<option value="">Chargement des projets...</option>';
+    select.innerHTML = '<option value="">Chargement...</option>';
 
     try {
       await loadProjects();
-      select.innerHTML = buildProjectOptions();
 
-      if (
-        state.projectId &&
-        !state.projects.some(function (project) {
-          return String(project.id) === String(state.projectId);
-        })
-      ) {
+      select.innerHTML = '<option value="">Sans projet associé</option>';
+
+      state.projects.forEach(project => {
+        if (!project.id) return;
+        const option = document.createElement('option');
+        option.value = project.id;
+        option.textContent = projectName(project);
+        select.appendChild(option);
+      });
+
+      if (state.projectId &&
+          !state.projects.some(p => String(p.id) === String(state.projectId))) {
         state.projectId = '';
-        select.value = '';
-        resetConfirmations();
       }
 
-      if (!state.projects.length) {
-        showMessage(
-          container,
-          'Aucun projet actif pour cette organisation. Vous pouvez importer sans projet ou en ajouter un.',
-          'warning'
-        );
-      }
-
+      select.value = state.projectId;
     } catch (error) {
-      select.innerHTML =
-        '<option value="">Projets indisponibles</option>';
-
-      showMessage(
-        container,
-        'Impossible de charger les projets : ' + error.message,
-        'error'
-      );
+      select.innerHTML = '<option value="">Projets indisponibles</option>';
+      message(container, error.message, 'error');
     }
   }
 
-  function openProjectsModule() {
-    if (typeof UM.navigate === 'function') {
-      UM.navigate('projets');
+  function buildPreview() {
+    let html = '<div class="ui-import-table-wrap"><table><thead><tr><th>N°</th>';
+    state.headers.forEach(h => html += '<th>' + esc(h) + '</th>');
+    html += '</tr></thead><tbody>';
+
+    state.rows.slice(0, PREVIEW_LIMIT).forEach((row, i) => {
+      html += '<tr><td>' + (i + 1) + '</td>';
+      state.headers.forEach(h => html += '<td>' + esc(row[h]) + '</td>');
+      html += '</tr>';
+    });
+
+    return html + '</tbody></table></div>';
+  }
+
+  function refreshAnalysis(container) {
+    const analysis = container.querySelector('#umeal-import-analysis');
+    const mapping = container.querySelector('#umeal-import-mapping');
+    const preview = container.querySelector('#umeal-import-preview');
+
+    if (!state.analysis) {
+      [analysis, mapping, preview].forEach(el => {
+        if (el) {
+          el.innerHTML = '';
+          el.classList.add('ui-import-hidden');
+        }
+      });
       return;
     }
 
-    notify('Le module Projets est indisponible.', 'error');
-  }
+    analysis.classList.remove('ui-import-hidden');
+    analysis.innerHTML =
+      '<h3>3. Résultats de l’analyse</h3>' +
+      '<p>Lignes : <strong>' + state.analysis.totalRows +
+      '</strong> — Colonnes : <strong>' + state.analysis.totalColumns +
+      '</strong> — Doublons potentiels : <strong>' +
+      state.analysis.potentialDuplicates.length + '</strong></p>';
 
-  /* =====================================================
-     10. CORRESPONDANCE DES CHAMPS
-     ===================================================== */
+    mapping.classList.remove('ui-import-hidden');
+    let mappingHTML = '<h3>4. Correspondance des champs</h3>' +
+      '<div class="ui-import-table-wrap"><table><thead><tr>' +
+      '<th>Colonne source</th><th>Champ U-MEAL</th></tr></thead><tbody>';
 
-  function buildMappings() {
-    const result = {};
+    state.headers.forEach(header => {
+      mappingHTML += '<tr><td>' + esc(header) + '</td><td><select data-mapping="' +
+        esc(header) + '"><option value="">Ne pas importer</option>';
 
-    Object.keys(state.mappings).forEach(function (source) {
-      const target = state.mappings[source];
+      Object.keys(LABELS).forEach(field => {
+        mappingHTML += '<option value="' + field + '"' +
+          (state.mappings[header] === field ? ' selected' : '') +
+          '>' + LABELS[field] + '</option>';
+      });
 
-      if (target) result[source] = target;
+      mappingHTML += '</select></td></tr>';
     });
 
-    return result;
+    mapping.innerHTML = mappingHTML + '</tbody></table></div>';
+
+    preview.classList.remove('ui-import-hidden');
+    preview.innerHTML = '<h3>5. Prévisualisation</h3>' + buildPreview() +
+      '<label class="ui-import-confirm"><input type="checkbox" data-confirm="read" ' +
+      (state.confirmedRead ? 'checked' : '') +
+      '> Je confirme avoir vérifié l’aperçu et les correspondances.</label>' +
+      '<label class="ui-import-confirm"><input type="checkbox" data-confirm="data" ' +
+      (state.confirmedData ? 'checked' : '') +
+      '> Je confirme que ces données peuvent être importées dans cette organisation.</label>' +
+      '<div class="ui-import-actions"><button class="ui-import-btn ui-import-primary" ' +
+      'data-action="import">Confirmer et importer</button></div>' +
+      '<div id="umeal-import-progress"></div>';
   }
 
   function buildMappedRecord(row) {
     const mapped = {};
-
-    Object.keys(state.mappings).forEach(function (source) {
+    Object.keys(state.mappings).forEach(source => {
       const target = state.mappings[source];
-
       if (target) mapped[target] = row[source];
     });
-
     return mapped;
   }
 
-  function hasDuplicateMappings() {
-    const targets = Object.values(buildMappings());
-    return new Set(targets).size !== targets.length;
-  }
-
-  /* =====================================================
-     11. STYLES
-     ===================================================== */
-
-  function getStyles() {
-    return `
-      <style id="umeal-import-styles">
-        .ui-import {
-          width:100%;
-          color:var(--text-primary,#243124);
-        }
-        .ui-import * { box-sizing:border-box; }
-        .ui-import-header {
-          display:flex;
-          justify-content:space-between;
-          align-items:center;
-          flex-wrap:wrap;
-          gap:12px;
-          margin-bottom:18px;
-        }
-        .ui-import-header h2 {
-          margin:0 0 6px;
-          font-size:22px;
-        }
-        .ui-import-muted {
-          color:var(--text-secondary,#777);
-          font-size:13px;
-          line-height:1.5;
-        }
-        .ui-import-card {
-          background:var(--card-bg,#fff);
-          border:1px solid var(--border-color,#e4e8e4);
-          border-radius:12px;
-          padding:18px;
-          margin-bottom:15px;
-        }
-        .ui-import-card h3 {
-          font-size:16px;
-          margin:0 0 13px;
-        }
-        .ui-import-upload {
-          border:2px dashed #9aaf98;
-          border-radius:12px;
-          padding:25px 15px;
-          text-align:center;
-          background:rgba(53,107,53,.035);
-        }
-        .ui-import-upload input {
-          display:block;
-          max-width:100%;
-          margin:14px auto 0;
-        }
-        .ui-import-grid {
-          display:grid;
-          grid-template-columns:repeat(4,minmax(0,1fr));
-          gap:10px;
-        }
-        .ui-import-stat {
-          padding:13px;
-          border-radius:9px;
-          background:rgba(53,107,53,.07);
-        }
-        .ui-import-stat strong {
-          display:block;
-          font-size:22px;
-          color:#356B35;
-        }
-        .ui-import-stat span {
-          font-size:12px;
-          color:#657065;
-        }
-        .ui-import-table-wrap {
-          overflow-x:auto;
-          width:100%;
-        }
-        .ui-import table {
-          width:100%;
-          border-collapse:collapse;
-          font-size:12px;
-          min-width:550px;
-        }
-        .ui-import th,.ui-import td {
-          text-align:left;
-          padding:9px;
-          border-bottom:1px solid var(--border-color,#e5e5e5);
-          white-space:nowrap;
-        }
-        .ui-import th {
-          background:rgba(53,107,53,.07);
-          font-weight:700;
-        }
-        .ui-import select {
-          width:100%;
-          min-width:125px;
-          padding:9px;
-          border:1px solid #ccd5cc;
-          border-radius:7px;
-          background:var(--card-bg,#fff);
-          color:var(--text-primary,#243124);
-        }
-        .ui-import-field { margin-top:9px; }
-        .ui-import-field label {
-          display:block;
-          font-weight:600;
-          font-size:13px;
-          margin-bottom:6px;
-        }
-        .ui-import-btn {
-          border:0;
-          padding:10px 15px;
-          border-radius:8px;
-          cursor:pointer;
-          font-weight:600;
-          font-size:13px;
-          margin:3px;
-        }
-        .ui-import-btn:disabled {
-          opacity:.55;
-          cursor:not-allowed;
-        }
-        .ui-import-primary { background:#356B35;color:#fff; }
-        .ui-import-secondary { background:#79502F;color:#fff; }
-        .ui-import-light { background:#edf2ed;color:#356B35; }
-        .ui-import-danger { background:#713C45;color:#fff; }
-        .ui-import-alert,.ui-import-success,.ui-import-info,
-        .ui-import-message {
-          padding:12px;
-          border-radius:8px;
-          font-size:13px;
-          line-height:1.5;
-          margin:12px 0;
-        }
-        .ui-import-alert {
-          background:#fff6e6;
-          color:#78531e;
-          border:1px solid #ead6ad;
-        }
-        .ui-import-success {
-          background:#edf7ed;
-          color:#356B35;
-          border:1px solid #cfe4cf;
-        }
-        .ui-import-info {
-          background:#eef4f8;
-          color:#31566e;
-          border:1px solid #d5e3ed;
-        }
-        .ui-import-message { margin:0 0 15px; }
-        .ui-import-hidden { display:none!important; }
-        .ui-import-actions {
-          display:flex;
-          flex-wrap:wrap;
-          justify-content:flex-end;
-          gap:6px;
-          margin-top:15px;
-        }
-        .ui-import-confirm {
-          display:flex;
-          align-items:flex-start;
-          gap:10px;
-          padding:14px;
-          margin-top:14px;
-          border:1px solid #d6dfd6;
-          border-radius:9px;
-          background:#f6f9f6;
-          font-size:13px;
-          line-height:1.5;
-        }
-        .ui-import-confirm input {
-          width:18px;
-          height:18px;
-          flex:0 0 auto;
-          margin-top:1px;
-          accent-color:#356B35;
-        }
-        .ui-import-confirm label { cursor:pointer; }
-        .ui-import-progress {
-          height:9px;
-          background:#e7ece7;
-          border-radius:20px;
-          overflow:hidden;
-          margin:12px 0;
-        }
-        .ui-import-progress > div {
-          height:100%;
-          background:#356B35;
-          width:0;
-          transition:width .2s ease;
-        }
-        @media(max-width:760px) {
-          .ui-import-grid {
-            grid-template-columns:repeat(2,minmax(0,1fr));
-          }
-          .ui-import-card { padding:13px; }
-          .ui-import-header h2 { font-size:19px; }
-          .ui-import-actions { justify-content:stretch; }
-          .ui-import-actions button { flex:1 1 100%; }
-        }
-      </style>
-    `;
-  }
-
-  /* =====================================================
-     12. CONSTRUCTION DE L'INTERFACE
-     ===================================================== */
-
-  function buildMappingOptions(selected) {
-    let html = '<option value="">Ne pas importer</option>';
-
-    Object.keys(FIELD_LABELS).forEach(function (field) {
-      html += '<option value="' + escapeHTML(field) + '"' +
-        (selected === field ? ' selected' : '') + '>' +
-        escapeHTML(FIELD_LABELS[field]) +
-        '</option>';
-    });
-
-    return html;
-  }
-
-  function buildPreviewTable() {
-    const rows = state.rows.slice(0, PREVIEW_LIMIT);
-
-    let html = `
-      <div class="ui-import-table-wrap">
-        <table>
-          <thead>
-            <tr><th>N°</th>
-    `;
-
-    state.headers.forEach(function (header) {
-      html += '<th>' + escapeHTML(header) + '</th>';
-    });
-
-    html += '</tr></thead><tbody>';
-
-    rows.forEach(function (row, index) {
-      html += '<tr><td>' + (index + 1) + '</td>';
-
-      state.headers.forEach(function (header) {
-        html += '<td>' + escapeHTML(row[header]) + '</td>';
-      });
-
-      html += '</tr>';
-    });
-
-    html += '</tbody></table></div>';
-
-    if (state.rows.length > PREVIEW_LIMIT) {
-      html += '<p class="ui-import-muted">Aperçu limité aux ' +
-        PREVIEW_LIMIT + ' premières lignes sur ' +
-        state.rows.length + ' lignes.</p>';
-    }
-
-    return html;
-  }
-
-  function buildMappingTable() {
-    let html = `
-      <div class="ui-import-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Colonne source</th>
-              <th>Champ U-MEAL PRO proposé</th>
-              <th>Valeurs renseignées</th>
-            </tr>
-          </thead>
-          <tbody>
-    `;
-
-    state.headers.forEach(function (header) {
-      const filled = state.analysis.columns[header].filled;
-
-      html += `
-        <tr>
-          <td><strong>${escapeHTML(header)}</strong></td>
-          <td>
-            <select data-mapping="${escapeHTML(header)}">
-              ${buildMappingOptions(state.mappings[header])}
-            </select>
-          </td>
-          <td>${filled} / ${state.rows.length}</td>
-        </tr>
-      `;
-    });
-
-    html += '</tbody></table></div>';
-    return html;
-  }
-
-  function buildAnalysisHTML() {
-    const analysis = state.analysis;
-
-    return `
-      <div class="ui-import-grid">
-        <div class="ui-import-stat">
-          <strong>${analysis.totalRows}</strong>
-          <span>Lignes détectées</span>
-        </div>
-        <div class="ui-import-stat">
-          <strong>${analysis.totalColumns}</strong>
-          <span>Colonnes détectées</span>
-        </div>
-        <div class="ui-import-stat">
-          <strong>${analysis.emptyRows.length}</strong>
-          <span>Lignes entièrement vides</span>
-        </div>
-        <div class="ui-import-stat">
-          <strong>${analysis.potentialDuplicates.length}</strong>
-          <span>Doublons potentiels</span>
-        </div>
-      </div>
-      ${
-        analysis.emptyRows.length || analysis.potentialDuplicates.length
-          ? '<div class="ui-import-alert">Des anomalies potentielles ont été détectées. Elles sont signalées pour vérification, sans suppression automatique.</div>'
-          : '<div class="ui-import-success">Aucune ligne entièrement vide ni aucun doublon potentiel détecté.</div>'
-      }
-    `;
-  }
-
-  function buildPageHTML() {
-    return `
-      ${getStyles()}
-
-      <div class="ui-import">
-        <div class="ui-import-header">
-          <div>
-            <h2>Importation universelle des données</h2>
-            <div class="ui-import-muted">
-              Intégration, analyse et préparation des données MEAL
-            </div>
-          </div>
-          <span class="ui-import-muted">Version ${VERSION}</span>
-        </div>
-
-        <div id="umeal-import-message"
-             class="ui-import-message ui-import-hidden"
-             role="status"></div>
-
-        <div class="ui-import-card">
-          <h3>1. Sélectionner un fichier</h3>
-
-          <div class="ui-import-upload">
-            <strong>Importer vos données</strong>
-            <p class="ui-import-muted">
-              Formats acceptés : CSV, TXT, JSON, XLS et XLSX.
-              Taille maximale : 50 Mo.
-            </p>
-
-            <input type="file"
-                   id="umeal-import-file"
-                   accept=".csv,.txt,.json,.xls,.xlsx">
-          </div>
-
-          <div id="umeal-import-file-info"
-               class="ui-import-muted"
-               style="margin-top:12px">
-            Aucun fichier sélectionné.
-          </div>
-
-          <div class="ui-import-actions">
-            <button type="button"
-                    class="ui-import-btn ui-import-primary"
-                    data-action="analyze">
-              Analyser le fichier
-            </button>
-
-            <button type="button"
-                    class="ui-import-btn ui-import-danger"
-                    data-action="reset">
-              Réinitialiser
-            </button>
-          </div>
-        </div>
-
-        <div class="ui-import-card">
-          <h3>2. Associer les données à une organisation</h3>
-
-          <p class="ui-import-muted">
-            Sélectionnez une organisation à laquelle votre compte
-            a accès. Les données importées seront rattachées à
-            l’organisation active sélectionnée.
-          </p>
-
-          <div class="ui-import-field">
-            <label for="umeal-import-organization">
-              Organisation associée
-            </label>
-
-            <select id="umeal-import-organization">
-              <option value="">Chargement des organisations...</option>
-            </select>
-          </div>
-
-          <div class="ui-import-field">
-            <label for="umeal-import-project">
-              Projet associé
-            </label>
-
-            <select id="umeal-import-project">
-              <option value="">Chargement des projets...</option>
-            </select>
-          </div>
-
-          <div class="ui-import-actions">
-            <button type="button"
-                    class="ui-import-btn ui-import-secondary"
-                    data-action="add-project">
-              + Ajouter un projet
-            </button>
-
-            <button type="button"
-                    class="ui-import-btn ui-import-light"
-                    data-action="reload-projects">
-              Actualiser les projets
-            </button>
-          </div>
-
-          <p class="ui-import-muted">
-            Organisation active :
-            <strong id="umeal-import-active-org">
-              ${escapeHTML(getOrganizationName())}
-            </strong>
-          </p>
-        </div>
-
-        <div id="umeal-import-analysis"
-             class="ui-import-card ui-import-hidden"></div>
-
-        <div id="umeal-import-mapping"
-             class="ui-import-card ui-import-hidden"></div>
-
-        <div id="umeal-import-preview"
-             class="ui-import-card ui-import-hidden"></div>
-
-        <div id="umeal-import-result"></div>
-      </div>
-    `;
-  }
-
-  /* =====================================================
-     13. ACTUALISATION DE L'ANALYSE
-     ===================================================== */
-
-  function refreshAnalysis(container) {
-    if (!container) return;
-
-    const analysisElement = container.querySelector(
-      '#umeal-import-analysis'
-    );
-
-    const mappingElement = container.querySelector(
-      '#umeal-import-mapping'
-    );
-
-    const previewElement = container.querySelector(
-      '#umeal-import-preview'
-    );
-
-    if (!analysisElement || !mappingElement || !previewElement) return;
-
-    if (!state.analysis) {
-      analysisElement.classList.add('ui-import-hidden');
-      mappingElement.classList.add('ui-import-hidden');
-      previewElement.classList.add('ui-import-hidden');
-      return;
-    }
-
-    analysisElement.classList.remove('ui-import-hidden');
-    analysisElement.innerHTML =
-      '<h3>3. Résultat de l’analyse automatique</h3>' +
-      buildAnalysisHTML();
-
-    mappingElement.classList.remove('ui-import-hidden');
-
-    mappingElement.innerHTML = `
-      <h3>4. Correspondance des champs</h3>
-      <p class="ui-import-muted">
-        Vérifiez les correspondances proposées et corrigez-les
-        si nécessaire. Chaque destination ne peut être utilisée
-        qu'une seule fois.
-      </p>
-
-      ${buildMappingTable()}
-
-      <div class="ui-import-confirm">
-        <input type="checkbox"
-               id="umeal-import-confirm-read"
-               ${state.confirmedRead ? 'checked' : ''}>
-        <label for="umeal-import-confirm-read">
-          <strong>Première confirmation :</strong>
-          Je confirme avoir lu les informations relatives à
-          l'importation et à l'association des données avec
-          l'organisation sélectionnée.
-        </label>
-      </div>
-
-      <div class="ui-import-confirm">
-        <input type="checkbox"
-               id="umeal-import-confirm-data"
-               ${state.confirmedData ? 'checked' : ''}>
-        <label for="umeal-import-confirm-data">
-          <strong>Deuxième confirmation :</strong>
-          Je confirme avoir vérifié les données, les anomalies
-          détectées, l'aperçu et les correspondances proposées.
-          J'autorise leur importation.
-        </label>
-      </div>
-
-      <div class="ui-import-actions">
-        <button type="button"
-                class="ui-import-btn ui-import-danger"
-                data-action="reset">
-          Réinitialiser
-        </button>
-
-        <button type="button"
-                class="ui-import-btn ui-import-primary"
-                data-action="import">
-          Confirmer et importer les données
-        </button>
-      </div>
-    `;
-
-    previewElement.classList.remove('ui-import-hidden');
-    previewElement.innerHTML =
-      '<h3>5. Prévisualisation des données brutes</h3>' +
-      buildPreviewTable();
-  }
-
-  /* =====================================================
-     14. ENREGISTREMENT ET TRAÇABILITE
-     ===================================================== */
-
   async function saveRecord(record) {
     if (typeof UM.save !== 'function') {
-      throw new Error('La fonction UM.save est absente du moteur central.');
+      throw new Error('Fonction UM.save() indisponible.');
     }
 
-    return UM.save(STORE, record);
+    const result = await UM.save(STORE, record);
+    if (result === false) throw new Error('Enregistrement refusé par le moteur.');
+    return result;
   }
 
-  function buildBatchRecord() {
-    const user = getCurrentUser();
-    const organization = getOrganization();
-
-    const selectedProject = state.projects.find(function (project) {
-      return String(project.id) === String(state.projectId);
-    });
-
-    const now = new Date().toISOString();
+  function buildBatchRecord(batchId, organizationId, projectId) {
+    const currentUser = user();
 
     return {
-      id: uid(),
-      recordType: 'import_batch',
+      id: batchId,
       module: MODULE,
-
-      organization_id: organization ? organization.id : null,
-      orgId: organization ? organization.id : null,
-      organizationName: getOrganizationName(),
-
-      projectId: selectedProject ? selectedProject.id : null,
-      project_id: selectedProject ? selectedProject.id : null,
-      projectName: selectedProject ? getProjectName(selectedProject) : null,
-      projectCode: selectedProject ? getProjectCode(selectedProject) : null,
-
-      fileName: state.fileName,
-      fileType: state.fileType,
-
-      totalRows: state.rows.length,
-      totalColumns: state.headers.length,
-
-      headers: state.headers.slice(),
-      mappings: buildMappings(),
-      analysis: state.analysis,
-
-      status: 'saving',
-      validationStatus: 'pending_review',
-
-      importedBy: user && user.id ? user.id : null,
-      importedAt: now,
-      createdAt: now,
-      version: VERSION
+      type: 'import_batch',
+      organization_id: organizationId,
+      project_id: projectId || null,
+      file_name: state.fileName,
+      file_type: state.fileType,
+      total_rows: state.rows.length,
+      imported_rows: 0,
+      failed_rows: 0,
+      status: 'processing',
+      validation_status: 'pending_review',
+      created_by: currentUser && currentUser.id || null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
     };
   }
-
-  function buildImportedRecord(row, index, batch) {
-    return {
-      id: uid(),
-      recordType: 'imported_record',
-      module: MODULE,
-
-      organization_id: batch.organization_id,
-      orgId: batch.orgId,
-
-      projectId: batch.projectId,
-      project_id: batch.project_id,
-      projectName: batch.projectName,
-
-      importId: batch.id,
-      importBatchId: batch.id,
-
-      sourceFile: state.fileName,
-      sourceType: state.fileType,
-      sourceRow: index + 1,
-
-      rawData: row,
-      mappedData: buildMappedRecord(row),
-      mappings: buildMappings(),
-
-      validationStatus: 'pending_review',
-      validationDecision: null,
-      validationReason: null,
-
-      importedBy: batch.importedBy,
-      createdAt: new Date().toISOString()
-    };
-  }
-
-  /* =====================================================
-     15. IMPORTATION
-     ===================================================== */
 
   async function importData(container) {
     if (state.importing) return;
+    if (!state.file || !state.rows.length) {
+      throw new Error('Analysez d’abord un fichier.');
+    }
 
-    if (!state.rows.length || !state.analysis) {
-      throw new Error('Aucune donnée prête à être importée.');
+    const organizationId = orgId();
+    if (!organizationId) throw new Error('Aucune organisation active.');
+
+    if (String(state.organizationId) !== String(organizationId)) {
+      throw new Error('L’organisation active a changé. Rechargez la page.');
     }
 
     if (!state.confirmedRead || !state.confirmedData) {
-      throw new Error(
-        'Les deux confirmations sont obligatoires. Veuillez confirmer la lecture des informations et la vérification des données.'
-      );
+      throw new Error('Les deux confirmations sont obligatoires.');
     }
 
-    const organizationId = getOrganizationId();
-
-    if (
-      !organizationId ||
-      String(organizationId) !== String(state.organizationId)
-    ) {
-      throw new Error(
-        'L’organisation active ne correspond pas à l’organisation sélectionnée. Sélectionnez à nouveau l’organisation.'
-      );
+    if (Object.values(state.mappings).filter(Boolean).length === 0) {
+      throw new Error('Associez au moins une colonne à un champ U-MEAL.');
     }
 
-    if (hasDuplicateMappings()) {
-      throw new Error(
-        'Une même destination est attribuée à plusieurs colonnes. Corrigez les correspondances.'
-      );
+    const duplicateTargets = Object.values(state.mappings).filter(Boolean);
+    if (new Set(duplicateTargets).size !== duplicateTargets.length) {
+      throw new Error('Un champ U-MEAL ne peut être associé qu’une seule fois.');
     }
 
-    if (!Object.keys(buildMappings()).length) {
-      throw new Error('Aucune correspondance de champ sélectionnée.');
-    }
-
-    const project = state.projects.find(function (item) {
-      return String(item.id) === String(state.projectId);
-    });
-
-    if (state.projectId && !project) {
-      throw new Error(
-        'Le projet sélectionné n’est plus disponible. Actualisez la liste.'
-      );
+    if (state.projectId &&
+        !state.projects.some(p => String(p.id) === String(state.projectId))) {
+      throw new Error('Le projet sélectionné n’appartient pas à cette organisation.');
     }
 
     state.importing = true;
 
-    const resultElement = container.querySelector(
-      '#umeal-import-result'
-    );
+    const batchId = uid();
+    const batch = buildBatchRecord(batchId, organizationId, state.projectId);
+    let imported = 0;
+    let failed = 0;
+    const errors = [];
 
-    const importButton = container.querySelector(
-      '[data-action="import"]'
-    );
-
-    if (importButton) {
-      importButton.disabled = true;
-      importButton.textContent = 'Importation en cours...';
-    }
-
-    let batch = null;
-    let savedRows = 0;
-
-    function updateProgress() {
-      const percent = Math.round(
-        (savedRows / state.rows.length) * 100
-      );
-
-      if (!resultElement) return;
-
-      resultElement.innerHTML = `
-        <div class="ui-import-card">
-          <h3>Importation en cours</h3>
-          <p>
-            ${savedRows} / ${state.rows.length}
-            lignes enregistrées (${percent} %).
-          </p>
-          <div class="ui-import-progress">
-            <div style="width:${percent}%"></div>
-          </div>
-          <p class="ui-import-muted">
-            Ne fermez pas cette page pendant l'enregistrement.
-          </p>
-        </div>
-      `;
-    }
+    const button = container.querySelector('[data-action="import"]');
+    if (button) button.disabled = true;
 
     try {
-      showMessage(
-        container,
-        'Importation démarrée. Les données seront enregistrées en attente de validation humaine.',
-        'info'
-      );
-
-      batch = buildBatchRecord();
       await saveRecord(batch);
 
       for (let index = 0; index < state.rows.length; index++) {
-        const record = buildImportedRecord(
-          state.rows[index],
-          index,
-          batch
-        );
+        const source = state.rows[index];
+        const recordId = uid();
 
-        await saveRecord(record);
-        savedRows++;
+        const record = {
+          id: recordId,
+          module: MODULE,
+          type: 'imported_record',
+          batch_id: batchId,
+          organization_id: organizationId,
+          project_id: state.projectId || null,
+          source_file: state.fileName,
+          source_row: index + 1,
+          raw_data: source,
+          rawData: source,
+          mapped_data: buildMappedRecord(source),
+          data: buildMappedRecord(source),
+          validation_status: 'pending_review',
+          status: 'pending_review',
+          created_by: user() && user().id || null,
+          created_at: new Date().toISOString()
+        };
 
-        if (
-          savedRows % 10 === 0 ||
-          savedRows === state.rows.length
-        ) {
-          updateProgress();
+        try {
+          await saveRecord(record);
+          imported++;
+        } catch (error) {
+          failed++;
+          errors.push({
+            row: index + 1,
+            message: error.message
+          });
+        }
+
+        const progress = container.querySelector('#umeal-import-progress');
+        if (progress) {
+          progress.textContent =
+            'Progression : ' + (index + 1) + '/' + state.rows.length +
+            ' — Enregistrées : ' + imported + ' — Échecs : ' + failed;
         }
       }
 
-      batch.status = 'complete';
-      batch.importedRows = savedRows;
-      batch.completedAt = new Date().toISOString();
+      batch.imported_rows = imported;
+      batch.failed_rows = failed;
+      batch.status = failed ? (imported ? 'partial' : 'failed') : 'completed';
+      batch.errors = errors;
+      batch.updated_at = new Date().toISOString();
 
       await saveRecord(batch);
+
       state.lastBatch = batch;
 
-      if (resultElement) {
-        resultElement.innerHTML = `
-          <div class="ui-import-card">
-            <h3>Importation terminée</h3>
-
-            <div class="ui-import-success">
-              ${savedRows} lignes ont été enregistrées avec succès.
-            </div>
-
-            <p><strong>Fichier :</strong>
-              ${escapeHTML(state.fileName)}</p>
-
-            <p><strong>Identifiant du lot :</strong>
-              ${escapeHTML(batch.id)}</p>
-
-            <p><strong>Organisation :</strong>
-              ${escapeHTML(batch.organizationName)}</p>
-
-            <p><strong>Projet associé :</strong>
-              ${escapeHTML(batch.projectName || 'Aucun projet associé')}</p>
-
-            <p><strong>Statut :</strong>
-              En attente de validation humaine.</p>
-
-            <p class="ui-import-muted">
-              Les données brutes sont conservées.
-              Aucune donnée n'a été automatiquement supprimée ou validée.
-            </p>
-          </div>
-        `;
-      }
-
-      showMessage(
+      message(
         container,
-        'Succès : ' + savedRows +
-        ' lignes enregistrées et en attente de validation humaine.',
-        'success'
+        'Import terminé : ' + imported + ' ligne(s) enregistrée(s), ' +
+        failed + ' échec(s). Les données restent en attente de validation humaine.',
+        failed ? 'warning' : 'success'
       );
 
-      notify(
-        'Importation terminée : ' + savedRows + ' lignes enregistrées.',
-        'success'
-      );
+      notify('Importation terminée : ' + imported + ' ligne(s).',
+        failed ? 'info' : 'success');
 
     } catch (error) {
-      console.error('Erreur importation U-MEAL PRO :', error);
+      batch.imported_rows = imported;
+      batch.failed_rows = failed;
+      batch.status = imported ? 'partial' : 'failed';
+      batch.updated_at = new Date().toISOString();
 
-      if (batch) {
-        try {
-          batch.status = savedRows > 0 ? 'partial_error' : 'error';
-          batch.importedRows = savedRows;
-          batch.errorMessage = error.message;
-          batch.completedAt = new Date().toISOString();
-
-          await saveRecord(batch);
-        } catch (updateError) {
-          console.error('Mise à jour du lot impossible :', updateError);
-        }
+      try {
+        await saveRecord(batch);
+      } catch (saveError) {
+        console.error('Mise à jour du lot impossible :', saveError);
       }
 
-      if (resultElement) {
-        resultElement.innerHTML = `
-          <div class="ui-import-card">
-            <h3>Importation interrompue</h3>
-
-            <div class="ui-import-alert">
-              ${savedRows} lignes ont été enregistrées avant l'interruption.
-              Les données déjà enregistrées ne sont pas supprimées.
-            </div>
-
-            <p><strong>Erreur :</strong>
-              ${escapeHTML(error.message)}</p>
-
-            <p class="ui-import-muted">
-              Vérifiez le lot partiel avant de relancer le même fichier
-              afin d'éviter des doublons.
-            </p>
-          </div>
-        `;
-      }
-
-      showMessage(
-        container,
-        'Importation interrompue : ' + error.message +
-        ' ' + savedRows + ' lignes déjà enregistrées.',
-        'error'
-      );
-
-      notify('Erreur pendant l’importation : ' + error.message, 'error');
-
+      message(container, error.message, 'error');
+      notify(error.message, 'error');
     } finally {
       state.importing = false;
-
-      if (importButton) {
-        importButton.disabled = false;
-        importButton.textContent = 'Confirmer et importer les données';
-      }
+      if (button) button.disabled = false;
     }
   }
 
-  /* =====================================================
-     16. REINITIALISATION
-     ===================================================== */
-
   function resetModule(container) {
-    if (state.importing) return;
-
-    const confirmed = window.confirm(
-      'Réinitialiser le formulaire d’importation ?\n\n' +
-      'Cette action efface uniquement le fichier et l’analyse en cours. ' +
-      'Les données déjà enregistrées ne seront pas supprimées.'
-    );
-
-    if (!confirmed) return;
+    if (state.importing) {
+      message(container, 'Réinitialisation impossible pendant un import.', 'warning');
+      return;
+    }
 
     state.file = null;
     state.fileName = '';
@@ -1911,377 +786,258 @@
     state.rows = [];
     state.mappings = {};
     state.analysis = null;
-    resetConfirmations();
+    state.projectId = '';
     state.lastBatch = null;
+    resetConfirmations();
 
-    const fileInput = container.querySelector('#umeal-import-file');
-    if (fileInput) fileInput.value = '';
+    const input = container.querySelector('#umeal-import-file');
+    if (input) input.value = '';
 
     const info = container.querySelector('#umeal-import-file-info');
     if (info) info.textContent = 'Aucun fichier sélectionné.';
 
-    const result = container.querySelector('#umeal-import-result');
-    if (result) result.innerHTML = '';
-
     refreshAnalysis(container);
-    clearMessage(container);
+    message(container, 'Module réinitialisé. Aucune donnée déjà importée n’a été supprimée.', 'success');
   }
 
-  /* =====================================================
-     17. EVENEMENTS
-     ===================================================== */
-
-  function attachEvents(container) {
-    if (container.dataset.umealImportEvents === 'true') return;
-
-    container.dataset.umealImportEvents = 'true';
-
-    container.addEventListener('change', async function (event) {
-      const target = event.target;
-
-      if (target.id === 'umeal-import-file') {
-        const file = target.files && target.files[0];
-
-        state.file = file || null;
-        state.fileName = file ? file.name : '';
-        state.fileType = file
-          ? getFileExtension(file.name).toUpperCase()
-          : '';
-
-        state.headers = [];
-        state.rows = [];
-        state.mappings = {};
-        state.analysis = null;
-        resetConfirmations();
-
-        const info = container.querySelector(
-          '#umeal-import-file-info'
-        );
-
-        const result = container.querySelector(
-          '#umeal-import-result'
-        );
-
-        if (result) result.innerHTML = '';
-
-        if (info) {
-          info.textContent = file
-            ? file.name + ' — prêt pour analyse'
-            : 'Aucun fichier sélectionné.';
-        }
-
-        refreshAnalysis(container);
-        clearMessage(container);
-
-        if (file) {
-          showMessage(
-            container,
-            'Fichier sélectionné. Cliquez sur « Analyser le fichier » pour commencer.',
-            'info'
-          );
-        }
-
-        return;
-      }
-
-      if (target.id === 'umeal-import-organization') {
-        try {
-          await changeOrganization(container, target.value);
-
-          const activeOrg = container.querySelector(
-            '#umeal-import-active-org'
-          );
-
-          if (activeOrg) {
-            activeOrg.textContent = getOrganizationName();
-          }
-
-        } catch (error) {
-          showMessage(container, error.message, 'error');
-          notify(error.message, 'error');
-        }
-
-        return;
-      }
-
-      if (target.id === 'umeal-import-project') {
-        const newProjectId = target.value || '';
-
-        if (String(newProjectId) !== String(state.projectId)) {
-          state.projectId = newProjectId;
-          resetConfirmations();
-
-          const readConfirmation = container.querySelector(
-            '#umeal-import-confirm-read'
-          );
-
-          const dataConfirmation = container.querySelector(
-            '#umeal-import-confirm-data'
-          );
-
-          if (readConfirmation) readConfirmation.checked = false;
-          if (dataConfirmation) dataConfirmation.checked = false;
-        }
-
-        showMessage(
-          container,
-          state.projectId
-            ? 'Projet associé à la prochaine importation. Veuillez renouveler les confirmations.'
-            : 'Aucun projet associé. Les données seront rattachées uniquement à l’organisation active.',
-          'info'
-        );
-
-        return;
-      }
-
-      if (target.id === 'umeal-import-confirm-read') {
-        state.confirmedRead = target.checked === true;
-
-        showMessage(
-          container,
-          state.confirmedRead
-            ? 'Première confirmation enregistrée : informations lues.'
-            : 'La première confirmation de lecture est obligatoire.',
-          state.confirmedRead ? 'success' : 'warning'
-        );
-
-        return;
-      }
-
-      if (target.id === 'umeal-import-confirm-data') {
-        state.confirmedData = target.checked === true;
-
-        showMessage(
-          container,
-          state.confirmedData
-            ? 'Deuxième confirmation enregistrée : données et correspondances vérifiées.'
-            : 'La deuxième confirmation de vérification est obligatoire.',
-          state.confirmedData ? 'success' : 'warning'
-        );
-
-        return;
-      }
-
-      if (target.matches('[data-mapping]')) {
-        const source = target.dataset.mapping;
-        const newTarget = target.value;
-
-        if (newTarget) {
-          const alreadyUsed = Object.keys(state.mappings).find(
-            function (key) {
-              return key !== source &&
-                state.mappings[key] === newTarget;
-            }
-          );
-
-          if (alreadyUsed) {
-            state.mappings[source] = '';
-            target.value = '';
-            state.confirmedData = false;
-
-            const confirmation = container.querySelector(
-              '#umeal-import-confirm-data'
-            );
-
-            if (confirmation) confirmation.checked = false;
-
-            showMessage(
-              container,
-              'Ce champ est déjà attribué à la colonne « ' +
-              alreadyUsed +
-              ' ». Chaque destination ne peut être utilisée qu’une fois.',
-              'warning'
-            );
-
-            return;
-          }
-        }
-
-        state.mappings[source] = newTarget;
-        state.confirmedData = false;
-
-        const confirmation = container.querySelector(
-          '#umeal-import-confirm-data'
-        );
-
-        if (confirmation) confirmation.checked = false;
-
-        showMessage(
-          container,
-          'Correspondance mise à jour. Veuillez vérifier à nouveau les correspondances et les données.',
-          'info'
-        );
-      }
-    });
-
-    container.addEventListener('click', async function (event) {
-      const button = event.target.closest('[data-action]');
-
-      if (!button || !container.contains(button)) return;
-
-      const action = button.dataset.action;
-
-      if (action === 'analyze') {
-        await analyzeSelectedFile(container);
-        return;
-      }
-
-      if (action === 'add-project') {
-        openProjectsModule();
-        return;
-      }
-
-      if (action === 'reload-projects') {
-        button.disabled = true;
-
-        try {
-          await refreshProjects(container);
-        } finally {
-          button.disabled = false;
-        }
-
-        return;
-      }
-
-      if (action === 'reset') {
-        resetModule(container);
-        return;
-      }
-
-      if (action === 'import') {
-        if (state.importing) return;
-
-        try {
-          await importData(container);
-        } catch (error) {
-          showMessage(container, error.message, 'error');
-          notify(error.message, 'error');
-        }
-      }
-    });
+  function styles() {
+    return `
+      <style id="umeal-import-styles">
+        .ui-import{width:100%;color:var(--text-primary,#243124)}
+        .ui-import *{box-sizing:border-box}
+        .ui-import-card{background:var(--card-bg,#fff);border:1px solid #e4e8e4;border-radius:12px;padding:18px;margin-bottom:15px}
+        .ui-import-card h3{font-size:16px;margin:0 0 13px}
+        .ui-import-muted{color:var(--text-secondary,#777);font-size:13px;line-height:1.5}
+        .ui-import-upload{border:2px dashed #9aaf98;border-radius:12px;padding:25px 15px;text-align:center}
+        .ui-import-upload input{display:block;max-width:100%;margin:14px auto}
+        .ui-import-actions{display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-end;margin-top:15px}
+        .ui-import-btn{border:0;padding:10px 15px;border-radius:8px;cursor:pointer;font-weight:600}
+        .ui-import-btn:disabled{opacity:.5;cursor:not-allowed}
+        .ui-import-primary{background:#356B35;color:#fff}
+        .ui-import-secondary{background:#79502F;color:#fff}
+        .ui-import-danger{background:#713C45;color:#fff}
+        .ui-import-light{background:#edf2ed;color:#356B35}
+        .ui-import-message{padding:12px;border-radius:8px;margin:12px 0;font-size:13px}
+        .ui-import-info{background:#eef4f8;color:#31566e}
+        .ui-import-success{background:#edf7ed;color:#356B35}
+        .ui-import-alert{background:#fff1e8;color:#8b3030}
+        .ui-import-hidden{display:none!important}
+        .ui-import-field{margin-top:10px}
+        .ui-import-field label{display:block;font-weight:600;margin-bottom:6px}
+        .ui-import select{width:100%;padding:9px;border:1px solid #ccd5cc;border-radius:7px;background:var(--card-bg,#fff);color:var(--text-primary,#243124)}
+        .ui-import-table-wrap{overflow-x:auto;width:100%}
+        .ui-import table{width:100%;border-collapse:collapse;font-size:12px;min-width:500px}
+        .ui-import th,.ui-import td{padding:9px;border-bottom:1px solid #e5e5e5;text-align:left;white-space:nowrap}
+        .ui-import th{background:#edf3ed}
+        .ui-import-confirm{display:flex;gap:10px;padding:13px;margin-top:12px;border:1px solid #d6dfd6;border-radius:9px;background:#f6f9f6;font-size:13px}
+        .ui-import-confirm input{width:18px;height:18px;flex:0 0 auto;accent-color:#356B35}
+        @media(max-width:760px){.ui-import-card{padding:13px}.ui-import-actions{justify-content:stretch}.ui-import-actions button{flex:1 1 100%}}
+      </style>`;
   }
 
-  /* =====================================================
-     18. POINT D'ENTREE DE LA PAGE
-     ===================================================== */
+  function buildPageHTML() {
+    return styles() + `
+      <div class="ui-import">
+        <div class="ui-import-card">
+          <h2>Importation universelle des données</h2>
+          <p class="ui-import-muted">U-MEAL PRO — Version ${VERSION}</p>
+        </div>
+
+        <div id="umeal-import-message" class="ui-import-message ui-import-hidden" role="status"></div>
+
+        <div class="ui-import-card">
+          <h3>1. Sélectionner un fichier</h3>
+          <div class="ui-import-upload">
+            <strong>Importer vos données</strong>
+            <p class="ui-import-muted">CSV, TXT, JSON, XLS, XLSX — Maximum 50 Mo</p>
+            <input type="file" id="umeal-import-file" accept=".csv,.txt,.json,.xls,.xlsx">
+          </div>
+          <p id="umeal-import-file-info" class="ui-import-muted">Aucun fichier sélectionné.</p>
+          <div class="ui-import-actions">
+            <button class="ui-import-btn ui-import-primary" data-action="analyze">Analyser le fichier</button>
+            <button class="ui-import-btn ui-import-danger" data-action="reset">Réinitialiser</button>
+          </div>
+        </div>
+
+        <div class="ui-import-card">
+          <h3>2. Organisation et projet</h3>
+          <div class="ui-import-field">
+            <label>Organisation associée</label>
+            <select id="umeal-import-organization">
+              <option value="">Chargement...</option>
+            </select>
+          </div>
+          <div class="ui-import-field">
+            <label>Projet associé</label>
+            <select id="umeal-import-project">
+              <option value="">Chargement...</option>
+            </select>
+          </div>
+          <div class="ui-import-actions">
+            <button class="ui-import-btn ui-import-secondary" data-action="add-project">Ajouter un projet</button>
+            <button class="ui-import-btn ui-import-light" data-action="reload-projects">Actualiser les projets</button>
+          </div>
+          <p class="ui-import-muted">Organisation active : <strong id="umeal-import-active-org"></strong></p>
+        </div>
+
+        <div id="umeal-import-analysis" class="ui-import-card ui-import-hidden"></div>
+        <div id="umeal-import-mapping" class="ui-import-card ui-import-hidden"></div>
+        <div id="umeal-import-preview" class="ui-import-card ui-import-hidden"></div>
+      </div>`;
+  }
 
   async function renderImportationPage(container) {
-    if (!container) {
-      console.error(
-        'U-MEAL PRO : conteneur de la page importation absent.'
-      );
-      return;
-    }
-
-    if (state.importing) {
-      showMessage(
-        container,
-        'Une importation est déjà en cours. Veuillez patienter.',
-        'warning'
-      );
-      return;
-    }
+    if (!container) return;
 
     container.innerHTML = buildPageHTML();
-    attachEvents(container);
+
+    const orgSelect = container.querySelector('#umeal-import-organization');
 
     try {
       await loadOrganizations();
 
-      const organizationSelect = container.querySelector(
-        '#umeal-import-organization'
-      );
+      orgSelect.innerHTML = '<option value="">Sélectionner une organisation</option>';
 
-      if (organizationSelect) {
-        organizationSelect.innerHTML = buildOrganizationOptions();
-        organizationSelect.value = state.organizationId || '';
+      state.organizations.forEach(item => {
+        if (!item || !item.id) return;
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = item.name || item.organization_name || 'Organisation';
+        orgSelect.appendChild(option);
+      });
+
+      if (state.organizationId) orgSelect.value = state.organizationId;
+
+      const active = org();
+      const activeLabel = container.querySelector('#umeal-import-active-org');
+      if (activeLabel) {
+        activeLabel.textContent = active && (active.name || active.organization_name) || '';
       }
 
-      const activeOrg = container.querySelector(
-        '#umeal-import-active-org'
-      );
-
-      if (activeOrg) {
-        activeOrg.textContent = getOrganizationName();
-      }
-
+      await refreshProjects(container);
     } catch (error) {
-      showMessage(container, error.message, 'error');
+      message(container, error.message, 'error');
     }
 
-    await refreshProjects(container);
+    container.addEventListener('change', async event => {
+      const target = event.target;
 
-    if (state.analysis) {
-      const info = container.querySelector(
-        '#umeal-import-file-info'
-      );
+      try {
+        if (target.id === 'umeal-import-organization') {
+          await changeOrganization(container, target.value);
+        }
 
-      if (info) {
-        info.textContent = state.fileName + ' — ' + state.fileType;
+        if (target.id === 'umeal-import-project') {
+          state.projectId = target.value;
+          resetConfirmations();
+        }
+
+        if (target.dataset.mapping !== undefined) {
+          const source = target.dataset.mapping;
+          const selected = target.value;
+
+          if (selected && Object.keys(state.mappings).some(key =>
+            key !== source && state.mappings[key] === selected
+          )) {
+            target.value = state.mappings[source] || '';
+            throw new Error('Ce champ est déjà associé à une autre colonne.');
+          }
+
+          state.mappings[source] = selected;
+          resetConfirmations();
+          refreshAnalysis(container);
+        }
+
+        if (target.dataset.confirm === 'read') {
+          state.confirmedRead = target.checked;
+        }
+
+        if (target.dataset.confirm === 'data') {
+          state.confirmedData = target.checked;
+        }
+      } catch (error) {
+        message(container, error.message, 'error');
       }
+    });
 
-      refreshAnalysis(container);
-    }
+    container.addEventListener('click', async event => {
+      const button = event.target.closest('[data-action]');
+      if (!button) return;
+
+      try {
+        switch (button.dataset.action) {
+          case 'analyze': {
+            button.disabled = true;
+            button.textContent = 'Analyse en cours...';
+
+            const input = container.querySelector('#umeal-import-file');
+            const file = input && input.files && input.files[0];
+
+            await readFile(file);
+
+            container.querySelector('#umeal-import-file-info').textContent =
+              state.fileName + ' — ' + state.fileType + ' — ' +
+              (file.size / 1024 / 1024).toFixed(2) + ' Mo';
+
+            refreshAnalysis(container);
+            message(container, 'Analyse terminée. Vérifiez les données.', 'success');
+            break;
+          }
+
+          case 'reset':
+            resetModule(container);
+            break;
+
+          case 'reload-projects':
+            await refreshProjects(container);
+            message(container, 'Liste des projets actualisée.', 'success');
+            break;
+
+          case 'add-project':
+            if (typeof UM.navigate === 'function') UM.navigate('projets');
+            else throw new Error('Module Projets indisponible.');
+            break;
+
+          case 'import':
+            await importData(container);
+            break;
+        }
+      } catch (error) {
+        message(container, error.message, 'error');
+        notify(error.message, 'error');
+      } finally {
+        if (button.dataset.action === 'analyze') {
+          button.disabled = false;
+          button.textContent = 'Analyser le fichier';
+        }
+      }
+    });
   }
-
-  /* =====================================================
-     19. ENREGISTREMENT DANS UM
-     ===================================================== */
 
   UM.pages = UM.pages || {};
   UM.pages.importation = renderImportationPage;
 
   UM.importEngine = {
     version: VERSION,
-
-    analyze: analyzeData,
-    readFile: readFile,
-    parseCSV: parseCSV,
-    parseJSON: parseJSON,
-
-    suggestFieldMapping: suggestFieldMapping,
-    buildMappings: buildMappings,
-    buildMappedRecord: buildMappedRecord,
-
-    reset: function () {
-      if (state.importing) return;
-
-      state.file = null;
-      state.fileName = '';
-      state.fileType = '';
-      state.headers = [];
-      state.rows = [];
-      state.mappings = {};
-      state.analysis = null;
-      resetConfirmations();
-      state.lastBatch = null;
-    },
-
+    analyze: readFile,
+    analyzeData,
+    importData,
+    reset: resetModule,
     getState: function () {
       return {
         fileName: state.fileName,
-        fileType: state.fileType,
         headers: state.headers.slice(),
         totalRows: state.rows.length,
-        mappings: Object.assign({}, state.mappings),
-        analysis: state.analysis,
-        organizationsCount: state.organizations.length,
         organizationId: state.organizationId,
-        projectsCount: state.projects.length,
         projectId: state.projectId,
-        confirmedRead: state.confirmedRead,
-        confirmedData: state.confirmedData,
-        importing: state.importing,
+        analysis: state.analysis,
         lastBatch: state.lastBatch
       };
-    },
-
-    dictionary: FIELD_DICTIONARY
+    }
   };
 
-  console.log(
-    'U-MEAL PRO : module Importation universelle v' +
-    VERSION + ' chargé.'
-  );
+  console.info('U-MEAL PRO — Importation universelle ' + VERSION + ' chargée.');
 
 })();
+
+  
