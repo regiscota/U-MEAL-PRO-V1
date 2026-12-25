@@ -1,23 +1,22 @@
-
-
-
 /* =========================================================
    U-MEAL PRO
    MODULE D'ADMINISTRATION GENERALE
-   Version 1.4.1
+   VERSION 1.4.2
 
    Compatible :
-   - core.js 7.1.0
+   - core.js 7.1.0+
    - app.js 5.8+
    - Supabase Auth
-   - Supabase PostgreSQL + RLS
-   - Supabase Edge Functions
+   - Supabase PostgreSQL
+   - Supabase Edge Function super-api 1.7.1
 
    FONCTIONS :
    - Tableau de bord administratif
    - Consultation des profils
    - Consultation des appartenances
-   - Création d'utilisateurs
+   - Création des utilisateurs
+   - Affichage du mot de passe temporaire
+   - Copie du mot de passe
    - Modification des utilisateurs
    - Activation / désactivation
    - Suppression des comptes
@@ -31,7 +30,7 @@
    - Aucune clé secrète côté navigateur
    - Ecritures par Edge Function sécurisée
    - Vérification super_admin côté interface
-   - Respect des politiques RLS
+   - Diagnostic détaillé des erreurs réseau
 
    IMPORTANT :
    - Ne modifie jamais UM.pages.importation
@@ -48,7 +47,7 @@
     return;
   }
 
-  const VERSION = '1.4.1';
+  const VERSION = '1.4.2';
   const EDGE_FUNCTION = 'super-api';
 
   UM.pages = UM.pages || {};
@@ -61,11 +60,10 @@
   let currentContainer = null;
   let actionInProgress = false;
 
-  // Empêche d'attacher plusieurs fois les mêmes événements.
   const boundActionContainers = new WeakSet();
 
   /* =====================================================
-     OUTILS
+     OUTILS GENERAUX
      ===================================================== */
 
   function escapeHTML(value) {
@@ -121,7 +119,9 @@
 
   function getSupabaseClient() {
     if (typeof UM.getSupabase === 'function') {
-      return UM.getSupabase();
+      const client = UM.getSupabase();
+
+      if (client) return client;
     }
 
     if (UM.state && UM.state.supabase) {
@@ -162,6 +162,19 @@
   }
 
   function notify(message, type) {
+    const root = currentContainer;
+
+    if (!root) {
+      window.alert(message);
+      return;
+    }
+
+    const previous = root.querySelector(
+      '.adm-notice, .adm-alert'
+    );
+
+    if (previous) previous.remove();
+
     const box = document.createElement('div');
 
     box.className = type === 'error'
@@ -170,16 +183,14 @@
 
     box.textContent = message;
 
-    const root = currentContainer;
+    const application = root.querySelector(
+      '.umeal-administration'
+    );
 
-    if (root) {
-      const previous = root.querySelector('.adm-notice, .adm-alert');
-
-      if (previous) previous.remove();
-
-      root.prepend(box);
+    if (application) {
+      application.prepend(box);
     } else {
-      window.alert(message);
+      root.prepend(box);
     }
   }
 
@@ -189,6 +200,70 @@
         'Cette opération est réservée au super administrateur.'
       );
     }
+  }
+
+  /* =====================================================
+     DIAGNOSTIC EDGE FUNCTION
+     ===================================================== */
+
+  async function extractFunctionError(error) {
+    let message = error && error.message
+      ? error.message
+      : 'Erreur inconnue lors de l’appel à super-api.';
+
+    const context = error && error.context;
+
+    if (context) {
+      try {
+        if (typeof context.clone === 'function') {
+          const response = context.clone();
+
+          let body = null;
+
+          try {
+            body = await response.json();
+          } catch (_) {
+            try {
+              body = await response.text();
+            } catch (_) {}
+          }
+
+          if (body && typeof body === 'object') {
+            message =
+              body.error ||
+              body.message ||
+              body.msg ||
+              message;
+          } else if (typeof body === 'string' && body.trim()) {
+            message = body;
+          }
+
+          if (response.status) {
+            message = 'HTTP ' + response.status + ' : ' + message;
+          }
+        } else if (context.status) {
+          message = 'HTTP ' + context.status + ' : ' + message;
+        }
+      } catch (parseError) {
+        console.warn(
+          '[U-MEAL PRO] Impossible de lire la réponse Edge Function.',
+          parseError
+        );
+      }
+    }
+
+    if (
+      /failed to send a request/i.test(message) ||
+      /failed to fetch/i.test(message) ||
+      /networkerror/i.test(message)
+    ) {
+      message =
+        'Impossible de joindre super-api. Vérifie le déploiement de ' +
+        'la fonction, son URL, les paramètres CORS et la connexion réseau. ' +
+        'Détail : ' + message;
+    }
+
+    return message;
   }
 
   /* =====================================================
@@ -207,6 +282,18 @@
     try {
       const client = getSupabaseClient();
 
+      if (!client.functions ||
+          typeof client.functions.invoke !== 'function') {
+        throw new Error(
+          'Le service Supabase Edge Functions est indisponible.'
+        );
+      }
+
+      console.info(
+        '[U-MEAL PRO] Appel super-api :',
+        action
+      );
+
       const result = await client.functions.invoke(
         EDGE_FUNCTION,
         {
@@ -218,28 +305,39 @@
       );
 
       if (result.error) {
-        let message = result.error.message || 'Erreur Edge Function.';
+        const details = await extractFunctionError(result.error);
 
-        if (result.data && result.data.error) {
-          message = result.data.error;
-        }
-
-        throw new Error(message);
-      }
-
-      if (result.data && result.data.success === false) {
-        throw new Error(
-          result.data.error || 'L’opération a échoué.'
+        console.error(
+          '[U-MEAL PRO] Erreur super-api :',
+          result.error
         );
+
+        throw new Error(details);
       }
 
       if (!result.data) {
         throw new Error(
-          'La fonction super-api n’a retourné aucune réponse.'
+          'super-api n’a retourné aucune réponse.'
+        );
+      }
+
+      if (result.data.success === false) {
+        throw new Error(
+          result.data.error ||
+          result.data.message ||
+          'L’opération a échoué.'
         );
       }
 
       return result.data;
+
+    } catch (error) {
+      console.error(
+        '[U-MEAL PRO] Diagnostic action administrative :',
+        error
+      );
+
+      throw error;
 
     } finally {
       actionInProgress = false;
@@ -486,6 +584,7 @@
           color:#285b2c;
           line-height:1.5;
           margin-bottom:12px;
+          overflow-wrap:anywhere;
         }
 
         .adm-info {
@@ -551,11 +650,48 @@
           margin-top:5px;
         }
 
+        .adm-password {
+          font-family:monospace;
+          font-size:14px;
+          font-weight:700;
+          letter-spacing:.3px;
+        }
+
+        .adm-credential-box {
+          background:#edf5ed;
+          border:1px solid #cbd9cb;
+          border-radius:9px;
+          padding:14px;
+          margin:12px 0;
+        }
+
+        .adm-credential-box label {
+          display:block;
+          font-size:12px;
+          font-weight:700;
+          margin-bottom:6px;
+        }
+
+        .adm-credential-row {
+          display:flex;
+          gap:8px;
+          align-items:center;
+        }
+
+        .adm-credential-row input {
+          flex:1;
+          min-width:0;
+        }
+
         @media(max-width:600px) {
           .adm-header { padding:18px; }
           .adm-header h2 { font-size:20px; }
           .adm-card { padding:13px; }
           .adm-modal-content { padding:17px; }
+          .adm-credential-row {
+            flex-direction:column;
+            align-items:stretch;
+          }
         }
       </style>
     `;
@@ -584,7 +720,9 @@
 
     const membershipsResult = await client
       .from('organization_members')
-      .select('id, organization_id, user_id, role, active, created_at')
+      .select(
+        'id, organization_id, user_id, role, active, created_at'
+      )
       .order('created_at', { ascending:false });
 
     if (membershipsResult.error) {
@@ -610,7 +748,7 @@
   }
 
   /* =====================================================
-     MODALE
+     FERMETURE DES MODALES
      ===================================================== */
 
   function closeModal() {
@@ -618,6 +756,10 @@
 
     if (modal) modal.remove();
   }
+
+  /* =====================================================
+     MODALE GENERALE
+     ===================================================== */
 
   function openModal(title, body, onSubmit, submitLabel) {
     closeModal();
@@ -669,22 +811,33 @@
         button.textContent = 'Traitement...';
 
         try {
-          await onSubmit(new FormData(event.target));
+          const result = await onSubmit(
+            new FormData(event.target)
+          );
+
           closeModal();
+
           await refreshCurrentPage();
+
+          return result;
+
         } catch (error) {
-          console.error('[U-MEAL PRO] Action administrative :', error);
+          console.error(
+            '[U-MEAL PRO] Action administrative :',
+            error
+          );
 
-          const message = modal.querySelector('.adm-modal-error');
+          let message = modal.querySelector('.adm-modal-error');
 
-          if (message) {
-            message.textContent = error.message || 'Opération impossible.';
-          } else {
-            const errorBox = document.createElement('div');
-            errorBox.className = 'adm-alert adm-modal-error';
-            errorBox.textContent = error.message || 'Opération impossible.';
-            modal.querySelector('form').prepend(errorBox);
+          if (!message) {
+            message = document.createElement('div');
+            message.className = 'adm-alert adm-modal-error';
+
+            modal.querySelector('form').prepend(message);
           }
+
+          message.textContent =
+            error.message || 'Opération impossible.';
 
           button.disabled = false;
           button.textContent = submitLabel || 'Enregistrer';
@@ -696,15 +849,127 @@
     if (firstInput) firstInput.focus();
   }
 
+  /* =====================================================
+     OPTIONS ORGANISATIONS
+     ===================================================== */
+
   function organizationOptions(selected) {
     return getOrganizations().map(org => `
       <option
         value="${escapeHTML(org.id)}"
         ${String(org.id) === String(selected || '') ? 'selected' : ''}
       >
-        ${escapeHTML(org.name || org.organization_name || org.id)}
+        ${escapeHTML(
+          org.name || org.organization_name || org.id
+        )}
       </option>
     `).join('');
+  }
+
+  /* =====================================================
+     AFFICHAGE DES IDENTIFIANTS TEMPORAIRES
+     ===================================================== */
+
+  function showCreatedCredentials(result) {
+    if (!result || !result.temporary_password) {
+      notify(
+        result && result.message
+          ? result.message
+          : 'Compte créé. Aucun mot de passe temporaire retourné.',
+        'success'
+      );
+      return;
+    }
+
+    const email = result.email || '';
+    const password = result.temporary_password;
+
+    const body = `
+      <div class="adm-info">
+        Le compte a été créé. Communique ces identifiants
+        à l'utilisateur de manière sécurisée.
+      </div>
+
+      <div class="adm-credential-box">
+        <label>Adresse e-mail</label>
+        <input class="adm-input"
+          id="adm-created-email"
+          readonly
+          value="${escapeHTML(email)}">
+
+        <label style="margin-top:12px">
+          Mot de passe temporaire
+        </label>
+
+        <div class="adm-credential-row">
+          <input class="adm-input adm-password"
+            id="adm-created-password"
+            readonly
+            value="${escapeHTML(password)}">
+
+          <button type="button"
+            class="adm-button"
+            id="adm-copy-password">
+            Copier
+          </button>
+        </div>
+      </div>
+
+      <p class="adm-help">
+        Ce mot de passe est affiché maintenant.
+        Conserve-le dans un endroit sécurisé.
+        Ne le partage pas dans un groupe public.
+      </p>
+
+      <div class="adm-modal-actions">
+        <button type="button"
+          class="adm-button"
+          id="adm-credentials-close">
+          Fermer
+        </button>
+      </div>
+    `;
+
+    closeModal();
+
+    const modal = document.createElement('div');
+
+    modal.className = 'adm-modal';
+
+    modal.innerHTML = `
+      <div class="adm-modal-content" role="dialog" aria-modal="true">
+        <h3>Compte créé avec succès</h3>
+        ${body}
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    modal.querySelector('#adm-credentials-close')
+      .addEventListener('click', () => modal.remove());
+
+    modal.querySelector('#adm-copy-password')
+      .addEventListener('click', async () => {
+        const button = modal.querySelector('#adm-copy-password');
+
+        try {
+          await navigator.clipboard.writeText(password);
+
+          button.textContent = 'Copié !';
+
+        } catch (_) {
+          const input = modal.querySelector('#adm-created-password');
+
+          input.select();
+          input.setSelectionRange(0, 99999);
+
+          const copied = document.execCommand('copy');
+
+          button.textContent = copied
+            ? 'Copié !'
+            : 'Sélectionner le mot de passe';
+        }
+      });
   }
 
   /* =====================================================
@@ -715,19 +980,25 @@
     const body = `
       <div class="adm-field">
         <label>Nom complet *</label>
-        <input class="adm-input" name="full_name"
-          required maxlength="150">
+        <input class="adm-input"
+          name="full_name"
+          required
+          maxlength="150">
       </div>
 
       <div class="adm-field">
         <label>Adresse e-mail *</label>
-        <input class="adm-input" type="email"
-          name="email" required>
+        <input class="adm-input"
+          type="email"
+          name="email"
+          required>
       </div>
 
       <div class="adm-field">
         <label>Rôle global *</label>
-        <select class="adm-select" name="global_role" required>
+        <select class="adm-select"
+          name="global_role"
+          required>
           <option value="user">user</option>
           <option value="super_admin">super_admin</option>
         </select>
@@ -735,7 +1006,8 @@
 
       <div class="adm-field">
         <label>Organisation</label>
-        <select class="adm-select" name="organization_id">
+        <select class="adm-select"
+          name="organization_id">
           <option value="">Aucune organisation</option>
           ${organizationOptions('')}
         </select>
@@ -743,32 +1015,62 @@
 
       <div class="adm-field">
         <label>Rôle dans l'organisation</label>
-        <select class="adm-select" name="membership_role">
+        <select class="adm-select"
+          name="membership_role">
           <option value="member">member</option>
           <option value="org_admin">org_admin</option>
         </select>
       </div>
 
-      <p class="adm-help">
-        Le compte sera créé par le serveur sécurisé.
-        Le mot de passe ou le lien d'activation sera géré
-        par le mécanisme d'invitation configuré côté serveur.
-      </p>
+      <div class="adm-info">
+        Le serveur sécurisé créera le compte et son profil.
+        Le mot de passe temporaire sera affiché après la création.
+      </div>
     `;
 
     openModal(
       'Créer un utilisateur',
       body,
       async form => {
-        await executeAdminAction('create_user', {
-          full_name:String(form.get('full_name') || '').trim(),
-          email:String(form.get('email') || '').trim(),
-          global_role:form.get('global_role'),
-          organization_id:form.get('organization_id') || null,
-          membership_role:form.get('membership_role')
-        });
+        const fullName = String(
+          form.get('full_name') || ''
+        ).trim();
 
-        notify('Demande de création envoyée.', 'success');
+        const email = String(
+          form.get('email') || ''
+        ).trim().toLowerCase();
+
+        const organizationId =
+          form.get('organization_id') || null;
+
+        if (!fullName || !email) {
+          throw new Error(
+            'Le nom complet et l’adresse e-mail sont obligatoires.'
+          );
+        }
+
+        const result = await executeAdminAction(
+          'create_user',
+          {
+            full_name:fullName,
+            email:email,
+            global_role:form.get('global_role'),
+            organization_id:organizationId,
+            membership_role:form.get('membership_role')
+          }
+        );
+
+        if (result.success === false) {
+          throw new Error(
+            result.error || 'Création du compte impossible.'
+          );
+        }
+
+        setTimeout(() => {
+          showCreatedCredentials(result);
+        }, 300);
+
+        return result;
       },
       'Créer le compte'
     );
@@ -791,9 +1093,11 @@
     const body = `
       <div class="adm-field">
         <label>Nom complet</label>
-        <input class="adm-input" name="full_name"
+        <input class="adm-input"
+          name="full_name"
           value="${escapeHTML(user.full_name || '')}"
-          required maxlength="150">
+          required
+          maxlength="150">
       </div>
 
       <div class="adm-field">
@@ -803,6 +1107,7 @@
             ${user.global_role === 'user' ? 'selected' : ''}>
             user
           </option>
+
           <option value="super_admin"
             ${user.global_role === 'super_admin' ? 'selected' : ''}>
             super_admin
@@ -812,7 +1117,7 @@
 
       <p class="adm-help">
         L'identifiant du compte ne peut pas être modifié.
-        Le serveur vérifiera les autorisations avant toute modification.
+        Le serveur vérifiera les autorisations.
       </p>
     `;
 
@@ -822,7 +1127,9 @@
       async form => {
         await executeAdminAction('update_user', {
           user_id:user.id,
-          full_name:String(form.get('full_name') || '').trim(),
+          full_name:String(
+            form.get('full_name') || ''
+          ).trim(),
           global_role:form.get('global_role')
         });
 
@@ -841,7 +1148,9 @@
       String(item.id) === String(userId)
     );
 
-    if (!user) throw new Error('Utilisateur introuvable.');
+    if (!user) {
+      throw new Error('Utilisateur introuvable.');
+    }
 
     const active = user.active !== true;
 
@@ -859,6 +1168,7 @@
     });
 
     notify('Statut du compte mis à jour.', 'success');
+
     await refreshCurrentPage();
   }
 
@@ -871,7 +1181,9 @@
       String(item.id) === String(userId)
     );
 
-    if (!user) throw new Error('Utilisateur introuvable.');
+    if (!user) {
+      throw new Error('Utilisateur introuvable.');
+    }
 
     const currentUser = getUser();
 
@@ -880,7 +1192,9 @@
       currentUser.id &&
       String(user.id) === String(currentUser.id)
     ) {
-      throw new Error('Tu ne peux pas supprimer ton propre compte.');
+      throw new Error(
+        'Tu ne peux pas supprimer ton propre compte.'
+      );
     }
 
     const confirmation = window.confirm(
@@ -895,7 +1209,8 @@
       user_id:user.id
     });
 
-    notify('Demande de suppression exécutée.', 'success');
+    notify('Compte supprimé.', 'success');
+
     await refreshCurrentPage();
   }
 
@@ -916,7 +1231,9 @@
     const body = `
       <div class="adm-field">
         <label>Organisation</label>
-        <select class="adm-select" name="organization_id" required>
+        <select class="adm-select"
+          name="organization_id"
+          required>
           ${organizationOptions(membership.organization_id)}
         </select>
       </div>
@@ -928,6 +1245,7 @@
             ${membership.role === 'member' ? 'selected' : ''}>
             member
           </option>
+
           <option value="org_admin"
             ${membership.role === 'org_admin' ? 'selected' : ''}>
             org_admin
@@ -942,6 +1260,7 @@
             ${membership.active === true ? 'selected' : ''}>
             Actif
           </option>
+
           <option value="false"
             ${membership.active !== true ? 'selected' : ''}>
             Inactif
@@ -991,6 +1310,7 @@
     });
 
     notify('Appartenance supprimée.', 'success');
+
     await refreshCurrentPage();
   }
 
@@ -1033,9 +1353,11 @@
               return `
                 <tr>
                   <td>
-                    <strong>${escapeHTML(
-                      user.full_name || 'Nom non renseigné'
-                    )}</strong>
+                    <strong>
+                      ${escapeHTML(
+                        user.full_name || 'Nom non renseigné'
+                      )}
+                    </strong>
                   </td>
 
                   <td>
@@ -1064,6 +1386,7 @@
 
                   <td>
                     <div class="adm-actions">
+
                       <button class="adm-button adm-button-secondary"
                         data-action="edit-user"
                         data-id="${escapeHTML(user.id)}">
@@ -1073,7 +1396,9 @@
                       <button class="adm-button adm-button-light"
                         data-action="toggle-user"
                         data-id="${escapeHTML(user.id)}">
-                        ${user.active === true ? 'Désactiver' : 'Activer'}
+                        ${user.active === true
+                          ? 'Désactiver'
+                          : 'Activer'}
                       </button>
 
                       <button class="adm-button adm-button-danger"
@@ -1081,6 +1406,7 @@
                         data-id="${escapeHTML(user.id)}">
                         Supprimer
                       </button>
+
                     </div>
                   </td>
                 </tr>
@@ -1128,9 +1454,11 @@
               return `
                 <tr>
                   <td>
-                    ${escapeHTML(profile
-                      ? profile.full_name || 'Nom non renseigné'
-                      : item.user_id)}
+                    ${escapeHTML(
+                      profile
+                        ? profile.full_name || 'Nom non renseigné'
+                        : item.user_id
+                    )}
                   </td>
 
                   <td>
@@ -1147,10 +1475,13 @@
 
                   <td>${statusBadge(item.active)}</td>
 
-                  <td>${escapeHTML(formatDate(item.created_at))}</td>
+                  <td>
+                    ${escapeHTML(formatDate(item.created_at))}
+                  </td>
 
                   <td>
                     <div class="adm-actions">
+
                       <button class="adm-button adm-button-secondary"
                         data-action="edit-membership"
                         data-id="${escapeHTML(item.id)}">
@@ -1162,6 +1493,7 @@
                         data-id="${escapeHTML(item.id)}">
                         Supprimer
                       </button>
+
                     </div>
                   </td>
                 </tr>
@@ -1201,7 +1533,9 @@
         (status === 'active' && user.active === true) ||
         (status === 'inactive' && user.active === false);
 
-      return matchesSearch && matchesRole && matchesStatus;
+      return matchesSearch &&
+        matchesRole &&
+        matchesStatus;
     });
   }
 
@@ -1210,7 +1544,6 @@
      ===================================================== */
 
   function bindActionButtons(container) {
-    // Un seul écouteur par conteneur, même après actualisation.
     if (boundActionContainers.has(container)) {
       return;
     }
@@ -1232,27 +1565,27 @@
       try {
         if (action === 'edit-user') {
           openEditUserModal(id);
-        }
-
-        if (action === 'toggle-user') {
+        } else if (action === 'toggle-user') {
           await toggleUser(id);
-        }
-
-        if (action === 'delete-user') {
+        } else if (action === 'delete-user') {
           await deleteUser(id);
-        }
-
-        if (action === 'edit-membership') {
+        } else if (action === 'edit-membership') {
           openEditMembershipModal(id);
-        }
-
-        if (action === 'delete-membership') {
+        } else if (action === 'delete-membership') {
           await deleteMembership(id);
         }
 
       } catch (error) {
-        console.error('[U-MEAL PRO] Action :', error);
-        notify(error.message || 'Opération impossible.', 'error');
+        console.error(
+          '[U-MEAL PRO] Action :',
+          error
+        );
+
+        notify(
+          error.message || 'Opération impossible.',
+          'error'
+        );
+
       } finally {
         button.disabled = false;
       }
@@ -1281,22 +1614,29 @@
     if (!isSuperAdmin()) {
       container.innerHTML = `
         ${styles()}
+
         <div class="umeal-administration">
           <div class="adm-alert">
             Accès réservé au super administrateur.
           </div>
         </div>
       `;
+
       return;
     }
 
     container.innerHTML = `
       ${styles()}
+
       <div class="umeal-administration">
         <header class="adm-header">
           <h2>Gestion des utilisateurs</h2>
-          <p>Comptes, rôles globaux et appartenances organisationnelles.</p>
-          <span class="adm-version">Administration ${VERSION}</span>
+          <p>
+            Comptes, rôles globaux et appartenances organisationnelles.
+          </p>
+          <span class="adm-version">
+            Administration ${VERSION}
+          </span>
         </header>
 
         <div class="adm-loading">
@@ -1319,44 +1659,64 @@
 
           <header class="adm-header">
             <h2>Gestion des utilisateurs</h2>
-            <p>Comptes, rôles globaux et appartenances organisationnelles.</p>
-            <span class="adm-version">Administration ${VERSION}</span>
+            <p>
+              Comptes, rôles globaux et appartenances organisationnelles.
+            </p>
+            <span class="adm-version">
+              Administration ${VERSION}
+            </span>
           </header>
 
           <div class="adm-grid">
+
             <div class="adm-card">
               <div class="adm-stat-label">Profils retournés</div>
-              <div class="adm-stat-value">${data.profiles.length}</div>
+              <div class="adm-stat-value">
+                ${data.profiles.length}
+              </div>
             </div>
 
             <div class="adm-card">
-              <div class="adm-stat-label">Appartenances retournées</div>
-              <div class="adm-stat-value">${data.memberships.length}</div>
+              <div class="adm-stat-label">
+                Appartenances retournées
+              </div>
+              <div class="adm-stat-value">
+                ${data.memberships.length}
+              </div>
             </div>
 
             <div class="adm-card">
               <div class="adm-stat-label">Profils actifs</div>
               <div class="adm-stat-value">
-                ${data.profiles.filter(user => user.active === true).length}
+                ${data.profiles.filter(user =>
+                  user.active === true
+                ).length}
               </div>
             </div>
 
             <div class="adm-card">
-              <div class="adm-stat-label">Super administrateurs</div>
+              <div class="adm-stat-label">
+                Super administrateurs
+              </div>
               <div class="adm-stat-value">
                 ${data.profiles.filter(user =>
                   user.global_role === 'super_admin'
                 ).length}
               </div>
             </div>
+
           </div>
 
-          <h3 class="adm-section-title">Liste des utilisateurs</h3>
+          <h3 class="adm-section-title">
+            Liste des utilisateurs
+          </h3>
 
           <div class="adm-card">
 
             <div class="adm-toolbar">
-              <button class="adm-button" id="adm-create-user">
+
+              <button class="adm-button"
+                id="adm-create-user">
                 + Ajouter un utilisateur
               </button>
 
@@ -1365,13 +1725,15 @@
                 type="search"
                 placeholder="Rechercher par nom ou identifiant...">
 
-              <select id="adm-role-filter" class="adm-select">
+              <select id="adm-role-filter"
+                class="adm-select">
                 <option value="">Tous les rôles</option>
                 <option value="super_admin">super_admin</option>
                 <option value="user">user</option>
               </select>
 
-              <select id="adm-status-filter" class="adm-select">
+              <select id="adm-status-filter"
+                class="adm-select">
                 <option value="">Tous les statuts</option>
                 <option value="active">Actifs</option>
                 <option value="inactive">Inactifs</option>
@@ -1381,6 +1743,7 @@
                 id="adm-refresh-users">
                 Actualiser
               </button>
+
             </div>
 
             <div id="adm-user-results">
@@ -1390,6 +1753,7 @@
             <p class="adm-small" id="adm-user-count">
               ${rows.length} utilisateur(s) affiché(s).
             </p>
+
           </div>
 
           <h3 class="adm-section-title">
@@ -1403,19 +1767,27 @@
           <div class="adm-info">
             <strong>Sécurité Supabase :</strong>
             les lectures utilisent les tables profiles et
-            organization_members. Les opérations de création,
-            modification et suppression passent par une Edge Function
-            qui doit vérifier les droits du super administrateur.
+            organization_members. Les opérations privilégiées
+            passent par l'Edge Function super-api.
           </div>
 
         </div>
       `;
 
-      const searchInput = container.querySelector('#adm-user-search');
-      const roleSelect = container.querySelector('#adm-role-filter');
-      const statusSelect = container.querySelector('#adm-status-filter');
-      const results = container.querySelector('#adm-user-results');
-      const count = container.querySelector('#adm-user-count');
+      const searchInput =
+        container.querySelector('#adm-user-search');
+
+      const roleSelect =
+        container.querySelector('#adm-role-filter');
+
+      const statusSelect =
+        container.querySelector('#adm-status-filter');
+
+      const results =
+        container.querySelector('#adm-user-results');
+
+      const count =
+        container.querySelector('#adm-user-count');
 
       function updateResults() {
         const filtered = filterUsers(
@@ -1444,31 +1816,47 @@
       bindActionButtons(container);
 
     } catch (error) {
-      console.error('[U-MEAL PRO] Gestion utilisateurs :', error);
+      console.error(
+        '[U-MEAL PRO] Gestion utilisateurs :',
+        error
+      );
 
       container.innerHTML = `
         ${styles()}
 
         <div class="umeal-administration">
+
           <header class="adm-header">
             <h2>Gestion des utilisateurs</h2>
             <p>Consultation des comptes Supabase.</p>
-            <span class="adm-version">Administration ${VERSION}</span>
+            <span class="adm-version">
+              Administration ${VERSION}
+            </span>
           </header>
 
           <div class="adm-alert">
-            <strong>Impossible de charger les utilisateurs.</strong>
-            <p>${escapeHTML(error.message || 'Erreur inconnue')}</p>
+            <strong>
+              Impossible de charger les utilisateurs.
+            </strong>
+            <p>
+              ${escapeHTML(
+                error.message || 'Erreur inconnue'
+              )}
+            </p>
           </div>
 
-          <button class="adm-button" id="adm-retry-users">
+          <button class="adm-button"
+            id="adm-retry-users">
             Réessayer
           </button>
+
         </div>
       `;
 
       container.querySelector('#adm-retry-users')
-        .addEventListener('click', () => renderUsersPage(container));
+        .addEventListener('click', () =>
+          renderUsersPage(container)
+        );
     }
   }
 
@@ -1479,6 +1867,8 @@
   async function renderAdministrationPage(container) {
     if (!container) return;
 
+    currentContainer = container;
+
     const user = getUser();
     const organization = getOrganization();
     const organizations = getOrganizations();
@@ -1487,12 +1877,14 @@
     if (!user) {
       container.innerHTML = `
         ${styles()}
+
         <div class="umeal-administration">
           <div class="adm-alert">
             Aucun utilisateur connecté.
           </div>
         </div>
       `;
+
       return;
     }
 
@@ -1504,68 +1896,112 @@
         <header class="adm-header">
           <h2>Administration générale</h2>
           <p>Administration de la plateforme U-MEAL PRO.</p>
-          <span class="adm-version">Module Administration ${VERSION}</span>
+          <span class="adm-version">
+            Module Administration ${VERSION}
+          </span>
         </header>
 
         <div class="adm-grid">
+
           <div class="adm-card">
-            <div class="adm-stat-label">Organisations accessibles</div>
-            <div class="adm-stat-value">${organizations.length}</div>
+            <div class="adm-stat-label">
+              Organisations accessibles
+            </div>
+            <div class="adm-stat-value">
+              ${organizations.length}
+            </div>
           </div>
 
           <div class="adm-card">
-            <div class="adm-stat-label">Appartenances chargées</div>
-            <div class="adm-stat-value">${memberships.length}</div>
+            <div class="adm-stat-label">
+              Appartenances chargées
+            </div>
+            <div class="adm-stat-value">
+              ${memberships.length}
+            </div>
           </div>
 
           <div class="adm-card">
-            <div class="adm-stat-label">Niveau d'accès</div>
-            <div class="adm-stat-value" style="font-size:19px">
+            <div class="adm-stat-label">
+              Niveau d'accès
+            </div>
+            <div class="adm-stat-value"
+              style="font-size:19px">
               ${isSuperAdmin() ? 'SUPER ADMIN' : 'UTILISATEUR'}
             </div>
           </div>
+
         </div>
 
-        <h3 class="adm-section-title">Compte connecté</h3>
+        <h3 class="adm-section-title">
+          Compte connecté
+        </h3>
 
         <div class="adm-card">
-          <p><strong>Nom :</strong>
+
+          <p>
+            <strong>Nom :</strong>
             ${escapeHTML(user.full_name || 'Non renseigné')}
           </p>
-          <p><strong>Identifiant :</strong>
+
+          <p>
+            <strong>Identifiant :</strong>
             ${escapeHTML(user.id || 'Non disponible')}
           </p>
-          <p><strong>Rôle global :</strong>
+
+          <p>
+            <strong>Rôle global :</strong>
             ${escapeHTML(user.global_role || 'user')}
           </p>
+
         </div>
 
-        <h3 class="adm-section-title">Organisation active</h3>
+        <h3 class="adm-section-title">
+          Organisation active
+        </h3>
 
         <div class="adm-card">
+
           ${organization
             ? `
-              <p><strong>Nom :</strong>
-                ${escapeHTML(organization.name ||
-                  organization.organization_name || 'Non renseigné')}
+              <p>
+                <strong>Nom :</strong>
+                ${escapeHTML(
+                  organization.name ||
+                  organization.organization_name ||
+                  'Non renseigné'
+                )}
               </p>
-              <p><strong>Code :</strong>
+
+              <p>
+                <strong>Code :</strong>
                 ${escapeHTML(organization.code || 'Non renseigné')}
               </p>
-              <p><strong>Statut :</strong>
+
+              <p>
+                <strong>Statut :</strong>
                 ${escapeHTML(organization.status || 'Non renseigné')}
               </p>
             `
-            : '<div class="adm-empty">Aucune organisation active.</div>'}
+            : `
+              <div class="adm-empty">
+                Aucune organisation active.
+              </div>
+            `}
+
         </div>
 
-        <h3 class="adm-section-title">Organisations accessibles</h3>
+        <h3 class="adm-section-title">
+          Organisations accessibles
+        </h3>
 
         <div class="adm-card">
+
           ${organizations.length
             ? `
               <div class="adm-table-wrap">
                 <table class="adm-table">
+
                   <thead>
                     <tr>
                       <th>Organisation</th>
@@ -1573,39 +2009,64 @@
                       <th>Statut</th>
                     </tr>
                   </thead>
+
                   <tbody>
                     ${organizations.map(org => `
                       <tr>
-                        <td>${escapeHTML(
-                          org.name || org.organization_name || 'Organisation'
-                        )}</td>
-                        <td>${escapeHTML(org.code || '—')}</td>
-                        <td>${escapeHTML(org.status || 'Non renseigné')}</td>
+                        <td>
+                          ${escapeHTML(
+                            org.name ||
+                            org.organization_name ||
+                            'Organisation'
+                          )}
+                        </td>
+
+                        <td>
+                          ${escapeHTML(org.code || '—')}
+                        </td>
+
+                        <td>
+                          ${escapeHTML(
+                            org.status || 'Non renseigné'
+                          )}
+                        </td>
                       </tr>
                     `).join('')}
                   </tbody>
+
                 </table>
               </div>
             `
-            : '<div class="adm-empty">Aucune organisation chargée.</div>'}
+            : `
+              <div class="adm-empty">
+                Aucune organisation chargée.
+              </div>
+            `}
+
         </div>
 
-        <h3 class="adm-section-title">Gestion des utilisateurs</h3>
+        <h3 class="adm-section-title">
+          Gestion des utilisateurs
+        </h3>
 
         <div class="adm-card">
+
           <p>
             Créer, modifier, activer, désactiver et supprimer
             les comptes et leurs appartenances organisationnelles.
           </p>
 
-          <button class="adm-button" id="adm-open-users">
+          <button class="adm-button"
+            id="adm-open-users">
             Ouvrir la gestion des utilisateurs
           </button>
+
         </div>
 
         <div class="adm-info">
-          Les opérations privilégiées sont confiées à Supabase Edge Functions.
-          La sécurité doit être vérifiée côté serveur pour chaque action.
+          Les opérations privilégiées sont confiées à Supabase
+          Edge Functions. Les droits doivent être vérifiés
+          côté serveur pour chaque action.
         </div>
 
       </div>
@@ -1655,8 +2116,11 @@
     UM.pages.importation &&
     typeof UM.pages.importation === 'function'
   ) {
-    console.info('[U-MEAL PRO] Module importation préservé.');
+    console.info(
+      '[U-MEAL PRO] Module importation préservé.'
+    );
   }
 
 })(window);
+
 
