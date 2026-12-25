@@ -1924,7 +1924,9 @@
   }
 
   // =======================================================
-  // 16. CIRCUIT DE TRAVAIL ET TÂCHES
+ 
+  // =======================================================
+  // 16. CIRCUIT DE TRAVAIL ET TÂCHES — VERSION CORRIGÉE
   // =======================================================
 
   function renderWorkflow(root) {
@@ -1940,14 +1942,21 @@
       )
     );
 
-    const message = element('div');
+    const message = element('div', 'rp-message');
     const toolbar = element('div', 'rp-toolbar');
+
+    const refreshButton = button('Actualiser', async () => {
+      await loadMyTasks(root);
+    });
+
     toolbar.append(
       element('strong', '', 'Mes tâches'),
-      button('Actualiser', () => loadMyTasks(root))
+      refreshButton
     );
 
-    const tasks = element('div');
+    const tasks = element('div', 'rp-workflow-tasks');
+    tasks.dataset.workflowTasks = 'true';
+
     panel.append(toolbar, message, tasks);
 
     const steps = element('div', 'rp-grid');
@@ -1962,11 +1971,13 @@
       ['07', 'Archivage', 'Les données validées sont conservées avec leur historique.']
     ].forEach(([number, title, description]) => {
       const card = element('article', 'rp-card');
+
       card.append(
         element('span', 'rp-badge', number),
         element('h4', '', title),
         element('p', '', description)
       );
+
       steps.appendChild(card);
     });
 
@@ -1976,12 +1987,29 @@
 
   async function loadMyTasks(root) {
     const panel = root.querySelector('[data-panel="workflow"]');
+
     if (!panel) return;
 
-    const target = panel.querySelector('.rp-grid');
+    const target = panel.querySelector('[data-workflow-tasks]');
     const message = panel.querySelector('.rp-message');
+    const refreshButton = panel.querySelector('.rp-toolbar .rp-button');
 
-    if (!target) return;
+    if (!target || !message) {
+      console.error('U-MEAL PRO : espace des tâches introuvable.');
+      return;
+    }
+
+    if (!getUserId()) {
+      showMessage(message, 'Utilisateur connecté introuvable.', true);
+      return;
+    }
+
+    if (refreshButton) {
+      refreshButton.disabled = true;
+      refreshButton.textContent = 'Actualisation…';
+    }
+
+    showMessage(message, 'Chargement de vos tâches…', false);
 
     try {
       const client = getClient();
@@ -1995,10 +2023,15 @@
 
       target.replaceChildren();
 
-      if (!data || !data.length) {
+      if (!Array.isArray(data) || data.length === 0) {
         target.appendChild(
-          emptyState('Aucune tâche', 'Aucune tâche de workflow ne vous est attribuée.')
+          emptyState(
+            'Aucune tâche',
+            'Aucune tâche de workflow ne vous est attribuée.'
+          )
         );
+
+        showMessage(message, 'Actualisation terminée. Aucune tâche disponible.', false);
         return;
       }
 
@@ -2007,64 +2040,129 @@
 
         card.append(
           element('span', 'rp-badge', statusLabel(task.status)),
-          element('h4', '', task.task_title || task.title || 'Tâche sans titre'),
-          element('p', '', task.task_description || task.description || 'Aucune description.'),
-          element('small', '', 'Échéance : ' + formatDate(task.due_date)),
+          element(
+            'h4',
+            '',
+            task.task_title || task.title || 'Tâche sans titre'
+          ),
+          element(
+            'p',
+            '',
+            task.task_description || task.description || 'Aucune description.'
+          ),
+          element(
+            'small',
+            '',
+            'Échéance : ' + formatDate(task.due_date)
+          ),
           document.createElement('br'),
-          element('small', '', 'Priorité : ' + (task.priority || 'Normale'))
+          element(
+            'small',
+            '',
+            'Priorité : ' + (task.priority || 'Normale')
+          )
         );
 
         const actions = element('div', 'rp-actions');
 
         if (['assigned', 'pending', 'returned'].includes(task.status)) {
-          actions.appendChild(button('Démarrer', () =>
-            processTask(task, 'start', root), 'primary'));
+          actions.appendChild(
+            button(
+              'Démarrer',
+              () => processTask(task, 'start', root),
+              'primary'
+            )
+          );
         }
 
         if (['in_progress', 'returned'].includes(task.status)) {
-          actions.appendChild(button('Transmettre', () =>
-            processTask(task, 'submit', root), 'primary'));
+          actions.appendChild(
+            button(
+              'Transmettre',
+              () => processTask(task, 'submit', root),
+              'primary'
+            )
+          );
         }
 
         if (['submitted', 'under_review'].includes(task.status)) {
           actions.append(
-            button('Valider', () => processTask(task, 'approve', root), 'primary'),
-            button('Retourner', () => processTask(task, 'return', root)),
-            button('Rejeter', () => processTask(task, 'reject', root), 'danger')
+            button(
+              'Valider',
+              () => processTask(task, 'approve', root),
+              'primary'
+            ),
+            button(
+              'Retourner',
+              () => processTask(task, 'return', root)
+            ),
+            button(
+              'Rejeter',
+              () => processTask(task, 'reject', root),
+              'danger'
+            )
           );
         }
 
-        card.appendChild(actions);
+        if (actions.children.length) {
+          card.appendChild(actions);
+        }
+
         target.appendChild(card);
       });
 
-      if (message) message.replaceChildren();
+      showMessage(
+        message,
+        data.length + ' tâche(s) chargée(s) avec succès.',
+        false
+      );
+
     } catch (error) {
-      showMessage(message, error.message || String(error), true);
+      target.replaceChildren();
+
+      showMessage(
+        message,
+        'Impossible de charger les tâches : ' +
+          (error.message || String(error)),
+        true
+      );
+
+      console.error('U-MEAL PRO — Chargement des tâches :', error);
+
+    } finally {
+      if (refreshButton) {
+        refreshButton.disabled = false;
+        refreshButton.textContent = 'Actualiser';
+      }
     }
   }
 
   async function processTask(task, workflowAction, root) {
     const labels = {
-      start: 'Démarrer',
-      submit: 'Transmettre',
-      approve: 'Valider',
-      return: 'Retourner pour correction',
-      reject: 'Rejeter'
+      start: 'Démarrage',
+      submit: 'Transmission',
+      approve: 'Validation',
+      return: 'Retour pour correction',
+      reject: 'Rejet'
     };
 
     let comment = null;
 
     if (['return', 'reject'].includes(workflowAction)) {
-      comment = window.prompt('Commentaire obligatoire :');
+      comment = window.prompt('Indique le motif de cette opération :');
+
       if (comment === null) return;
 
       if (!clean(comment)) {
         window.alert('Un commentaire est obligatoire.');
         return;
       }
-    } else if (workflowAction === 'submit' || workflowAction === 'approve') {
+    } else if (
+      workflowAction === 'submit' ||
+      workflowAction === 'approve'
+    ) {
       comment = window.prompt('Commentaire (facultatif) :');
+
       if (comment === null) return;
     }
 
@@ -2081,8 +2179,14 @@
       );
 
       await loadMyTasks(root);
+
     } catch (error) {
-      window.alert(error.message || String(error));
+      window.alert(
+        'Échec de l’opération : ' +
+        (error.message || String(error))
+      );
+
+      console.error('U-MEAL PRO — Traitement workflow :', error);
     }
   }
 
