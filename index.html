@@ -1,18 +1,13 @@
 
+
 <!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0, viewport-fit=cover"
-  >
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
   <meta name="theme-color" content="#356B35">
-  <meta
-    name="description"
-    content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage."
-  >
+  <meta name="description" content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.">
   <meta name="author" content="ONG AP2MD-DOUKÉ">
   <meta name="copyright" content="© 2026 AP2MD-DOUKÉ - Tous droits réservés.">
   <meta name="application-name" content="U-MEAL PRO">
@@ -30,7 +25,6 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
-
   <link rel="stylesheet" href="./style.css">
 
   <style>
@@ -153,12 +147,7 @@
 
 <body>
 
-  <div
-    id="app"
-    role="main"
-    aria-live="polite"
-    aria-busy="true"
-  >
+  <div id="app" role="main" aria-live="polite" aria-busy="true">
     <div class="initial-loading">
       <h2>U-MEAL PRO</h2>
       <p>Initialisation de la plateforme...</p>
@@ -194,12 +183,9 @@
     </p>
 
     <details class="umeal-about">
-      <summary>
-        À propos de U-MEAL PRO
-      </summary>
+      <summary>À propos de U-MEAL PRO</summary>
 
       <div class="umeal-about-content">
-
         <h3>Présentation de la plateforme</h3>
 
         <p>
@@ -217,77 +203,46 @@
           connaissances.
         </p>
 
-        <p>
-          <strong>Organisme concepteur et développeur :</strong>
-          ONG AP2MD-DOUKÉ.
-        </p>
-
-        <p>
-          <strong>Département :</strong>
-          Département informatique.
-        </p>
-
-        <p>
-          <strong>Coordination :</strong>
-          Réginald Koyakela (« Le Miséricordieux »).
-        </p>
+        <p><strong>Organisme concepteur et développeur :</strong> ONG AP2MD-DOUKÉ.</p>
+        <p><strong>Département :</strong> Département informatique.</p>
+        <p><strong>Coordination :</strong> Réginald Koyakela (« Le Miséricordieux »).</p>
 
         <p class="umeal-about-slogan">
           UN POUR TOUS – TOUS POUR UN
         </p>
 
-        <p>
-          © 2026 AP2MD-DOUKÉ – Tous droits réservés.
-        </p>
-
+        <p>© 2026 AP2MD-DOUKÉ – Tous droits réservés.</p>
       </div>
     </details>
 
   </footer>
 
   <noscript>
-    <div style="
-      max-width: 600px;
-      margin: 40px auto;
-      padding: 20px;
-      text-align: center;
-      font-family: Arial, sans-serif;
-      background: #FFFFFF;
-      border-radius: 12px;
-    ">
-      <h2 style="color: #356B35;">
-        U-MEAL PRO
-      </h2>
-
-      <p>
-        JavaScript doit être activé dans votre navigateur
-        pour utiliser cette plateforme.
-      </p>
+    <div style="max-width:600px;margin:40px auto;padding:20px;text-align:center;font-family:Arial,sans-serif;background:#FFFFFF;border-radius:12px;">
+      <h2 style="color:#356B35;">U-MEAL PRO</h2>
+      <p>JavaScript doit être activé dans votre navigateur pour utiliser cette plateforme.</p>
     </div>
   </noscript>
 
   <!-- 1. BIBLIOTHEQUE SUPABASE -->
-  <script
-    defer
-    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
-  ></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
   <!-- 2. REFERENTIELS -->
-  <script defer src="./seed.js"></script>
+  <script defer src="./seed.js?v=1.0.0"></script>
 
   <!-- 3. CONFIGURATION ET MOTEUR CENTRAL -->
-  <script defer src="./config.js"></script>
-  <script defer src="./core.js"></script>
+  <script defer src="./config.js?v=1.0.0"></script>
+  <script defer src="./core.js?v=7.3.1"></script>
 
   <!-- 4. INTERFACE ET PAGES PRINCIPALES -->
-  <script defer src="./ui.js"></script>
-  <script defer src="./pages.js"></script>
+  <script defer src="./ui.js?v=3.0.0"></script>
+  <script defer src="./pages.js?v=5.1.0"></script>
 
   <!-- 5. GESTION DES PROJETS -->
   <script defer src="./projets.js?v=2.1.0"></script>
 
   <!-- 6. TABLEAU DE BORD -->
-  <script defer src="./dashboard.js"></script>
+  <script defer src="./dashboard.js?v=1.0.0"></script>
 
   <!-- 7. CARTOGRAPHIE -->
   <script defer src="./cartography.js?v=2.3.0"></script>
@@ -302,7 +257,7 @@
   <script defer src="./controle.qualite.js?v=1.2.1"></script>
 
   <!-- 11. ADMINISTRATION -->
-  <script defer src="./administration.js"></script>
+  <script defer src="./administration.js?v=1.4.0"></script>
 
   <!-- 12. SAUVEGARDES -->
   <script defer src="./sauvegardes.js?v=1.0.0"></script>
@@ -323,11 +278,31 @@
   <script defer src="./validation.kobo.js?v=1.0.1"></script>
 
   <!-- 18. RESPONSABILITES ET ESPACE PERSONNEL -->
-  <script defer src="./responsabilites.js?v=1.9.4"></script>
+  <script defer src="./responsabilites.js?v=1.9.4-fix1"></script>
 
   <!-- 19. APPLICATION PRINCIPALE -->
-  <script defer src="./app.js?v=6.2"></script>
+  <script defer src="./app.js?v=6.2-fix1"></script>
+
+  <!-- 20. VERIFICATION DU CHARGEMENT DU MODULE -->
+  <script>
+    window.addEventListener('load', function () {
+      const module = window.UM &&
+                     window.UM.pages &&
+                     window.UM.pages.responsabilites;
+
+      if (!module || typeof module.render !== 'function') {
+        console.error(
+          '[U-MEAL PRO] Module responsabilités non chargé ou non enregistré.',
+          module
+        );
+      } else {
+        console.info(
+          '[U-MEAL PRO] Module responsabilités chargé :',
+          module.version
+        );
+      }
+    });
+  </script>
 
 </body>
 </html>
-
