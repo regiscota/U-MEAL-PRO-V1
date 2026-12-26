@@ -1,7 +1,7 @@
 /* =========================================================
    U-MEAL PRO
    MOTEUR CENTRAL
-   Version 7.3.0
+   Version 7.3.1
    SUPABASE AUTH + MULTI-ORGANISATIONS
    SUPABASE CRUD + INDEXEDDB CACHE
    ISOLATION DES DONNEES PAR ORGANISATION
@@ -10,6 +10,7 @@
    CORRECTION CHARGEMENT AUTOMATIQUE DU PROFIL
    MEDIATHEQUE OFFLINE + FILE D'ATTENTE DES MEDIAS
    MIGRATION INDEXEDDB NON DESTRUCTIVE
+   COMPATIBILITE CLIENT SUPABASE
    ========================================================= */
 
 (function () {
@@ -44,7 +45,7 @@
 
   const UM = window.UM = window.UM || {};
 
-  UM.VERSION = '7.3.0';
+  UM.VERSION = '7.3.1';
   UM.SEED = SEED;
 
   UM.STORES = [
@@ -75,13 +76,6 @@
   ];
 
   UM.DB_NAME = 'UMEAL_PRO_DATABASE';
-
-  /*
-   * Migration additive :
-   * version 1 existante -> version 2.
-   * Aucun magasin existant n'est supprimé.
-   */
-
   UM.DB_VERSION = 2;
 
   UM.CLOUD_STORES = [
@@ -139,13 +133,11 @@
 
   window.addEventListener('online', function () {
     UM.state.online = true;
-
     window.dispatchEvent(new CustomEvent('um:online'));
   });
 
   window.addEventListener('offline', function () {
     UM.state.online = false;
-
     window.dispatchEvent(new CustomEvent('um:offline'));
   });
 
@@ -313,7 +305,6 @@
 
   UM.filterOrganizationRecords = function (records, organizationId) {
     if (!Array.isArray(records)) return [];
-
     if (!organizationId) return [];
 
     return records.filter(function (record) {
@@ -324,7 +315,6 @@
   /* =====================================================
      4. CLIENT SUPABASE
      ===================================================== */
-   
 
   UM.getSupabase = function () {
     if (UM.state.supabase) {
@@ -350,6 +340,20 @@
     );
 
     return UM.state.supabase;
+  };
+
+  /*
+   * COMPATIBILITE AVEC LES MODULES U-MEAL PRO
+   *
+   * Certains modules utilisent UM.getClient().
+   * Le moteur central expose UM.getSupabase().
+   *
+   * Cette méthode retourne exactement la même instance.
+   * Aucun deuxième client Supabase n'est créé.
+   */
+
+  UM.getClient = function () {
+    return UM.getSupabase();
   };
 
   /* =====================================================
@@ -412,7 +416,6 @@
         };
 
         UM.state.db = db;
-
         resolve(db);
       };
 
@@ -430,10 +433,6 @@
       };
     });
   };
-
-  /*
-   * Vérification de disponibilité d'un magasin.
-   */
 
   UM.requireLocalStore = function (storeName) {
     if (!UM.state.db) {
@@ -454,10 +453,6 @@
 
     return UM.state.db;
   };
-
-  /*
-   * Lecture d'un enregistrement local.
-   */
 
   UM.getLocal = function (storeName, id) {
     return new Promise(function (resolve, reject) {
@@ -490,10 +485,6 @@
       }
     });
   };
-
-  /*
-   * Lecture de tous les enregistrements locaux.
-   */
 
   UM.allLocal = function (storeName) {
     return new Promise(function (resolve, reject) {
@@ -528,12 +519,6 @@
       }
     });
   };
-
-  /*
-   * Enregistrement local.
-   * Les objets Blob des médias sont enregistrés par
-   * saveMediaLocal(), sans passage par UM.clone().
-   */
 
   UM.saveLocal = function (storeName, record) {
     return new Promise(function (resolve, reject) {
@@ -581,10 +566,6 @@
     });
   };
 
-  /*
-   * Suppression locale d'un enregistrement.
-   */
-
   UM.removeLocal = function (storeName, id) {
     return new Promise(function (resolve, reject) {
       try {
@@ -626,15 +607,8 @@
   };
 
   /* =====================================================
-     FIN DES SECTIONS 4 ET 5
-     ===================================================== */
-  /* =====================================================
      6. MEDIATHEQUE - STOCKAGE LOCAL OFFLINE
      ===================================================== */
-
-  /*
-   * Vérification stricte d'un enregistrement média.
-   */
 
   UM.assertMediaOrganization = function (media, organizationId) {
     if (!media || typeof media !== 'object') {
@@ -662,15 +636,6 @@
     return true;
   };
 
-  /*
-   * Enregistrement d'un fichier local.
-   *
-   * Le Blob est stocké directement dans IndexedDB.
-   * Il ne passe jamais par UM.clone().
-   *
-   * Une tâche d'upload est créée dans la file d'attente.
-   */
-
   UM.saveMediaLocal = async function (file, metadata) {
     const organizationId = UM.requireOrganization();
 
@@ -689,7 +654,6 @@
     }
 
     const options = metadata || {};
-
     const category = options.category || 'documents';
 
     if (!UM.MEDIA_CATEGORIES.includes(category)) {
@@ -709,35 +673,24 @@
 
     const mediaRecord = {
       id: mediaId,
-
       organization_id: organizationId,
       orgId: organizationId,
-
       name: originalName,
       original_name: originalName,
-
       mime_type: file.type || 'application/octet-stream',
       size: file.size,
-
       category: category,
-
       blob: file,
-
       local_only: true,
       storage_path: null,
-
       sync_status: 'pending',
-
       created_at: now,
       updated_at: now,
-
       synced_at: null,
       last_error: null,
-
       uploaded_by: UM.state.user
         ? UM.state.user.id
         : null,
-
       description: options.description || '',
       tags: Array.isArray(options.tags)
         ? options.tags.slice()
@@ -746,22 +699,14 @@
 
     const queueRecord = {
       id: queueId,
-
       media_id: mediaId,
-
       organization_id: organizationId,
       orgId: organizationId,
-
       action: 'upload',
-
       status: 'pending',
-
       attempts: 0,
-
       last_error: null,
-
       storage_path: null,
-
       created_at: now,
       updated_at: now
     };
@@ -835,18 +780,12 @@
     });
   };
 
-  /*
-   * Récupération d'un média par son identifiant.
-   * Le Blob reste disponible pour la consultation offline.
-   */
-
   UM.getLocalMedia = async function (mediaId) {
     if (!mediaId) {
       throw new Error('Identifiant du fichier manquant.');
     }
 
     const organizationId = UM.requireOrganization();
-
     const media = await UM.getLocal('media', mediaId);
 
     if (!media) return null;
@@ -855,11 +794,6 @@
 
     return media;
   };
-
-  /*
-   * Liste des médias de l'organisation active.
-   * Une catégorie peut être précisée.
-   */
 
   UM.listLocalMedia = async function (category) {
     const organizationId = UM.requireOrganization();
@@ -884,14 +818,8 @@
       });
   };
 
-  /*
-   * Liste des tâches de synchronisation.
-   * Les tâches d'autres organisations sont exclues.
-   */
-
   UM.getMediaQueue = async function () {
     const organizationId = UM.requireOrganization();
-
     const tasks = await UM.allLocal('media_queue');
 
     return tasks
@@ -904,13 +832,8 @@
       });
   };
 
-  /*
-   * Mise en cours de synchronisation.
-   */
-
   UM.markMediaSyncing = async function (mediaId) {
     const organizationId = UM.requireOrganization();
-
     const media = await UM.getLocalMedia(mediaId);
 
     if (!media) {
@@ -977,13 +900,6 @@
       }
     });
   };
-
-  /*
-   * Confirmation d'un upload réussi.
-   *
-   * Le Blob est conservé localement pour permettre
-   * la consultation même sans Internet.
-   */
 
   UM.markMediaSynced = async function (mediaId, storagePath) {
     const organizationId = UM.requireOrganization();
@@ -1069,14 +985,8 @@
     });
   };
 
-  /*
-   * Enregistrement d'une erreur de synchronisation.
-   * Le fichier local n'est jamais supprimé.
-   */
-
   UM.markMediaError = async function (mediaId, error) {
     const organizationId = UM.requireOrganization();
-
     const media = await UM.getLocalMedia(mediaId);
 
     if (!media) {
@@ -1144,16 +1054,8 @@
     });
   };
 
-  /*
-   * Suppression locale d'un média.
-   *
-   * Les tâches de ce média sont également supprimées.
-   * La fonction ne supprime rien dans Supabase Storage.
-   */
-
   UM.removeMediaLocal = async function (mediaId) {
     const organizationId = UM.requireOrganization();
-
     const media = await UM.getLocalMedia(mediaId);
 
     if (!media) {
@@ -1210,21 +1112,14 @@
     });
   };
 
-  /*
-   * Tableau de bord de synchronisation des médias.
-   */
-
   UM.getMediaSyncStatus = async function () {
     const organizationId = UM.requireOrganization();
-
     const media = await UM.listLocalMedia();
     const queue = await UM.getMediaQueue();
 
     return {
       online: UM.isOnline(),
-
       organization: organizationId,
-
       total: media.length,
 
       pending: media.filter(function (item) {
@@ -1260,7 +1155,6 @@
      ===================================================== */
 
   const CLOUD_FIELDS = {
-
     projects: {
       name: 'name',
       code: 'code',
@@ -1351,7 +1245,6 @@
   };
 
   const CLOUD_ALIASES = {
-
     projects: {
       start_date: 'startDate',
       end_date: 'endDate',
@@ -1635,7 +1528,6 @@
 
       if (UM.CLOUD_STORES.includes(name) &&
           UM.state.online) {
-
         const client = UM.getSupabase();
 
         const result = await client
@@ -1652,7 +1544,6 @@
         if (!result.data) return null;
 
         const record = UM.fromCloud(name, result.data);
-
         await UM.saveLocal(name, record);
 
         return record;
@@ -1673,7 +1564,6 @@
         UM.state.user &&
         UM.state.organization &&
         UM.state.online) {
-
       const client = UM.getSupabase();
 
       const result = await client
@@ -1905,7 +1795,6 @@
 
   UM.createRecord = async function (name, record) {
     const data = UM.clone(record || {});
-
     data.id = data.id || UM.id();
 
     return UM.save(name, data);
@@ -2016,22 +1905,18 @@
 
   /* =====================================================
      12. CHARGEMENT DU PROFIL ET DES ORGANISATIONS
-     VERSION CORRIGEE 7.2.1
      ===================================================== */
 
   UM.loadProfile = async function (authUser) {
-
     UM.state.loadingProfile = true;
     UM.state.lastError = null;
 
     try {
-
       const client = UM.getSupabase();
 
       let authenticatedUser = authUser;
 
       if (!authenticatedUser || !authenticatedUser.id) {
-
         const authResult = await client.auth.getUser();
 
         if (authResult.error) {
@@ -2042,15 +1927,12 @@
           authResult.data && authResult.data.user
             ? authResult.data.user
             : null;
-
       }
 
       if (!authenticatedUser || !authenticatedUser.id) {
-
         throw new Error(
           'Utilisateur authentifié introuvable. Veuillez vous reconnecter.'
         );
-
       }
 
       const profileResult = await client
@@ -2078,7 +1960,6 @@
       let memberships = [];
 
       if (profile.global_role !== 'super_admin') {
-
         const membershipResult = await client
           .from('organization_members')
           .select('*')
@@ -2090,30 +1971,18 @@
         }
 
         memberships = membershipResult.data || [];
-
       }
 
       const user = {
-
         id: profile.id,
-
-        email:
-          authenticatedUser.email || '',
-
+        email: authenticatedUser.email || '',
         full_name:
           profile.full_name ||
           authenticatedUser.email ||
           '',
-
-        global_role:
-          profile.global_role || 'user',
-
-        active:
-          profile.active === true,
-
-        created_at:
-          authenticatedUser.created_at || null
-
+        global_role: profile.global_role || 'user',
+        active: profile.active === true,
+        created_at: authenticatedUser.created_at || null
       };
 
       UM.state.user = user;
@@ -2132,21 +2001,15 @@
       return user;
 
     } catch (error) {
-
       UM.state.lastError = UM.errorMessage(error);
-
       UM.clearUserState();
-
       UM.safeSessionRemove('UM_ACTIVE_ORGANIZATION');
 
       throw error;
 
     } finally {
-
       UM.state.loadingProfile = false;
-
     }
-
   };
 
   /* =====================================================
@@ -2220,7 +2083,6 @@
 
   UM.restoreSession = async function () {
     const client = UM.getSupabase();
-
     const result = await client.auth.getSession();
 
     if (result.error) {
@@ -2285,7 +2147,6 @@
 
   UM.can = function (permission, organizationId) {
     if (!UM.isAuthenticated()) return false;
-
     if (UM.isSuper()) return true;
 
     const targetId = organizationId ||
@@ -2384,7 +2245,6 @@
       }
 
       const memberships = membershipResult.data || [];
-
       UM.state.memberships = memberships;
 
       const organizationIds = memberships
@@ -2493,10 +2353,8 @@
       }
     });
 
-    if (payload.name !== undefined) {
-      if (!payload.name) {
-        throw new Error('Le nom de l’organisation est obligatoire.');
-      }
+    if (payload.name !== undefined && !payload.name) {
+      throw new Error('Le nom de l’organisation est obligatoire.');
     }
 
     if (payload.code !== undefined && payload.code === '') {
@@ -2524,7 +2382,6 @@
 
   UM.createOrg = async function (data) {
     const client = UM.requireSuperOnline();
-
     const payload = UM.prepareOrganizationPayload(data, false);
 
     if (!payload.name) {
@@ -2563,7 +2420,6 @@
     }
 
     const client = UM.requireSuperOnline();
-
     const payload = UM.prepareOrganizationPayload(changes, false);
 
     if (Object.keys(payload).length === 0) {
@@ -2835,7 +2691,6 @@
         );
 
         const unassigned = await UM.getUnassignedRecords(name);
-
         output.excluded_unassigned[name] = unassigned.length;
 
       } else {
@@ -3041,7 +2896,7 @@
 
   /* =====================================================
      FIN DU MOTEUR CENTRAL
-     VERSION 7.3.0
+     VERSION 7.3.1
      ===================================================== */
 
 })();
