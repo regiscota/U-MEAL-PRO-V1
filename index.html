@@ -279,7 +279,31 @@
 
   <!-- 18. RESPONSABILITES ET ESPACE PERSONNEL -->
   <script defer src="./responsabilites.js?v=1.9.4-fix1"></script>
+<script>
+window.addEventListener("load", function () {
+  const module = window.UM?.pages?.responsabilites;
 
+  const diagnostic = {
+    UM_charge: !!window.UM,
+    pages_disponible: !!window.UM?.pages,
+    module_responsabilites: !!module,
+    fonction_render: typeof module?.render,
+    scripts: [...document.scripts]
+      .map(s => s.src)
+      .filter(src => src.includes("responsabilites"))
+  };
+
+  console.log("DIAGNOSTIC U-MEAL :", diagnostic);
+
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    '<pre id="umeal-diagnostic" style="position:fixed;z-index:99999;bottom:10px;left:10px;right:10px;background:#fff;color:#111;padding:15px;border:2px solid #356B35;max-height:45vh;overflow:auto;white-space:pre-wrap"></pre>'
+  );
+
+  document.getElementById("umeal-diagnostic").textContent =
+    JSON.stringify(diagnostic, null, 2);
+});
+</script>
   <!-- 19. APPLICATION PRINCIPALE -->
   <script defer src="./app.js?v=6.2-fix1"></script>
 
