@@ -324,197 +324,141 @@
   /* =====================================================
      4. CLIENT SUPABASE
      ===================================================== */
+async function handleSignedDownload(filePath) {
+  const client = getSupabaseClient();
+  const orgId = resolveOrgId();
 
-  UM.getSupabase = function () {
-    if (!UM.state.supabase) {
-      UM.state.supabase = window.supabase.createClient(
-        CONFIG.SUPABASE_URL,
-        CONFIG.SUPABASE_ANON_KEY,
-        {
-          auth: {
-            persistSession: true,
-            autoRefreshToken: true,
-            detectSessionInUrl: true,
-            storage: window.localStorage
-          }
-        }
+  if (!client) {
+    notify('Client Supabase indisponible.', 'error');
+    return;
+  }
+
+  if (!isValidUuid(orgId)) {
+    notify('Organisation active invalide.', 'error');
+    return;
+  }
+
+  if (!isOnline()) {
+    notify(
+      'Le téléchargement nécessite une connexion Internet.',
+      'error'
+    );
+    return;
+  }
+
+  // Vérification stricte du chemin.
+  if (
+    typeof filePath !== 'string' ||
+    !filePath.trim() ||
+    filePath.length > 512 ||
+    filePath.startsWith('/') ||
+    filePath.includes('\\') ||
+    /[\u0000-\u001F\u007F]/.test(filePath)
+  ) {
+    notify('Chemin du document invalide.', 'error');
+    return;
+  }
+
+  const segments = filePath.split('/');
+
+  if (
+    segments.some(
+      segment =>
+        !segment ||
+        segment === '.' ||
+        segment === '..'
+    )
+  ) {
+    notify('Chemin du document non autorisé.', 'error');
+    return;
+  }
+
+  // Le fichier doit appartenir à l'organisation active.
+  if (!filePath.startsWith(`${orgId}/`)) {
+    notify(
+      'Accès refusé : ce document ne correspond pas à l’organisation active.',
+      'error'
+    );
+    return;
+  }
+
+  // Le document doit exister dans les données chargées.
+  const documentRecord = state.data.documents.find(
+    item =>
+      item.file_path === filePath &&
+      item.organization_id === orgId
+  );
+
+  if (!documentRecord) {
+    notify(
+      'Document introuvable dans les données de cette organisation.',
+      'error'
+    );
+    return;
+  }
+
+  // Vérification de la mission associée.
+  if (
+    !isValidUuid(documentRecord.mission_id) ||
+    !state.data.missions.some(
+      mission => mission.id === documentRecord.mission_id
+    )
+  ) {
+    notify(
+      'La mission associée au document est invalide.',
+      'error'
+    );
+    return;
+  }
+
+  const requestedOrgId = orgId;
+
+  try {
+    const { data, error } = await client.storage
+      .from(STORAGE_BUCKET)
+      .createSignedUrl(filePath, 120);
+
+    // Empêche une ouverture après changement d'organisation.
+    if (resolveOrgId() !== requestedOrgId) {
+      notify(
+        'L’organisation a changé. Téléchargement annulé.',
+        'error'
+      );
+      return;
+    }
+
+    if (
+      error ||
+      !data ||
+      typeof data.signedUrl !== 'string' ||
+      !data.signedUrl
+    ) {
+      throw new Error(
+        error?.message ||
+        'Impossible de générer l’URL sécurisée du document.'
       );
     }
 
-    return UM.state.supabase;
-  };
+    const link = document.createElement('a');
 
-  /* =====================================================
-     5. BASE LOCALE INDEXEDDB
-     ===================================================== */
+    link.href = data.signedUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
 
-  UM.openDB = function () {
-    return new Promise(function (resolve, reject) {
-      if (!window.indexedDB) {
-        reject(new Error('IndexedDB n’est pas disponible sur cet appareil.'));
-        return;
-      }
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
 
-      const request = indexedDB.open(
-        UM.DB_NAME,
-        UM.DB_VERSION
-      );
+  } catch (error) {
+    console.error(
+      '[responsabilites] Erreur téléchargement :',
+      error
+    );
 
-      request.onupgradeneeded = function (event) {
-        const db = event.target.result;
-
-        /*
-         * Migration non destructive.
-         * Les magasins existants sont conservés.
-         */
-
-        UM.STORES.forEach(function (name) {
-          if (!db.objectStoreNames.contains(name)) {
-            db.createObjectStore(name, {
-              keyPath: 'id'
-            });
-          }
-        });
-      };
-
-      request.onsuccess = function () {
-        UM.state.db = request.result;
-
-        UM.state.db.onversionchange = function () {
-          UM.state.db.close();
-          UM.state.db = null;
-        };
-
-        resolve(UM.state.db);
-      };
-
-      request.onerror = function () {
-        reject(
-          request.error ||
-          new Error('Impossible d’ouvrir la base locale.')
-        );
-      };
-
-      request.onblocked = function () {
-        reject(
-          new Error('La base locale est bloquée par un autre onglet. Fermez les autres onglets U-MEAL PRO puis réessayez.')
-        );
-      };
-    });
-  };
-
-  UM.store = function (name, mode) {
-    if (!UM.state.db) {
-      throw new Error('La base locale n’est pas initialisée.');
-    }
-
-    if (!UM.STORES.includes(name)) {
-      throw new Error('Magasin IndexedDB inconnu : ' + name);
-    }
-
-    return UM.state.db.transaction(
-      name,
-      mode || 'readonly'
-    ).objectStore(name);
-  };
-
-  UM.getLocal = function (name, id) {
-    return new Promise(function (resolve, reject) {
-      let request;
-
-      try {
-        request = UM.store(name).get(id);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-
-      request.onsuccess = function () {
-        resolve(request.result || null);
-      };
-
-      request.onerror = function () {
-        reject(request.error);
-      };
-    });
-  };
-
-  UM.allLocal = function (name) {
-    return new Promise(function (resolve, reject) {
-      let request;
-
-      try {
-        request = UM.store(name).getAll();
-      } catch (error) {
-        reject(error);
-        return;
-      }
-
-      request.onsuccess = function () {
-        resolve(request.result || []);
-      };
-
-      request.onerror = function () {
-        reject(request.error);
-      };
-    });
-  };
-
-  UM.saveLocal = function (name, record) {
-    return new Promise(function (resolve, reject) {
-      if (!record || typeof record !== 'object') {
-        reject(new Error('Enregistrement invalide.'));
-        return;
-      }
-
-      const data = UM.clone(record);
-
-      if (!data.id) {
-        data.id = UM.id();
-      }
-
-      data.updated_at = data.updated_at || UM.now();
-
-      let request;
-
-      try {
-        request = UM.store(name, 'readwrite').put(data);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-
-      request.onsuccess = function () {
-        resolve(data);
-      };
-
-      request.onerror = function () {
-        reject(request.error);
-      };
-    });
-  };
-
-  UM.removeLocal = function (name, id) {
-    return new Promise(function (resolve, reject) {
-      let request;
-
-      try {
-        request = UM.store(name, 'readwrite').delete(id);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-
-      request.onsuccess = function () {
-        resolve(true);
-      };
-
-      request.onerror = function () {
-        reject(request.error);
-      };
-    });
-  };
-
+    notify(
+      error.message || 'Erreur lors du téléchargement.',
+      'error'
+    );
   /* =====================================================
      6. MEDIATHEQUE - STOCKAGE LOCAL OFFLINE
      ===================================================== */
