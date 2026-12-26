@@ -3260,5 +3260,112 @@
   console.info(
     `U-MEAL PRO : module Responsabilités v${MODULE_VERSION} chargé.`
   );
+  
+/* ============================================================
+   U-MEAL PRO — RESPONSABILITÉS ET MISSIONS
+   CORRECTION AFFICHAGE DES NOMS DES MEMBRES
+   VERSION 1.9.3
+   ============================================================ */
 
+async function enrichOrgMembersWithProfiles() {
+  try {
+    const members = Array.isArray(state.data.orgMembers)
+      ? state.data.orgMembers
+      : [];
+
+    state.data.memberProfiles = [];
+
+    if (!members.length) return [];
+
+    const memberIds = [
+      ...new Set(members.map(m => m.user_id).filter(Boolean))
+    ];
+
+    if (!memberIds.length) return [];
+
+    const { data, error } = await client
+      .from('profiles')
+      .select('id, full_name')
+      .in('id', memberIds);
+
+    if (error) {
+      console.warn('[Responsabilités] Profils non chargés :', error.message);
+      return members;
+    }
+
+    const profiles = Array.isArray(data) ? data : [];
+    state.data.memberProfiles = profiles;
+
+    const profileMap = new Map(
+      profiles.map(p => [
+        String(p.id),
+        String(p.full_name || '').trim()
+      ])
+    );
+
+    state.data.orgMembers = members.map(member => ({
+      ...member,
+      full_name:
+        profileMap.get(String(member.user_id)) ||
+        String(member.full_name || '').trim()
+    }));
+
+    return state.data.orgMembers;
+
+  } catch (error) {
+    console.warn('[Responsabilités] Erreur profils :', error);
+    return state.data.orgMembers || [];
+  }
+}
+
+function getMemberName(userId) {
+  if (!userId) return 'Non attribué';
+
+  const members = Array.isArray(state.data.orgMembers)
+    ? state.data.orgMembers
+    : [];
+
+  const member = members.find(
+    m => String(m.user_id) === String(userId)
+  );
+
+  if (member && member.full_name) {
+    return member.full_name;
+  }
+
+  const profiles = Array.isArray(state.data.memberProfiles)
+    ? state.data.memberProfiles
+    : [];
+
+  const profile = profiles.find(
+    p => String(p.id) === String(userId)
+  );
+
+  if (profile && profile.full_name) {
+    return profile.full_name;
+  }
+
+  return userId;
+}
+
+function renderMemberOptions(selectedUserId = '') {
+  const members = Array.isArray(state.data.orgMembers)
+    ? state.data.orgMembers
+    : [];
+
+  return members
+    .filter(member => member.active !== false)
+    .map(member => {
+      const id = String(member.user_id || '');
+      const selected =
+        id === String(selectedUserId) ? 'selected' : '';
+
+      return `
+        <option value="${escapeHtml(id)}" ${selected}>
+          ${escapeHtml(getMemberName(id))}
+        </option>
+      `;
+    })
+    .join('');
+}
 })();
