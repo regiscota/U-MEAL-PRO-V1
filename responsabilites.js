@@ -3,28 +3,27 @@
  * U-MEAL PRO V1
  * MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.0
- * Compatible : super-api v1.9.0
+ * VERSION : 1.9.1
+ * Compatible : core.js v7.3.0 / super-api v1.9.0
  * Storage : umeal-media (bucket privé)
  *
- * CORRECTIONS :
- * - Noms des paramètres alignés sur super-api v1.9.0
- * - Statuts des missions alignés sur le backend
- * - Affectations : assignment_role
- * - Activités : completion_rate et paramètres attendus
- * - Actions correctives : action_title
- * - Documents : document_type et file_path
- * - Contrôle des réponses success / error
- * - Suppression des fichiers Storage orphelins
- * - Téléchargement par URL signée
- * - Isolation par organisation
- * - Cache local en lecture seule hors connexion
+ * CORRECTIONS v1.9.1 :
+ * - Détection correcte de l'organisation via l'API officielle du core
+ * - Compatibilité UM.organization(), UM.state.organization
+ *   et UM.getOrganizationContext()
+ * - Récupération fiable de l'utilisateur connecté
+ * - Rechargement automatique au changement d'organisation
+ * - Isolation stricte des données entre organisations
+ * - Nettoyage des données si aucune organisation active
+ * - Protection des opérations Supabase
+ * - Conservation du cache local en lecture seule hors connexion
+ * - Paramètres alignés sur super-api v1.9.0
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.0';
+  const MODULE_VERSION = '1.9.1';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -155,6 +154,20 @@
   const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+  const DATA_ARRAY_KEYS = [
+    'projects',
+    'missions',
+    'assignments',
+    'activities',
+    'reports',
+    'actionItems',
+    'documents',
+    'history',
+    'inbox',
+    'workflowHistory',
+    'orgMembers'
+  ];
+
   const state = {
     tab: 'dashboard',
     loading: false,
@@ -172,6 +185,7 @@
     data: {
       user: null,
       orgId: null,
+      organization: null,
       projects: [],
       missions: [],
       assignments: [],
@@ -187,6 +201,8 @@
   };
 
   let rootContainer = null;
+  let organizationListenerBound = false;
+  let currentRenderToken = 0;
 
   /* =========================================================================
      1. UTILITAIRES
@@ -266,61 +282,217 @@
     if (!um) return null;
 
     if (typeof um.getClient === 'function') {
-      return um.getClient();
+      try {
+        const client = um.getClient();
+        if (client) return client;
+      } catch (error) {
+        console.warn('[responsabilites] getClient :', error);
+      }
     }
 
     if (typeof um.client === 'function') {
-      return um.client();
+      try {
+        const client = um.client();
+        if (client) return client;
+      } catch (error) {
+        console.warn('[responsabilites] client :', error);
+      }
     }
 
-    return um.supabase || um.client || null;
+    return um.supabase || (
+      um.client && typeof um.client.from === 'function'
+        ? um.client
+        : null
+    );
   }
 
-  function resolveUser() {
+  /*
+   * CORRECTION PRINCIPALE :
+   * Le core.js v7.3.0 expose notamment :
+   * - UM.organization()
+   * - UM.state.organization
+   * - UM.getOrganizationContext()
+   * - UM.organizations()
+   * - UM.requireOrganization()
+   *
+   * Le module ne doit donc pas dépendre de UM.orgId(),
+   * UM.getOrganizationId() ou UM.org.
+   */
+
+  function resolveOrganization() {
     const um = getUM();
 
-    if (um && typeof um.user === 'function') {
-      const user = um.user();
+    if (!um) return null;
 
-      if (user && (user.id || user.user_id)) {
-        return {
-          id: user.id || user.user_id,
-          email: user.email || '',
-          name:
-            user.full_name ||
-            user.name ||
-            user.email ||
-            'Utilisateur'
-        };
+    let organization = null;
+
+    // 1. API officielle du core.
+    if (typeof um.organization === 'function') {
+      try {
+        organization = um.organization();
+      } catch (error) {
+        console.warn(
+          '[responsabilites] UM.organization() :',
+          error
+        );
+      }
+    }
+
+    // 2. État central du core.
+    if (
+      !organization &&
+      um.state &&
+      um.state.organization
+    ) {
+      organization = um.state.organization;
+    }
+
+    // 3. Contexte complet du core.
+    if (
+      !organization &&
+      typeof um.getOrganizationContext === 'function'
+    ) {
+      try {
+        const context = um.getOrganizationContext();
+
+        if (context && context.organization) {
+          organization = context.organization;
+        }
+      } catch (error) {
+        console.warn(
+          '[responsabilites] Contexte organisation :',
+          error
+        );
+      }
+    }
+
+    if (!organization) return null;
+
+    // Certains contextes peuvent fournir directement un identifiant.
+    if (typeof organization === 'string') {
+      return {
+        id: organization,
+        name: organization
+      };
+    }
+
+    const id =
+      organization.id ||
+      organization.organization_id ||
+      organization.org_id ||
+      null;
+
+    if (!id) return null;
+
+    return Object.assign({}, organization, { id });
+  }
+
+  function resolveOrgId() {
+    const organization = resolveOrganization();
+
+    if (organization && organization.id) {
+      return organization.id;
+    }
+
+    // Dernier recours : méthode de validation du core.
+    const um = getUM();
+
+    if (um && typeof um.requireOrganization === 'function') {
+      try {
+        const id = um.requireOrganization();
+
+        if (typeof id === 'string' && id) {
+          return id;
+        }
+      } catch (_) {
+        // L'absence d'organisation est gérée par le module.
       }
     }
 
     return null;
   }
 
-  function resolveOrgId() {
+  function resolveUser() {
     const um = getUM();
 
     if (!um) return null;
 
-    if (typeof um.orgId === 'function') {
-      return um.orgId();
+    let user = null;
+
+    // Priorité à l'état central du core v7.3.0.
+    if (um.state && um.state.user) {
+      user = um.state.user;
     }
 
-    if (typeof um.getOrganizationId === 'function') {
-      return um.getOrganizationId();
+    // Compatibilité avec les versions exposant UM.user().
+    if (!user && typeof um.user === 'function') {
+      try {
+        user = um.user();
+      } catch (error) {
+        console.warn('[responsabilites] Lecture utilisateur :', error);
+      }
     }
 
-    if (um.org && (um.org.id || um.org.organization_id)) {
-      return um.org.id || um.org.organization_id;
+    if (!user) return null;
+
+    const id = user.id || user.user_id || null;
+
+    if (!id) return null;
+
+    return {
+      id,
+      email: user.email || '',
+      name:
+        user.full_name ||
+        user.name ||
+        user.email ||
+        'Utilisateur',
+      global_role:
+        user.global_role ||
+        user.profile?.global_role ||
+        ''
+    };
+  }
+
+  function getOrganizationContext() {
+    const um = getUM();
+
+    if (
+      um &&
+      typeof um.getOrganizationContext === 'function'
+    ) {
+      try {
+        return um.getOrganizationContext() || {};
+      } catch (_) {}
     }
 
-    return um.organizationId || um.activeOrgId || null;
+    return {
+      user: um && um.state ? um.state.user : null,
+      organization: resolveOrganization(),
+      organizations:
+        um && typeof um.organizations === 'function'
+          ? um.organizations()
+          : [],
+      authenticated: !!resolveUser(),
+      online: isOnline()
+    };
   }
 
   function isOnline() {
     return typeof navigator === 'undefined' ||
       navigator.onLine !== false;
+  }
+
+  function clearOrganizationData() {
+    DATA_ARRAY_KEYS.forEach((key) => {
+      state.data[key] = [];
+    });
+
+    state.data.orgId = null;
+    state.data.organization = null;
+    state.selectedMissionId = null;
+    state.cacheMeta.fromCache = false;
+    state.cacheMeta.syncedAt = null;
   }
 
   function notify(message, type) {
@@ -335,7 +507,11 @@
       try {
         um.notify(message, type || 'info');
       } catch (_) {}
-    } else if (um && um.ui && typeof um.ui.toast === 'function') {
+    } else if (
+      um &&
+      um.ui &&
+      typeof um.ui.toast === 'function'
+    ) {
       try {
         um.ui.toast(message, type || 'info');
       } catch (_) {}
@@ -345,7 +521,9 @@
   }
 
   function getMission(id) {
-    return state.data.missions.find((mission) => mission.id === id) || null;
+    return state.data.missions.find(
+      (mission) => mission.id === id
+    ) || null;
   }
 
   function getSelectedMission() {
@@ -359,30 +537,23 @@
 
   function isOrganizationAdmin() {
     const um = getUM();
+    const user = resolveUser();
 
-    if (!um) return false;
+    if (!um || !user) return false;
 
-    let user = null;
-
-    if (typeof um.user === 'function') {
-      user = um.user();
+    if (user.global_role === 'super_admin') {
+      return true;
     }
 
-    if (!user) return false;
+    const member = state.data.orgMembers.find((item) =>
+      (item.user_id || item.id) === user.id
+    );
 
-    const globalRole =
-      user.global_role ||
-      user.profile?.global_role ||
-      '';
-
-    const membershipRole =
-      user.organization_role ||
-      user.membership_role ||
-      user.membership?.role ||
-      '';
-
-    return globalRole === 'super_admin' ||
-      membershipRole === 'org_admin';
+    return !!(
+      member &&
+      member.role === 'org_admin' &&
+      member.active !== false
+    );
   }
 
   /* =========================================================================
@@ -399,27 +570,23 @@
     try {
       const payload = {
         savedAt: new Date().toISOString(),
-        data: {
-          projects: state.data.projects,
-          missions: state.data.missions,
-          assignments: state.data.assignments,
-          activities: state.data.activities,
-          reports: state.data.reports,
-          actionItems: state.data.actionItems,
-          documents: state.data.documents,
-          history: state.data.history,
-          inbox: state.data.inbox,
-          workflowHistory: state.data.workflowHistory,
-          orgMembers: state.data.orgMembers
-        }
+        organizationId: orgId,
+        data: {}
       };
+
+      DATA_ARRAY_KEYS.forEach((key) => {
+        payload.data[key] = state.data[key];
+      });
 
       sessionStorage.setItem(
         cacheKey(orgId),
         JSON.stringify(payload)
       );
     } catch (error) {
-      console.warn('[responsabilites] Cache local indisponible.', error);
+      console.warn(
+        '[responsabilites] Cache local indisponible.',
+        error
+      );
     }
   }
 
@@ -435,9 +602,21 @@
 
       const parsed = JSON.parse(raw);
 
-      if (!parsed || !parsed.data) return false;
+      if (
+        !parsed ||
+        !parsed.data ||
+        parsed.organizationId !== orgId
+      ) {
+        return false;
+      }
 
-      Object.assign(state.data, parsed.data);
+      // On remplace toutes les données, sans conserver
+      // des données provenant d'une autre organisation.
+      DATA_ARRAY_KEYS.forEach((key) => {
+        state.data[key] = Array.isArray(parsed.data[key])
+          ? parsed.data[key]
+          : [];
+      });
 
       state.cacheMeta.fromCache = true;
       state.cacheMeta.syncedAt = parsed.savedAt || null;
@@ -450,7 +629,8 @@
       }
 
       return true;
-    } catch (_) {
+    } catch (error) {
+      console.warn('[responsabilites] Cache illisible :', error);
       return false;
     }
   }
@@ -472,11 +652,11 @@
       );
     }
 
-    const orgId = resolveOrgId() || state.data.orgId;
+    const orgId = resolveOrgId();
 
     if (!isValidUuid(orgId)) {
       throw new Error(
-        'Aucune organisation active valide n’est sélectionnée.'
+        'Aucune organisation active valide. Sélectionnez votre organisation dans U-MEAL PRO.'
       );
     }
 
@@ -598,18 +778,43 @@
 
   async function loadAllData(silent) {
     const client = getSupabaseClient();
-    const orgId = resolveOrgId();
+    const organization = resolveOrganization();
+    const orgId = organization ? organization.id : resolveOrgId();
 
-    state.data.orgId = orgId;
     state.data.user = resolveUser();
 
-    if (!orgId) {
+    // Aucune organisation : aucune donnée d'une ancienne organisation
+    // ne doit rester visible.
+    if (!isValidUuid(orgId)) {
+      clearOrganizationData();
       state.loading = false;
-      state.data.projects = [];
-      state.data.missions = [];
+
+      if (orgId) {
+        state.error =
+          'L’organisation active détectée possède un identifiant invalide.';
+      }
+
       rerender();
       return;
     }
+
+    // Si l'organisation change, on vide immédiatement les données
+    // précédentes avant de charger les nouvelles.
+    if (
+      state.data.orgId &&
+      state.data.orgId !== orgId
+    ) {
+      DATA_ARRAY_KEYS.forEach((key) => {
+        state.data[key] = [];
+      });
+
+      state.selectedMissionId = null;
+      state.cacheMeta.fromCache = false;
+      state.cacheMeta.syncedAt = null;
+    }
+
+    state.data.orgId = orgId;
+    state.data.organization = organization || null;
 
     if (!silent) {
       state.loading = true;
@@ -618,9 +823,26 @@
     state.error = null;
     rerender();
 
+    const renderToken = ++currentRenderToken;
+
     try {
+      if (!isOnline()) {
+        if (!loadLocalCache(orgId)) {
+          throw new Error(
+            'Hors connexion et aucun cache local disponible pour cette organisation.'
+          );
+        }
+
+        return;
+      }
+
       if (!client) {
-        loadLocalCache(orgId);
+        if (!loadLocalCache(orgId)) {
+          throw new Error(
+            'Client Supabase indisponible et aucun cache local disponible.'
+          );
+        }
+
         return;
       }
 
@@ -650,6 +872,12 @@
         safeSelect(client, 'organization_members', orgId, null)
       ]);
 
+      // Une autre organisation a pu être sélectionnée pendant le chargement.
+      if (renderToken !== currentRenderToken) return;
+
+      // Vérification supplémentaire de l'organisation active.
+      if (resolveOrgId() !== orgId) return;
+
       state.data.projects = projects;
       state.data.missions = missions;
       state.data.assignments = assignments;
@@ -664,7 +892,9 @@
 
       if (
         state.selectedMissionId &&
-        !missions.some((mission) => mission.id === state.selectedMissionId)
+        !missions.some(
+          (mission) => mission.id === state.selectedMissionId
+        )
       ) {
         state.selectedMissionId = null;
       }
@@ -678,6 +908,8 @@
 
       saveLocalCache(orgId);
     } catch (error) {
+      if (renderToken !== currentRenderToken) return;
+
       const hadCache = loadLocalCache(orgId);
 
       state.error =
@@ -688,8 +920,10 @@
           ? ' (Affichage du cache local en lecture seule.)'
           : '');
     } finally {
-      state.loading = false;
-      rerender();
+      if (renderToken === currentRenderToken) {
+        state.loading = false;
+        rerender();
+      }
     }
   }
 
@@ -819,7 +1053,8 @@
 
     const missionId = state.selectedMissionId;
     const userId = clean(fd.get('user_id'));
-    const assignmentRole = clean(fd.get('assignment_role')) || 'member';
+    const assignmentRole =
+      clean(fd.get('assignment_role')) || 'member';
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -881,7 +1116,6 @@
     const missionId = state.selectedMissionId;
     const title = clean(fd.get('title'));
     const assignedTo = clean(fd.get('assigned_to'));
-    const dueDate = clean(fd.get('due_date'));
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -908,7 +1142,7 @@
       deliverable: clean(fd.get('deliverable')) || null,
       assigned_to: assignedTo || null,
       start_date: clean(fd.get('start_date')) || null,
-      due_date: dueDate || null,
+      due_date: clean(fd.get('due_date')) || null,
       priority: clean(fd.get('priority')) || 'normal'
     };
 
@@ -921,7 +1155,6 @@
 
   async function handleActivityUpdate(form) {
     const fd = new FormData(form);
-
     const activityId = clean(fd.get('activity_id'));
 
     if (!isValidUuid(activityId)) {
@@ -929,14 +1162,26 @@
       return;
     }
 
-    const completionRate = Number(fd.get('completion_rate') || 0);
+    const completionRate = Number(
+      fd.get('completion_rate') || 0
+    );
 
     if (
       !Number.isFinite(completionRate) ||
       completionRate < 0 ||
       completionRate > 100
     ) {
-      notify('Le taux d’avancement doit être compris entre 0 et 100.', 'error');
+      notify(
+        'Le taux d’avancement doit être compris entre 0 et 100.',
+        'error'
+      );
+      return;
+    }
+
+    const status = clean(fd.get('status'));
+
+    if (!ACTIVITY_STATUSES.some(([value]) => value === status)) {
+      notify('Statut d’activité invalide.', 'error');
       return;
     }
 
@@ -945,7 +1190,7 @@
       () => invokeSuperApi({
         action: 'mission_activity_update',
         activity_id: activityId,
-        status: clean(fd.get('status')),
+        status,
         completion_rate: completionRate,
         difficulties: clean(fd.get('difficulties')) || null,
         recommendations: clean(fd.get('recommendations')) || null
@@ -992,11 +1237,15 @@
       mission_id: missionId,
       report_id: reportId || null,
       title,
-      executive_summary: clean(fd.get('executive_summary')) || null,
-      activities_completed: clean(fd.get('activities_completed')) || null,
-      results_obtained: clean(fd.get('results_obtained')) || null,
+      executive_summary:
+        clean(fd.get('executive_summary')) || null,
+      activities_completed:
+        clean(fd.get('activities_completed')) || null,
+      results_obtained:
+        clean(fd.get('results_obtained')) || null,
       difficulties: clean(fd.get('difficulties')) || null,
-      recommendations: clean(fd.get('recommendations')) || null,
+      recommendations:
+        clean(fd.get('recommendations')) || null,
       conclusion: clean(fd.get('conclusion')) || null,
       status
     };
@@ -1070,7 +1319,10 @@
     }
 
     if (!title) {
-      notify('Le titre de l’action corrective est obligatoire.', 'error');
+      notify(
+        'Le titre de l’action corrective est obligatoire.',
+        'error'
+      );
       return;
     }
 
@@ -1123,12 +1375,13 @@
 
   async function handleDocumentUpload(form) {
     const client = getSupabaseClient();
-    const orgId = resolveOrgId() || state.data.orgId;
+    const orgId = resolveOrgId();
     const missionId = state.selectedMissionId;
     const fd = new FormData(form);
 
     const file = fd.get('file');
-    const documentType = clean(fd.get('document_type')) || 'other';
+    const documentType =
+      clean(fd.get('document_type')) || 'other';
 
     if (!client || !client.storage) {
       notify('Stockage Supabase indisponible.', 'error');
@@ -1194,11 +1447,20 @@
             file_path: filePath,
             file_size: file.size,
             mime_type: file.type || null,
-            description: clean(fd.get('description')) || null
+            description:
+              clean(fd.get('description')) || null
           });
         } catch (metadataError) {
           try {
-            await bucket.remove([filePath]);
+            const { error: removeError } =
+              await bucket.remove([filePath]);
+
+            if (removeError) {
+              console.error(
+                '[responsabilites] Suppression du fichier orphelin impossible :',
+                removeError
+              );
+            }
           } catch (removeError) {
             console.error(
               '[responsabilites] Suppression du fichier orphelin impossible :',
@@ -1221,34 +1483,50 @@
       return;
     }
 
-    await runBusy(
-      'document_download',
-      async () => {
-        const { data, error } = await client.storage
-          .from(STORAGE_BUCKET)
-          .createSignedUrl(filePath, 120);
+    if (!isOnline()) {
+      notify(
+        'Le téléchargement nécessite une connexion Internet.',
+        'error'
+      );
+      return;
+    }
 
-        if (error || !data || !data.signedUrl) {
-          throw new Error(
-            (error && error.message) ||
-            'Impossible de générer l’URL signée.'
-          );
-        }
+    try {
+      const { data, error } = await client.storage
+        .from(STORAGE_BUCKET)
+        .createSignedUrl(filePath, 120);
 
-        const link = document.createElement('a');
-        link.href = data.signedUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.click();
+      if (error || !data || !data.signedUrl) {
+        throw new Error(
+          (error && error.message) ||
+          'Impossible de générer l’URL signée.'
+        );
       }
-    );
+
+      const link = document.createElement('a');
+      link.href = data.signedUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      notify(
+        error.message || 'Erreur lors du téléchargement.',
+        'error'
+      );
+    }
   }
 
   /* =========================================================================
      11. WORKFLOW
      ========================================================================= */
 
-  async function handleWorkflowProcess(taskId, workflowAction, comment) {
+  async function handleWorkflowProcess(
+    taskId,
+    workflowAction,
+    comment
+  ) {
     if (!isValidUuid(taskId)) {
       notify('Identifiant de tâche invalide.', 'error');
       return;
@@ -1300,7 +1578,11 @@
       ? Math.round(
           activities.reduce(
             (sum, activity) =>
-              sum + Number(activity.completion_rate || 0),
+              sum + Number(
+                activity.completion_rate ??
+                activity.progress ??
+                0
+              ),
             0
           ) / activities.length
         )
@@ -1308,9 +1590,15 @@
 
     return {
       totalMissions: missions.length,
-      planned: missions.filter((x) => x.status === 'planned').length,
-      inProgress: missions.filter((x) => x.status === 'ongoing').length,
-      completed: missions.filter((x) => x.status === 'completed').length,
+      planned: missions.filter(
+        (x) => x.status === 'planned'
+      ).length,
+      inProgress: missions.filter(
+        (x) => x.status === 'ongoing'
+      ).length,
+      completed: missions.filter(
+        (x) => x.status === 'completed'
+      ).length,
       closedOrHold: missions.filter(
         (x) =>
           x.status === 'cancelled' ||
@@ -1998,41 +2286,12 @@
             </select>
           </div>
 
-          <textarea
-            name="executive_summary"
-            rows="3"
-            placeholder="Résumé exécutif"
-          ></textarea>
-
-          <textarea
-            name="activities_completed"
-            rows="3"
-            placeholder="Activités réalisées"
-          ></textarea>
-
-          <textarea
-            name="results_obtained"
-            rows="3"
-            placeholder="Résultats obtenus"
-          ></textarea>
-
-          <textarea
-            name="difficulties"
-            rows="3"
-            placeholder="Difficultés rencontrées"
-          ></textarea>
-
-          <textarea
-            name="recommendations"
-            rows="3"
-            placeholder="Recommandations"
-          ></textarea>
-
-          <textarea
-            name="conclusion"
-            rows="3"
-            placeholder="Conclusion"
-          ></textarea>
+          <textarea name="executive_summary" rows="3" placeholder="Résumé exécutif"></textarea>
+          <textarea name="activities_completed" rows="3" placeholder="Activités réalisées"></textarea>
+          <textarea name="results_obtained" rows="3" placeholder="Résultats obtenus"></textarea>
+          <textarea name="difficulties" rows="3" placeholder="Difficultés rencontrées"></textarea>
+          <textarea name="recommendations" rows="3" placeholder="Recommandations"></textarea>
+          <textarea name="conclusion" rows="3" placeholder="Conclusion"></textarea>
 
           <button class="um-resp-btn" type="submit">
             Enregistrer le rapport
@@ -2065,29 +2324,17 @@
                       item.status === 'submitted' &&
                       isOrganizationAdmin()
                         ? `
-                          <button
-                            class="um-resp-btn"
+                          <button class="um-resp-btn"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="approve"
-                          >
-                            Approuver
-                          </button>
+                            data-decision="approve">Approuver</button>
 
-                          <button
-                            class="um-resp-btn sec"
+                          <button class="um-resp-btn sec"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="return"
-                          >
-                            Retourner
-                          </button>
+                            data-decision="return">Retourner</button>
 
-                          <button
-                            class="um-resp-btn warn"
+                          <button class="um-resp-btn warn"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="reject"
-                          >
-                            Rejeter
-                          </button>
+                            data-decision="reject">Rejeter</button>
                         `
                         : '—'
                     }
@@ -2117,25 +2364,13 @@
 
         <form data-form="action_create">
           <div class="um-resp-row">
-            <input
-              name="action_title"
-              placeholder="Action corrective *"
-              required
-            />
-
-            <input
-              name="responsible_name"
-              placeholder="Responsable"
-            />
-
+            <input name="action_title" placeholder="Action corrective *" required />
+            <input name="responsible_name" placeholder="Responsable" />
             <input type="date" name="due_date" />
           </div>
 
-          <textarea
-            name="action_description"
-            rows="2"
-            placeholder="Description de l'action corrective"
-          ></textarea>
+          <textarea name="action_description" rows="2"
+            placeholder="Description de l'action corrective"></textarea>
 
           <button class="um-resp-btn" type="submit">
             Ajouter l'action
@@ -2166,9 +2401,7 @@
                   <td>${escapeHtml(formatDate(item.due_date))}</td>
                   <td>${escapeHtml(item.status || '')}</td>
                   <td>
-                    <select
-                      data-action-status="${escapeHtml(item.id)}"
-                    >
+                    <select data-action-status="${escapeHtml(item.id)}">
                       ${optionList(
                         ACTION_ITEM_STATUSES,
                         item.status || 'pending'
@@ -2208,18 +2441,11 @@
               ${optionList(DOCUMENT_TYPES, 'other')}
             </select>
 
-            <input
-              type="file"
-              name="file"
-              required
-            />
+            <input type="file" name="file" required />
           </div>
 
-          <textarea
-            name="description"
-            rows="2"
-            placeholder="Description du document"
-          ></textarea>
+          <textarea name="description" rows="2"
+            placeholder="Description du document"></textarea>
 
           <button class="um-resp-btn" type="submit">
             Téléverser le document
@@ -2248,10 +2474,8 @@
                   <td>${escapeHtml(item.document_type || '')}</td>
                   <td>${escapeHtml(formatBytes(item.file_size))}</td>
                   <td>
-                    <button
-                      class="um-resp-btn sec"
-                      data-download="${escapeHtml(item.file_path || '')}"
-                    >
+                    <button class="um-resp-btn sec"
+                      data-download="${escapeHtml(item.file_path || '')}">
                       Télécharger
                     </button>
                   </td>
@@ -2274,11 +2498,9 @@
           Source : v_data_workflow_my_inbox
         </p>
 
-        <input
-          data-wf-comment
+        <input data-wf-comment
           placeholder="Commentaire obligatoire pour un retour ou un rejet"
-          style="margin-bottom:10px;"
-        />
+          style="margin-bottom:10px;" />
 
         <table class="um-resp-table">
           <thead>
@@ -2308,29 +2530,17 @@
                     <td>${escapeHtml(task.status || '')}</td>
 
                     <td>
-                      <button
-                        class="um-resp-btn"
+                      <button class="um-resp-btn"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="approve"
-                      >
-                        Valider
-                      </button>
+                        data-wf-act="approve">Valider</button>
 
-                      <button
-                        class="um-resp-btn sec"
+                      <button class="um-resp-btn sec"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="return"
-                      >
-                        Retourner
-                      </button>
+                        data-wf-act="return">Retourner</button>
 
-                      <button
-                        class="um-resp-btn warn"
+                      <button class="um-resp-btn warn"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="reject"
-                      >
-                        Rejeter
-                      </button>
+                        data-wf-act="reject">Rejeter</button>
                     </td>
                   </tr>
                 `;
@@ -2380,6 +2590,8 @@
       item.category.toLowerCase().includes(query)
     );
 
+    const organization = state.data.organization;
+
     return `
       <div class="um-resp-card">
         <h3>Profil professionnel</h3>
@@ -2396,6 +2608,16 @@
 
         <p>
           <strong>Organisation :</strong>
+          ${escapeHtml(
+            organization?.name ||
+            organization?.display_name ||
+            state.data.orgId ||
+            '—'
+          )}
+        </p>
+
+        <p>
+          <strong>Identifiant organisation :</strong>
           ${escapeHtml(state.data.orgId || '—')}
         </p>
 
@@ -2477,8 +2699,14 @@
     if (!state.data.orgId) {
       bodyHtml = `
         <div class="um-resp-card">
-          Aucune organisation active détectée.
-          Vérifiez la sélection de votre organisation dans U-MEAL PRO.
+          <h3>Aucune organisation active</h3>
+          <p>
+            Le module attend une organisation sélectionnée dans U-MEAL PRO.
+          </p>
+          <p class="um-resp-muted">
+            Vérifiez le sélecteur d'organisation dans l'application,
+            puis cliquez sur Actualiser.
+          </p>
         </div>
       `;
     } else {
@@ -2486,39 +2714,30 @@
         case 'dashboard':
           bodyHtml = renderDashboard();
           break;
-
         case 'missions':
           bodyHtml = renderMissions();
           break;
-
         case 'team':
           bodyHtml = renderTeam();
           break;
-
         case 'activities':
           bodyHtml = renderActivities();
           break;
-
         case 'reports':
           bodyHtml = renderReports();
           break;
-
         case 'actions':
           bodyHtml = renderActions();
           break;
-
         case 'documents':
           bodyHtml = renderDocuments();
           break;
-
         case 'workflow':
           bodyHtml = renderWorkflow();
           break;
-
         case 'catalog':
           bodyHtml = renderCatalog();
           break;
-
         default:
           bodyHtml = renderDashboard();
       }
@@ -2617,6 +2836,8 @@
     container.addEventListener('click', (event) => {
       const target = event.target;
 
+      if (!target || !target.closest) return;
+
       const tabButton = target.closest('[data-tab]');
 
       if (tabButton) {
@@ -2685,7 +2906,8 @@
 
       if (editActivityButton) {
         const activity = state.data.activities.find(
-          (item) => item.id === editActivityButton.dataset.editActivity
+          (item) =>
+            item.id === editActivityButton.dataset.editActivity
         );
 
         if (!activity) return;
@@ -2699,8 +2921,15 @@
 
         const value = Number(completion);
 
-        if (!Number.isFinite(value) || value < 0 || value > 100) {
-          notify('Le taux doit être compris entre 0 et 100.', 'error');
+        if (
+          !Number.isFinite(value) ||
+          value < 0 ||
+          value > 100
+        ) {
+          notify(
+            'Le taux doit être compris entre 0 et 100.',
+            'error'
+          );
           return;
         }
 
@@ -2717,6 +2946,8 @@
           <input name="activity_id" value="${escapeHtml(activity.id)}">
           <input name="completion_rate" value="${value}">
           <input name="status" value="${escapeHtml(status)}">
+          <input name="difficulties" value="">
+          <input name="recommendations" value="">
         `;
 
         handleActivityUpdate(form);
@@ -2727,9 +2958,10 @@
     container.addEventListener('input', (event) => {
       const target = event.target;
 
+      if (!target || !target.matches) return;
+
       if (target.matches('[data-filter="search"]')) {
         const position = target.selectionStart;
-
         state.search = target.value;
 
         rerender();
@@ -2751,7 +2983,6 @@
 
       if (target.matches('[data-catalog-search]')) {
         const position = target.selectionStart;
-
         state.catalogFilter = target.value;
 
         rerender();
@@ -2772,6 +3003,8 @@
 
     container.addEventListener('change', (event) => {
       const target = event.target;
+
+      if (!target || !target.matches) return;
 
       if (target.matches('[data-filter="status"]')) {
         state.statusFilter = target.value;
@@ -2815,27 +3048,21 @@
         case 'mission_create':
           handleMissionCreate(form);
           break;
-
         case 'mission_assign':
           handleAssignMember(form);
           break;
-
         case 'activity_create':
           handleActivityCreate(form);
           break;
-
         case 'report_save':
           handleReportSave(form);
           break;
-
         case 'action_create':
           handleActionItemCreate(form);
           break;
-
         case 'document_upload':
           handleDocumentUpload(form);
           break;
-
         default:
           console.warn(
             '[responsabilites] Formulaire non reconnu :',
@@ -2846,7 +3073,39 @@
   }
 
   /* =========================================================================
-     16. INITIALISATION ET ENREGISTREMENT DU MODULE
+     16. CHANGEMENT D'ORGANISATION
+     ========================================================================= */
+
+  function bindOrganizationListener() {
+    if (organizationListenerBound) return;
+
+    organizationListenerBound = true;
+
+    window.addEventListener(
+      'um:organizationChanged',
+      () => {
+        // Invalide tout chargement précédent.
+        currentRenderToken++;
+
+        // Empêche toute fuite de données entre organisations.
+        clearOrganizationData();
+
+        state.error = null;
+        state.notice = {
+          message: 'Organisation modifiée. Chargement des données...',
+          type: 'info'
+        };
+
+        state.loading = true;
+        rerender();
+
+        loadAllData(false);
+      }
+    );
+  }
+
+  /* =========================================================================
+     17. INITIALISATION ET ENREGISTREMENT DU MODULE
      ========================================================================= */
 
   function rerender() {
@@ -2860,9 +3119,22 @@
 
     if (!rootContainer) return;
 
-    rootContainer.innerHTML = renderHtml();
-
     bindEvents(rootContainer);
+    bindOrganizationListener();
+
+    // Détection immédiate du contexte central.
+    const context = getOrganizationContext();
+    const organization = resolveOrganization();
+
+    state.data.user = resolveUser();
+    state.data.organization =
+      organization ||
+      context.organization ||
+      null;
+
+    state.data.orgId = resolveOrgId();
+
+    rootContainer.innerHTML = renderHtml();
 
     await loadAllData(false);
   }
@@ -2886,3 +3158,4 @@
   );
 
 })();
+
