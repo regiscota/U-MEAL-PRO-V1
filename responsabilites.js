@@ -1,7 +1,8 @@
-/* =========================================================
+
+ /* =========================================================
    U-MEAL PRO V1
    MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
-   VERSION 1.5.0
+   VERSION 1.5.1
    Compatible avec super-api v1.8.2
    ========================================================= */
 
@@ -14,7 +15,7 @@
     return;
   }
 
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   const BUCKET = 'umeal-missions';
   const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
@@ -299,9 +300,10 @@
     return isSuperAdmin() || getMembershipRole() === 'org_admin';
   }
 
+  // Les actions d'administration des missions sont limitées côté super-api
+  // aux super administrateurs et administrateurs d'organisation.
   function isMissionManager() {
-    return isOrganizationAdmin() ||
-      ['project_manager', 'meal_manager'].includes(getMembershipRole());
+    return isOrganizationAdmin();
   }
 
   function showMessage(target, message, error) {
@@ -883,10 +885,30 @@
     const locality = input('text', 'Localité', mission.locality);
     const startDate = input('date', '', formatDate(mission.start_date) === '—' ? '' : formatDate(mission.start_date));
     const endDate = input('date', '', formatDate(mission.end_date) === '—' ? '' : formatDate(mission.end_date));
-    const status = select([
-      ['draft', 'Brouillon'],
-      ['planned', 'Planifiée']
-    ], ['draft', 'planned'].includes(mission.status) ? mission.status : 'draft');
+    const statusOptions = existing
+      ? [
+          ['draft', 'Brouillon'],
+          ['planned', 'Planifiée'],
+          ['ongoing', 'En cours'],
+          ['completed', 'Terminée'],
+          ['cancelled', 'Annulée'],
+          ['suspended', 'Suspendue']
+        ]
+      : [
+          ['draft', 'Brouillon'],
+          ['planned', 'Planifiée']
+        ];
+    const existingStatusSupported = statusOptions.some(
+      ([value]) => value === mission.status
+    );
+    const status = select(
+      statusOptions,
+      existingStatusSupported ? mission.status : 'draft'
+    );
+    if (existing && !existingStatusSupported) {
+      status.disabled = true;
+      status.title = 'Ce statut ne peut pas être modifié depuis ce formulaire.';
+    }
 
     const message = element('div');
     const submit = element('button', 'rp-button primary', existing ? 'Enregistrer les modifications' : 'Enregistrer la mission');
@@ -938,13 +960,32 @@
           sub_prefecture: clean(subPrefecture.value) || null,
           locality: clean(locality.value) || null,
           start_date: startDate.value || null,
-          end_date: endDate.value || null,
-          status: status.value
+          end_date: endDate.value || null
         };
 
-        if (existing) body.mission_id = existing.id;
+        if (existing) {
+          body.mission_id = existing.id;
+        } else {
+          body.status = status.value;
+        }
 
         const result = await invokeSuperApi(body);
+
+        // super-api sépare la modification des informations de mission
+        // et la modification du statut (mission_update_status).
+        if (
+          existing &&
+          !status.disabled &&
+          status.value !== existing.status
+        ) {
+          await invokeSuperApi({
+            action: 'mission_update_status',
+            organization_id: mission.organization_id || getOrganizationId(),
+            mission_id: existing.id,
+            status: status.value
+          });
+        }
+
         showMessage(message, result.message || 'Mission enregistrée.', false);
         await reload();
       } catch (error) {
@@ -1198,7 +1239,7 @@
           difficulties: clean(difficulties.value) || null,
           recommendations: clean(recommendations.value) || null,
           conclusion: clean(conclusion.value) || null,
-          submit: true
+          status: 'submitted'
         });
 
         showMessage(
@@ -1217,6 +1258,28 @@
     });
 
     container.append(form, message);
+  }
+
+  async function canReviewMissionReports(mission) {
+    if (isOrganizationAdmin()) return true;
+
+    const userId = getUserId();
+    if (!userId) return false;
+
+    const client = getClient();
+    const { data, error } = await client
+      .from('mission_assignments')
+      .select('assignment_role')
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .eq('user_id', userId)
+      .eq('active', true)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    return !!data &&
+      ['mission_leader', 'supervisor'].includes(data.assignment_role);
   }
 
   async function loadReports(mission, target) {
@@ -1250,6 +1313,8 @@
       return;
     }
 
+    const canReview = await canReviewMissionReports(mission);
+
     const table = createTable([
       'Rapport',
       'Statut',
@@ -1273,9 +1338,9 @@
       const actionCell = element('td');
 
       if (
-        isMissionManager() &&
+        canReview &&
         report.author_id !== getUserId() &&
-        ['submitted', 'under_review'].includes(report.status)
+        report.status === 'submitted'
       ) {
         actionCell.append(
           button('Valider', () => reviewReport(
@@ -1323,7 +1388,7 @@
         mission_id: mission.id,
         report_id: report.id,
         decision,
-        review_comment: clean(comment) || null
+        comment: clean(comment) || null
       });
 
       window.alert(result.message || 'Traitement du rapport effectué.');
@@ -1342,7 +1407,7 @@
     ['photo', 'Photo'],
     ['attendance_sheet', 'Liste de présence'],
     ['terms_of_reference', 'Termes de référence'],
-    ['travel_document', 'Document de voyage'],
+    ['mission_order', 'Ordre de mission'],
     ['receipt', 'Justificatif'],
     ['other', 'Autre']
   ];
@@ -1579,10 +1644,12 @@
 
     const userId = input('text', 'UUID de l’utilisateur à affecter');
     const role = select([
-      ['member', 'Membre de mission'],
-      ['team_leader', 'Chef d’équipe'],
+      ['mission_leader', 'Chef de mission'],
       ['supervisor', 'Superviseur'],
-      ['observer', 'Observateur']
+      ['member', 'Membre de mission'],
+      ['observer', 'Observateur'],
+      ['data_collector', 'Agent de collecte'],
+      ['reporting_officer', 'Chargé de rapportage']
     ], 'member');
 
     const description = textarea('Description de l’affectation');
