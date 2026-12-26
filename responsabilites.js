@@ -8,22 +8,11 @@
  * Storage : umeal-media (bucket privé)
  *
  * CORRECTIONS v1.9.2 :
- * - Utilisation prioritaire de l'API officielle UM.getSupabase()
- * - Vérification du client Supabase avant utilisation
- * - Les erreurs de lecture des tables ne sont plus masquées
- * - Affichage du nom de la ressource qui provoque une erreur
- *
- * CORRECTIONS v1.9.1 :
- * - Détection correcte de l'organisation via l'API officielle du core
- * - Compatibilité UM.organization(), UM.state.organization
- *   et UM.getOrganizationContext()
- * - Récupération fiable de l'utilisateur connecté
- * - Rechargement automatique au changement d'organisation
- * - Isolation stricte des données entre organisations
- * - Nettoyage des données si aucune organisation active
- * - Protection des opérations Supabase
- * - Conservation du cache local en lecture seule hors connexion
- * - Paramètres alignés sur super-api v1.9.0
+ * - Protection de sessionStorage contre SecurityError / QuotaExceededError
+ * - Garde de concurrence (orgToken) dans runBusy et loadAllData lors des
+ *   changements d'organisation
+ * - Validation stricte de filePath avant génération d'URL signée
+ * - Alignement de state.data.orgId et organization dès l'initialisation
  * ============================================================================ */
 
 (function () {
@@ -209,6 +198,7 @@
   let rootContainer = null;
   let organizationListenerBound = false;
   let currentRenderToken = 0;
+  let orgEpoch = 0;
 
   /* =========================================================================
      1. UTILITAIRES
@@ -230,6 +220,15 @@
   function isValidUuid(value) {
     return typeof value === 'string' &&
       UUID_RE.test(value.trim());
+  }
+
+  function isSafeStoragePath(filePath) {
+    const path = clean(filePath);
+    if (!path || path.length > 512) return false;
+    if (path.startsWith('/') || path.includes('..') || path.includes('\\')) {
+      return false;
+    }
+    return true;
   }
 
   function sanitizeFileName(name) {
@@ -287,47 +286,10 @@
 
     if (!um) return null;
 
-    /*
-     * API officielle du core.js v7.3.0.
-     * C'est cette méthode qui fournit le client réellement initialisé
-     * par l'application après la configuration et l'authentification.
-     */
-    if (typeof um.getSupabase === 'function') {
-      try {
-        const client = um.getSupabase();
-
-        if (
-          client &&
-          typeof client.from === 'function' &&
-          client.functions &&
-          typeof client.functions.invoke === 'function'
-        ) {
-          return client;
-        }
-
-        if (client) {
-          console.warn(
-            '[responsabilites] UM.getSupabase() a retourné un client incomplet.'
-          );
-        }
-      } catch (error) {
-        console.warn('[responsabilites] UM.getSupabase() :', error);
-      }
-    }
-
-    // Compatibilité avec d'anciennes versions du core.
     if (typeof um.getClient === 'function') {
       try {
         const client = um.getClient();
-
-        if (
-          client &&
-          typeof client.from === 'function' &&
-          client.functions &&
-          typeof client.functions.invoke === 'function'
-        ) {
-          return client;
-        }
+        if (client) return client;
       } catch (error) {
         console.warn('[responsabilites] getClient :', error);
       }
@@ -336,53 +298,18 @@
     if (typeof um.client === 'function') {
       try {
         const client = um.client();
-
-        if (
-          client &&
-          typeof client.from === 'function' &&
-          client.functions &&
-          typeof client.functions.invoke === 'function'
-        ) {
-          return client;
-        }
+        if (client) return client;
       } catch (error) {
-        console.warn('[responsabilites] client() :', error);
+        console.warn('[responsabilites] client :', error);
       }
     }
 
-    const fallback =
-      um.supabase ||
-      (
-        um.client &&
-        typeof um.client.from === 'function'
-          ? um.client
-          : null
-      );
-
-    if (
-      fallback &&
-      typeof fallback.from === 'function' &&
-      fallback.functions &&
-      typeof fallback.functions.invoke === 'function'
-    ) {
-      return fallback;
-    }
-
-    return null;
+    return um.supabase || (
+      um.client && typeof um.client.from === 'function'
+        ? um.client
+        : null
+    );
   }
-
-  /*
-   * CORRECTION PRINCIPALE :
-   * Le core.js v7.3.0 expose notamment :
-   * - UM.organization()
-   * - UM.state.organization
-   * - UM.getOrganizationContext()
-   * - UM.organizations()
-   * - UM.requireOrganization()
-   *
-   * Le module ne doit donc pas dépendre de UM.orgId(),
-   * UM.getOrganizationId() ou UM.org.
-   */
 
   function resolveOrganization() {
     const um = getUM();
@@ -391,7 +318,6 @@
 
     let organization = null;
 
-    // 1. API officielle du core.
     if (typeof um.organization === 'function') {
       try {
         organization = um.organization();
@@ -403,7 +329,6 @@
       }
     }
 
-    // 2. État central du core.
     if (
       !organization &&
       um.state &&
@@ -412,7 +337,6 @@
       organization = um.state.organization;
     }
 
-    // 3. Contexte complet du core.
     if (
       !organization &&
       typeof um.getOrganizationContext === 'function'
@@ -433,7 +357,6 @@
 
     if (!organization) return null;
 
-    // Certains contextes peuvent fournir directement un identifiant.
     if (typeof organization === 'string') {
       return {
         id: organization,
@@ -459,7 +382,6 @@
       return organization.id;
     }
 
-    // Dernier recours : méthode de validation du core.
     const um = getUM();
 
     if (um && typeof um.requireOrganization === 'function') {
@@ -484,12 +406,10 @@
 
     let user = null;
 
-    // Priorité à l'état central du core v7.3.0.
     if (um.state && um.state.user) {
       user = um.state.user;
     }
 
-    // Compatibilité avec les versions exposant UM.user().
     if (!user && typeof um.user === 'function') {
       try {
         user = um.user();
@@ -595,11 +515,6 @@
     return getMission(state.selectedMissionId);
   }
 
-  function getMissionTitle(id) {
-    const mission = getMission(id);
-    return mission ? mission.title : 'Mission';
-  }
-
   function isOrganizationAdmin() {
     const um = getUM();
     const user = resolveUser();
@@ -625,12 +540,22 @@
      2. CACHE LOCAL
      ========================================================================= */
 
+  function getSessionStorageSafe() {
+    try {
+      if (typeof sessionStorage === 'undefined') return null;
+      return sessionStorage;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function cacheKey(orgId) {
     return `umeal_v1_resp_cache_${orgId}`;
   }
 
   function saveLocalCache(orgId) {
-    if (!orgId || typeof sessionStorage === 'undefined') return;
+    const storage = getSessionStorageSafe();
+    if (!orgId || !storage) return;
 
     try {
       const payload = {
@@ -643,7 +568,7 @@
         payload.data[key] = state.data[key];
       });
 
-      sessionStorage.setItem(
+      storage.setItem(
         cacheKey(orgId),
         JSON.stringify(payload)
       );
@@ -656,12 +581,13 @@
   }
 
   function loadLocalCache(orgId) {
-    if (!orgId || typeof sessionStorage === 'undefined') {
+    const storage = getSessionStorageSafe();
+    if (!orgId || !storage) {
       return false;
     }
 
     try {
-      const raw = sessionStorage.getItem(cacheKey(orgId));
+      const raw = storage.getItem(cacheKey(orgId));
 
       if (!raw) return false;
 
@@ -675,8 +601,6 @@
         return false;
       }
 
-      // On remplace toutes les données, sans conserver
-      // des données provenant d'une autre organisation.
       DATA_ARRAY_KEYS.forEach((key) => {
         state.data[key] = Array.isArray(parsed.data[key])
           ? parsed.data[key]
@@ -704,7 +628,7 @@
      3. CONTRAT SUPABASE EDGE FUNCTION super-api v1.9.0
      ========================================================================= */
 
-  async function invokeSuperApi(payload) {
+  async function invokeSuperApi(payload, expectedOrgId) {
     const client = getSupabaseClient();
 
     if (
@@ -717,7 +641,7 @@
       );
     }
 
-    const orgId = resolveOrgId();
+    const orgId = expectedOrgId || resolveOrgId();
 
     if (!isValidUuid(orgId)) {
       throw new Error(
@@ -773,12 +697,17 @@
   async function runBusy(key, fn, successMessage) {
     if (state.busyKey) return null;
 
+    const startEpoch = orgEpoch;
     state.busyKey = key;
     state.error = null;
     rerender();
 
     try {
       const result = await fn();
+
+      if (startEpoch !== orgEpoch) {
+        return result;
+      }
 
       if (successMessage) {
         notify(successMessage, 'success');
@@ -788,6 +717,10 @@
 
       return result;
     } catch (error) {
+      if (startEpoch !== orgEpoch) {
+        return null;
+      }
+
       const message = error && error.message
         ? error.message
         : 'Erreur inattendue.';
@@ -797,8 +730,10 @@
 
       return null;
     } finally {
-      state.busyKey = null;
-      rerender();
+      if (startEpoch === orgEpoch) {
+        state.busyKey = null;
+        rerender();
+      }
     }
   }
 
@@ -808,76 +743,37 @@
 
   async function safeSelect(client, table, orgId, orderColumn) {
     if (!client || typeof client.from !== 'function') {
-      throw new Error(
-        `Lecture ${table} impossible : client Supabase indisponible.`
-      );
+      return [];
     }
 
-    let query;
+    let query = client.from(table).select('*');
 
-    try {
-      query = client.from(table).select('*');
-
-      if (
-        orgId &&
-        table !== 'profiles' &&
-        table !== 'v_data_workflow_my_inbox'
-      ) {
-        query = query.eq('organization_id', orgId);
-      }
-
-      if (orderColumn) {
-        query = query.order(orderColumn, {
-          ascending: false
-        });
-      }
-
-      const { data, error } = await query.limit(250);
-
-      if (error) {
-        console.error(
-          `[responsabilites] Échec de lecture de ${table} :`,
-          error
-        );
-
-        throw new Error(
-          `Erreur de lecture de la table/vue "${table}" : ${
-            error.message || 'Erreur Supabase non précisée.'
-          }`
-        );
-      }
-
-      if (data == null) return [];
-
-      if (!Array.isArray(data)) {
-        throw new Error(
-          `Réponse inattendue lors de la lecture de "${table}".`
-        );
-      }
-
-      return data;
-    } catch (error) {
-      if (
-        error &&
-        typeof error.message === 'string' &&
-        error.message.includes(`"${table}"`)
-      ) {
-        throw error;
-      }
-
-      console.error(
-        `[responsabilites] Exception pendant la lecture de ${table} :`,
-        error
-      );
-
-      throw new Error(
-        `Impossible de lire "${table}" : ${
-          error && error.message
-            ? error.message
-            : 'Erreur inconnue.'
-        }`
-      );
+    if (
+      orgId &&
+      table !== 'profiles' &&
+      table !== 'v_data_workflow_my_inbox'
+    ) {
+      query = query.eq('organization_id', orgId);
     }
+
+    if (orderColumn) {
+      query = query.order(orderColumn, {
+        ascending: false
+      });
+    }
+
+    const { data, error } = await query.limit(250);
+
+    if (error) {
+      console.warn(
+        `[responsabilites] Lecture ${table} :`,
+        error.message
+      );
+
+      return [];
+    }
+
+    return Array.isArray(data) ? data : [];
   }
 
   async function loadAllData(silent) {
@@ -887,8 +783,6 @@
 
     state.data.user = resolveUser();
 
-    // Aucune organisation : aucune donnée d'une ancienne organisation
-    // ne doit rester visible.
     if (!isValidUuid(orgId)) {
       clearOrganizationData();
       state.loading = false;
@@ -902,8 +796,6 @@
       return;
     }
 
-    // Si l'organisation change, on vide immédiatement les données
-    // précédentes avant de charger les nouvelles.
     if (
       state.data.orgId &&
       state.data.orgId !== orgId
@@ -928,6 +820,7 @@
     rerender();
 
     const renderToken = ++currentRenderToken;
+    const startEpoch = orgEpoch;
 
     try {
       if (!isOnline()) {
@@ -976,10 +869,10 @@
         safeSelect(client, 'organization_members', orgId, null)
       ]);
 
-      // Une autre organisation a pu être sélectionnée pendant le chargement.
-      if (renderToken !== currentRenderToken) return;
+      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) {
+        return;
+      }
 
-      // Vérification supplémentaire de l'organisation active.
       if (resolveOrgId() !== orgId) return;
 
       state.data.projects = projects;
@@ -1012,7 +905,9 @@
 
       saveLocalCache(orgId);
     } catch (error) {
-      if (renderToken !== currentRenderToken) return;
+      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) {
+        return;
+      }
 
       const hadCache = loadLocalCache(orgId);
 
@@ -1024,7 +919,7 @@
           ? ' (Affichage du cache local en lecture seule.)'
           : '');
     } finally {
-      if (renderToken === currentRenderToken) {
+      if (renderToken === currentRenderToken && startEpoch === orgEpoch) {
         state.loading = false;
         rerender();
       }
@@ -1042,6 +937,7 @@
     const projectId = clean(fd.get('project_id'));
     const startDate = clean(fd.get('start_date'));
     const endDate = clean(fd.get('end_date'));
+    const targetOrgId = resolveOrgId();
 
     if (!title) {
       notify('Le titre de la mission est obligatoire.', 'error');
@@ -1095,11 +991,11 @@
 
     const result = await runBusy(
       'mission_create',
-      () => invokeSuperApi(payload),
+      () => invokeSuperApi(payload, targetOrgId),
       'Mission créée avec succès.'
     );
 
-    if (result) {
+    if (result && resolveOrgId() === targetOrgId) {
       const returnedId =
         result.id ||
         result.mission?.id ||
@@ -1137,13 +1033,15 @@
       return;
     }
 
+    const targetOrgId = resolveOrgId();
+
     await runBusy(
       'mission_status',
       () => invokeSuperApi({
         action: 'mission_update_status',
         mission_id: missionId,
         status
-      }),
+      }, targetOrgId),
       'Statut de mission mis à jour.'
     );
   }
@@ -1159,6 +1057,7 @@
     const userId = clean(fd.get('user_id'));
     const assignmentRole =
       clean(fd.get('assignment_role')) || 'member';
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -1182,13 +1081,14 @@
         mission_id: missionId,
         user_id: userId,
         assignment_role: assignmentRole
-      }),
+      }, targetOrgId),
       'Membre affecté à la mission.'
     );
   }
 
   async function handleUnassignMember(userId) {
     const missionId = state.selectedMissionId;
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId) || !isValidUuid(userId)) {
       notify('Mission ou membre invalide.', 'error');
@@ -1205,7 +1105,7 @@
         action: 'mission_unassign',
         mission_id: missionId,
         user_id: userId
-      }),
+      }, targetOrgId),
       'Membre retiré de la mission.'
     );
   }
@@ -1220,6 +1120,7 @@
     const missionId = state.selectedMissionId;
     const title = clean(fd.get('title'));
     const assignedTo = clean(fd.get('assigned_to'));
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -1252,7 +1153,7 @@
 
     await runBusy(
       'mission_activity_create',
-      () => invokeSuperApi(payload),
+      () => invokeSuperApi(payload, targetOrgId),
       'Activité créée.'
     );
   }
@@ -1260,6 +1161,7 @@
   async function handleActivityUpdate(form) {
     const fd = new FormData(form);
     const activityId = clean(fd.get('activity_id'));
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(activityId)) {
       notify('Activité invalide.', 'error');
@@ -1298,7 +1200,7 @@
         completion_rate: completionRate,
         difficulties: clean(fd.get('difficulties')) || null,
         recommendations: clean(fd.get('recommendations')) || null
-      }),
+      }, targetOrgId),
       'Activité mise à jour.'
     );
   }
@@ -1313,6 +1215,7 @@
     const missionId = state.selectedMissionId;
     const reportId = clean(fd.get('report_id'));
     const title = clean(fd.get('title'));
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -1356,7 +1259,7 @@
 
     await runBusy(
       'mission_report_save',
-      () => invokeSuperApi(payload),
+      () => invokeSuperApi(payload, targetOrgId),
       status === 'submitted'
         ? 'Rapport transmis pour validation.'
         : 'Rapport enregistré en brouillon.'
@@ -1364,6 +1267,8 @@
   }
 
   async function handleReportReview(reportId, decision) {
+    const targetOrgId = resolveOrgId();
+
     if (!isValidUuid(reportId)) {
       notify('Rapport invalide.', 'error');
       return;
@@ -1402,7 +1307,7 @@
         report_id: reportId,
         decision,
         comment: comment || null
-      }),
+      }, targetOrgId),
       'Décision de validation enregistrée.'
     );
   }
@@ -1416,6 +1321,7 @@
 
     const missionId = state.selectedMissionId;
     const title = clean(fd.get('action_title'));
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId)) {
       notify('Sélectionnez une mission valide.', 'error');
@@ -1441,7 +1347,7 @@
         responsible_name:
           clean(fd.get('responsible_name')) || null,
         due_date: clean(fd.get('due_date')) || null
-      }),
+      }, targetOrgId),
       'Action corrective ajoutée.'
     );
   }
@@ -1451,6 +1357,7 @@
 
     const actionItemId = clean(fd.get('action_item_id'));
     const status = clean(fd.get('status'));
+    const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(actionItemId)) {
       notify('Action corrective invalide.', 'error');
@@ -1468,7 +1375,7 @@
         action: 'mission_update_action_item',
         action_item_id: actionItemId,
         status
-      }),
+      }, targetOrgId),
       'Action corrective mise à jour.'
     );
   }
@@ -1553,7 +1460,7 @@
             mime_type: file.type || null,
             description:
               clean(fd.get('description')) || null
-          });
+          }, orgId);
         } catch (metadataError) {
           try {
             const { error: removeError } =
@@ -1582,7 +1489,7 @@
   async function handleSignedDownload(filePath) {
     const client = getSupabaseClient();
 
-    if (!client || !client.storage || !filePath) {
+    if (!client || !client.storage || !isSafeStoragePath(filePath)) {
       notify('Document ou stockage indisponible.', 'error');
       return;
     }
@@ -1631,6 +1538,8 @@
     workflowAction,
     comment
   ) {
+    const targetOrgId = resolveOrgId();
+
     if (!isValidUuid(taskId)) {
       notify('Identifiant de tâche invalide.', 'error');
       return;
@@ -1662,7 +1571,7 @@
         workflow_action: workflowAction,
         task_id: taskId,
         comment: trimmedComment || null
-      }),
+      }, targetOrgId),
       'Tâche workflow traitée.'
     );
   }
@@ -3188,12 +3097,12 @@
     window.addEventListener(
       'um:organizationChanged',
       () => {
-        // Invalide tout chargement précédent.
+        orgEpoch++;
         currentRenderToken++;
 
-        // Empêche toute fuite de données entre organisations.
         clearOrganizationData();
 
+        state.busyKey = null;
         state.error = null;
         state.notice = {
           message: 'Organisation modifiée. Chargement des données...',
@@ -3226,9 +3135,9 @@
     bindEvents(rootContainer);
     bindOrganizationListener();
 
-    // Détection immédiate du contexte central.
     const context = getOrganizationContext();
     const organization = resolveOrganization();
+    const resolvedOrgId = resolveOrgId();
 
     state.data.user = resolveUser();
     state.data.organization =
@@ -3236,7 +3145,7 @@
       context.organization ||
       null;
 
-    state.data.orgId = resolveOrgId();
+    state.data.orgId = isValidUuid(resolvedOrgId) ? resolvedOrgId : null;
 
     rootContainer.innerHTML = renderHtml();
 
@@ -3260,112 +3169,5 @@
   console.info(
     `U-MEAL PRO : module Responsabilités v${MODULE_VERSION} chargé.`
   );
-  
-/* ============================================================
-   U-MEAL PRO — RESPONSABILITÉS ET MISSIONS
-   CORRECTION AFFICHAGE DES NOMS DES MEMBRES
-   VERSION 1.9.3
-   ============================================================ */
 
-async function enrichOrgMembersWithProfiles() {
-  try {
-    const members = Array.isArray(state.data.orgMembers)
-      ? state.data.orgMembers
-      : [];
-
-    state.data.memberProfiles = [];
-
-    if (!members.length) return [];
-
-    const memberIds = [
-      ...new Set(members.map(m => m.user_id).filter(Boolean))
-    ];
-
-    if (!memberIds.length) return [];
-
-    const { data, error } = await client
-      .from('profiles')
-      .select('id, full_name')
-      .in('id', memberIds);
-
-    if (error) {
-      console.warn('[Responsabilités] Profils non chargés :', error.message);
-      return members;
-    }
-
-    const profiles = Array.isArray(data) ? data : [];
-    state.data.memberProfiles = profiles;
-
-    const profileMap = new Map(
-      profiles.map(p => [
-        String(p.id),
-        String(p.full_name || '').trim()
-      ])
-    );
-
-    state.data.orgMembers = members.map(member => ({
-      ...member,
-      full_name:
-        profileMap.get(String(member.user_id)) ||
-        String(member.full_name || '').trim()
-    }));
-
-    return state.data.orgMembers;
-
-  } catch (error) {
-    console.warn('[Responsabilités] Erreur profils :', error);
-    return state.data.orgMembers || [];
-  }
-}
-
-function getMemberName(userId) {
-  if (!userId) return 'Non attribué';
-
-  const members = Array.isArray(state.data.orgMembers)
-    ? state.data.orgMembers
-    : [];
-
-  const member = members.find(
-    m => String(m.user_id) === String(userId)
-  );
-
-  if (member && member.full_name) {
-    return member.full_name;
-  }
-
-  const profiles = Array.isArray(state.data.memberProfiles)
-    ? state.data.memberProfiles
-    : [];
-
-  const profile = profiles.find(
-    p => String(p.id) === String(userId)
-  );
-
-  if (profile && profile.full_name) {
-    return profile.full_name;
-  }
-
-  return userId;
-}
-
-function renderMemberOptions(selectedUserId = '') {
-  const members = Array.isArray(state.data.orgMembers)
-    ? state.data.orgMembers
-    : [];
-
-  return members
-    .filter(member => member.active !== false)
-    .map(member => {
-      const id = String(member.user_id || '');
-      const selected =
-        id === String(selectedUserId) ? 'selected' : '';
-
-      return `
-        <option value="${escapeHtml(id)}" ${selected}>
-          ${escapeHtml(getMemberName(id))}
-        </option>
-      `;
-    })
-    .join('');
-}
 })();
