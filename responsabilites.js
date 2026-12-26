@@ -3,22 +3,24 @@
  * U-MEAL PRO V1
  * MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.2
- * Compatible : core.js v7.3.0 / super-api v1.9.0
+ * VERSION : 1.9.3
+ * Compatible : core.js v7.3.1 / super-api v1.9.2
  * Storage : umeal-media (bucket privé)
  *
- * CORRECTIONS v1.9.2 :
- * - Protection de sessionStorage contre SecurityError / QuotaExceededError
- * - Garde de concurrence (orgToken) dans runBusy et loadAllData lors des
- *   changements d'organisation
- * - Validation stricte de filePath avant génération d'URL signée
- * - Alignement de state.data.orgId et organization dès l'initialisation
+ * CORRECTIONS v1.9.3 :
+ * - Compatibilité directe avec UM.getSupabase() de core.js v7.3.1.
+ * - Conservation de la compatibilité avec UM.getClient().
+ * - Les erreurs de lecture Supabase sont désormais signalées clairement.
+ * - Protection contre l'affichage de données d'une autre organisation.
+ * - Retrait simple et suppression définitive des affectations distincts.
+ * - Suppression définitive limitée à l'affectation de mission concernée.
+ * - Conservation du cache local et des protections de concurrence.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.2';
+  const MODULE_VERSION = '1.9.3';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -224,10 +226,18 @@
 
   function isSafeStoragePath(filePath) {
     const path = clean(filePath);
+
     if (!path || path.length > 512) return false;
-    if (path.startsWith('/') || path.includes('..') || path.includes('\\')) {
+
+    if (
+      path.startsWith('/') ||
+      path.includes('..') ||
+      path.includes('\\') ||
+      path.includes('//')
+    ) {
       return false;
     }
+
     return true;
   }
 
@@ -246,6 +256,7 @@
     if (!Number.isFinite(n) || n <= 0) return '0 o';
 
     const units = ['o', 'Ko', 'Mo', 'Go'];
+
     const index = Math.min(
       units.length - 1,
       Math.floor(Math.log(n) / Math.log(1024))
@@ -281,6 +292,17 @@
     return window.UM || null;
   }
 
+  /*
+   * Récupération du client Supabase.
+   *
+   * Priorité :
+   * 1. UM.getClient() : compatibilité avec les anciens modules.
+   * 2. UM.getSupabase() : API officielle de core.js v7.3.1.
+   * 3. Autres anciennes propriétés, pour compatibilité descendante.
+   *
+   * Aucun nouveau client n'est créé ici.
+   */
+
   function getSupabaseClient() {
     const um = getUM();
 
@@ -289,26 +311,61 @@
     if (typeof um.getClient === 'function') {
       try {
         const client = um.getClient();
+
         if (client) return client;
       } catch (error) {
-        console.warn('[responsabilites] getClient :', error);
+        console.warn(
+          '[responsabilites] UM.getClient() :',
+          error
+        );
+      }
+    }
+
+    if (typeof um.getSupabase === 'function') {
+      try {
+        const client = um.getSupabase();
+
+        if (client) return client;
+      } catch (error) {
+        console.warn(
+          '[responsabilites] UM.getSupabase() :',
+          error
+        );
       }
     }
 
     if (typeof um.client === 'function') {
       try {
         const client = um.client();
+
         if (client) return client;
       } catch (error) {
-        console.warn('[responsabilites] client :', error);
+        console.warn(
+          '[responsabilites] UM.client() :',
+          error
+        );
       }
     }
 
-    return um.supabase || (
-      um.client && typeof um.client.from === 'function'
-        ? um.client
-        : null
-    );
+    if (um.state && um.state.supabase) {
+      return um.state.supabase;
+    }
+
+    if (
+      um.supabase &&
+      typeof um.supabase.from === 'function'
+    ) {
+      return um.supabase;
+    }
+
+    if (
+      um.client &&
+      typeof um.client.from === 'function'
+    ) {
+      return um.client;
+    }
+
+    return null;
   }
 
   function resolveOrganization() {
@@ -414,7 +471,10 @@
       try {
         user = um.user();
       } catch (error) {
-        console.warn('[responsabilites] Lecture utilisateur :', error);
+        console.warn(
+          '[responsabilites] Lecture utilisateur :',
+          error
+        );
       }
     }
 
@@ -543,6 +603,7 @@
   function getSessionStorageSafe() {
     try {
       if (typeof sessionStorage === 'undefined') return null;
+
       return sessionStorage;
     } catch (_) {
       return null;
@@ -555,6 +616,7 @@
 
   function saveLocalCache(orgId) {
     const storage = getSessionStorageSafe();
+
     if (!orgId || !storage) return;
 
     try {
@@ -582,6 +644,7 @@
 
   function loadLocalCache(orgId) {
     const storage = getSessionStorageSafe();
+
     if (!orgId || !storage) {
       return false;
     }
@@ -607,6 +670,8 @@
           : [];
       });
 
+      state.data.orgId = orgId;
+
       state.cacheMeta.fromCache = true;
       state.cacheMeta.syncedAt = parsed.savedAt || null;
 
@@ -619,13 +684,17 @@
 
       return true;
     } catch (error) {
-      console.warn('[responsabilites] Cache illisible :', error);
+      console.warn(
+        '[responsabilites] Cache illisible :',
+        error
+      );
+
       return false;
     }
   }
 
   /* =========================================================================
-     3. CONTRAT SUPABASE EDGE FUNCTION super-api v1.9.0
+     3. CONTRAT SUPABASE EDGE FUNCTION super-api v1.9.2
      ========================================================================= */
 
   async function invokeSuperApi(payload, expectedOrgId) {
@@ -637,7 +706,7 @@
       typeof client.functions.invoke !== 'function'
     ) {
       throw new Error(
-        'Client Supabase ou Edge Functions indisponible.'
+        'Client Supabase ou Edge Functions indisponible. Vérifiez core.js et la session.'
       );
     }
 
@@ -659,20 +728,51 @@
       organization_id: orgId
     });
 
-    const result = await client.functions.invoke(
-      'super-api',
-      { body }
-    );
+    let result;
+
+    try {
+      result = await client.functions.invoke(
+        'super-api',
+        { body }
+      );
+    } catch (error) {
+      console.error(
+        '[responsabilites] Erreur invocation super-api :',
+        error
+      );
+
+      throw new Error(
+        error?.message ||
+        'Impossible de contacter la fonction super-api.'
+      );
+    }
 
     if (!result) {
-      throw new Error('Aucune réponse reçue de super-api.');
+      throw new Error(
+        'Aucune réponse reçue de super-api.'
+      );
     }
 
     if (result.error) {
-      throw new Error(
-        result.error.message ||
-        'Erreur lors de l’appel à super-api.'
+      console.error(
+        '[responsabilites] Réponse en erreur super-api :',
+        result.error
       );
+
+      let detail = result.error.message ||
+        'Erreur lors de l’appel à super-api.';
+
+      if (
+        result.data &&
+        typeof result.data === 'object' &&
+        (result.data.message || result.data.error)
+      ) {
+        detail =
+          result.data.message ||
+          result.data.error;
+      }
+
+      throw new Error(detail);
     }
 
     const data = result.data;
@@ -698,15 +798,17 @@
     if (state.busyKey) return null;
 
     const startEpoch = orgEpoch;
+
     state.busyKey = key;
     state.error = null;
+
     rerender();
 
     try {
       const result = await fn();
 
       if (startEpoch !== orgEpoch) {
-        return result;
+        return null;
       }
 
       if (successMessage) {
@@ -743,7 +845,9 @@
 
   async function safeSelect(client, table, orgId, orderColumn) {
     if (!client || typeof client.from !== 'function') {
-      return [];
+      throw new Error(
+        'Client Supabase invalide pendant la lecture des données.'
+      );
     }
 
     let query = client.from(table).select('*');
@@ -765,12 +869,14 @@
     const { data, error } = await query.limit(250);
 
     if (error) {
-      console.warn(
-        `[responsabilites] Lecture ${table} :`,
-        error.message
+      console.error(
+        `[responsabilites] Erreur de lecture ${table} :`,
+        error
       );
 
-      return [];
+      throw new Error(
+        `Lecture de ${table} impossible : ${error.message || 'erreur Supabase inconnue'}. Vérifiez la table, ses colonnes et les politiques RLS.`
+      );
     }
 
     return Array.isArray(data) ? data : [];
@@ -779,12 +885,15 @@
   async function loadAllData(silent) {
     const client = getSupabaseClient();
     const organization = resolveOrganization();
-    const orgId = organization ? organization.id : resolveOrgId();
+    const orgId = organization
+      ? organization.id
+      : resolveOrgId();
 
     state.data.user = resolveUser();
 
     if (!isValidUuid(orgId)) {
       clearOrganizationData();
+
       state.loading = false;
 
       if (orgId) {
@@ -800,13 +909,7 @@
       state.data.orgId &&
       state.data.orgId !== orgId
     ) {
-      DATA_ARRAY_KEYS.forEach((key) => {
-        state.data[key] = [];
-      });
-
-      state.selectedMissionId = null;
-      state.cacheMeta.fromCache = false;
-      state.cacheMeta.syncedAt = null;
+      clearOrganizationData();
     }
 
     state.data.orgId = orgId;
@@ -817,6 +920,7 @@
     }
 
     state.error = null;
+
     rerender();
 
     const renderToken = ++currentRenderToken;
@@ -869,11 +973,16 @@
         safeSelect(client, 'organization_members', orgId, null)
       ]);
 
-      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) {
+      if (
+        renderToken !== currentRenderToken ||
+        startEpoch !== orgEpoch
+      ) {
         return;
       }
 
-      if (resolveOrgId() !== orgId) return;
+      if (resolveOrgId() !== orgId) {
+        return;
+      }
 
       state.data.projects = projects;
       state.data.missions = missions;
@@ -905,7 +1014,10 @@
 
       saveLocalCache(orgId);
     } catch (error) {
-      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) {
+      if (
+        renderToken !== currentRenderToken ||
+        startEpoch !== orgEpoch
+      ) {
         return;
       }
 
@@ -916,10 +1028,14 @@
           ? error.message
           : 'Erreur de chargement.') +
         (hadCache
-          ? ' (Affichage du cache local en lecture seule.)'
+          ? ' Affichage du cache local en lecture seule.'
           : '');
+
     } finally {
-      if (renderToken === currentRenderToken && startEpoch === orgEpoch) {
+      if (
+        renderToken === currentRenderToken &&
+        startEpoch === orgEpoch
+      ) {
         state.loading = false;
         rerender();
       }
@@ -961,8 +1077,10 @@
 
     if (
       budgetValue &&
-      (!Number.isFinite(Number(budgetValue)) ||
-       Number(budgetValue) < 0)
+      (
+        !Number.isFinite(Number(budgetValue)) ||
+        Number(budgetValue) < 0
+      )
     ) {
       notify('Le montant du budget est invalide.', 'error');
       return;
@@ -1009,6 +1127,7 @@
       }
 
       state.tab = 'missions';
+
       rerender();
     }
   }
@@ -1057,6 +1176,7 @@
     const userId = clean(fd.get('user_id'));
     const assignmentRole =
       clean(fd.get('assignment_role')) || 'member';
+
     const targetOrgId = resolveOrgId();
 
     if (!isValidUuid(missionId)) {
@@ -1095,7 +1215,9 @@
       return;
     }
 
-    if (!window.confirm('Confirmer le retrait de ce membre ?')) {
+    if (!window.confirm(
+      'Confirmer le retrait de ce membre ? Son affectation sera désactivée, mais conservée dans l’historique.'
+    )) {
       return;
     }
 
@@ -1106,7 +1228,33 @@
         mission_id: missionId,
         user_id: userId
       }, targetOrgId),
-      'Membre retiré de la mission.'
+      'Membre retiré de la mission. L’affectation est conservée dans l’historique.'
+    );
+  }
+
+  async function handleDeleteAssignment(userId) {
+    const missionId = state.selectedMissionId;
+    const targetOrgId = resolveOrgId();
+
+    if (!isValidUuid(missionId) || !isValidUuid(userId)) {
+      notify('Mission ou membre invalide.', 'error');
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'ATTENTION : cette opération supprimera définitivement cette affectation de mission. Elle ne supprimera ni le compte utilisateur, ni son profil, ni son appartenance à l’organisation, ni la mission. Confirmer ?'
+    );
+
+    if (!confirmed) return;
+
+    await runBusy(
+      'mission_assignment_delete',
+      () => invokeSuperApi({
+        action: 'mission_assignment_delete',
+        mission_id: missionId,
+        user_id: userId
+      }, targetOrgId),
+      'Affectation supprimée définitivement.'
     );
   }
 
@@ -1160,6 +1308,7 @@
 
   async function handleActivityUpdate(form) {
     const fd = new FormData(form);
+
     const activityId = clean(fd.get('activity_id'));
     const targetOrgId = resolveOrgId();
 
@@ -1296,7 +1445,9 @@
       }
     } else {
       comment = clean(
-        window.prompt('Commentaire de validation (facultatif) :')
+        window.prompt(
+          'Commentaire de validation (facultatif) :'
+        )
       );
     }
 
@@ -1391,6 +1542,7 @@
     const fd = new FormData(form);
 
     const file = fd.get('file');
+
     const documentType =
       clean(fd.get('document_type')) || 'other';
 
@@ -1414,7 +1566,10 @@
     }
 
     if (file.size > MAX_FILE_BYTES) {
-      notify('Le fichier dépasse la limite de 100 Mo.', 'error');
+      notify(
+        'Le fichier dépasse la limite de 100 Mo.',
+        'error'
+      );
       return;
     }
 
@@ -1427,6 +1582,11 @@
       `${Date.now()}_${sanitizeFileName(file.name)}`;
 
     const filePath = `${orgId}/${missionId}/${safeName}`;
+
+    if (!isSafeStoragePath(filePath)) {
+      notify('Chemin de stockage invalide.', 'error');
+      return;
+    }
 
     await runBusy(
       'document_upload',
@@ -1461,6 +1621,7 @@
             description:
               clean(fd.get('description')) || null
           }, orgId);
+
         } catch (metadataError) {
           try {
             const { error: removeError } =
@@ -1489,8 +1650,16 @@
   async function handleSignedDownload(filePath) {
     const client = getSupabaseClient();
 
-    if (!client || !client.storage || !isSafeStoragePath(filePath)) {
-      notify('Document ou stockage indisponible.', 'error');
+    if (
+      !client ||
+      !client.storage ||
+      !isSafeStoragePath(filePath)
+    ) {
+      notify(
+        'Document ou stockage indisponible.',
+        'error'
+      );
+
       return;
     }
 
@@ -1499,6 +1668,7 @@
         'Le téléchargement nécessite une connexion Internet.',
         'error'
       );
+
       return;
     }
 
@@ -1515,12 +1685,15 @@
       }
 
       const link = document.createElement('a');
+
       link.href = data.signedUrl;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
+
       document.body.appendChild(link);
       link.click();
       link.remove();
+
     } catch (error) {
       notify(
         error.message || 'Erreur lors du téléchargement.',
@@ -1553,14 +1726,17 @@
     const trimmedComment = clean(comment);
 
     if (
-      (workflowAction === 'return' ||
-       workflowAction === 'reject') &&
+      (
+        workflowAction === 'return' ||
+        workflowAction === 'reject'
+      ) &&
       !trimmedComment
     ) {
       notify(
         'Un commentaire est obligatoire pour retourner ou rejeter une tâche.',
         'error'
       );
+
       return;
     }
 
@@ -1603,42 +1779,55 @@
 
     return {
       totalMissions: missions.length,
+
       planned: missions.filter(
         (x) => x.status === 'planned'
       ).length,
+
       inProgress: missions.filter(
         (x) => x.status === 'ongoing'
       ).length,
+
       completed: missions.filter(
         (x) => x.status === 'completed'
       ).length,
+
       closedOrHold: missions.filter(
         (x) =>
           x.status === 'cancelled' ||
           x.status === 'suspended'
       ).length,
+
       assignments: state.data.assignments.length,
+
       activities: activities.length,
+
       completedActivities: activities.filter(
         (x) => x.status === 'completed'
       ).length,
+
       avgProgress,
+
       reportsSubmitted: reports.filter(
         (x) => x.status === 'submitted'
       ).length,
+
       reportsApproved: reports.filter(
         (x) => x.status === 'approved'
       ).length,
+
       reportsPending: reports.filter(
         (x) =>
           x.status === 'draft' ||
           x.status === 'returned'
       ).length,
+
       actionsOpen: actions.filter(
         (x) =>
           x.status === 'pending' ||
           x.status === 'in_progress'
       ).length,
+
       actionsLate: actions.filter((x) => {
         if (
           x.status === 'completed' ||
@@ -1650,6 +1839,7 @@
 
         return Date.parse(x.due_date) < now;
       }).length,
+
       docs: state.data.documents.length,
       inboxCount: state.data.inbox.length
     };
@@ -1725,8 +1915,13 @@
           margin-top:5px;
         }
 
-        .um-resp-kpi.brown { border-left-color:var(--b); }
-        .um-resp-kpi.burgundy { border-left-color:var(--r); }
+        .um-resp-kpi.brown {
+          border-left-color:var(--b);
+        }
+
+        .um-resp-kpi.burgundy {
+          border-left-color:var(--r);
+        }
 
         .um-resp-card {
           border:1px solid #e5e7eb;
@@ -1773,8 +1968,13 @@
           margin:2px;
         }
 
-        .um-resp-btn.sec { background:var(--b); }
-        .um-resp-btn.warn { background:var(--r); }
+        .um-resp-btn.sec {
+          background:var(--b);
+        }
+
+        .um-resp-btn.warn {
+          background:var(--r);
+        }
 
         .um-resp-btn:disabled {
           opacity:.55;
@@ -1845,10 +2045,21 @@
         }
 
         @media(max-width:600px) {
-          .um-resp-table { font-size:12px; }
-          .um-resp-card { padding:10px; }
-          .um-resp-tabs { gap:4px; }
-          .um-resp-tab { padding:6px 8px; }
+          .um-resp-table {
+            font-size:12px;
+          }
+
+          .um-resp-card {
+            padding:10px;
+          }
+
+          .um-resp-tabs {
+            gap:4px;
+          }
+
+          .um-resp-tab {
+            padding:6px 8px;
+          }
         }
       </style>
     `;
@@ -2119,16 +2330,19 @@
           <div class="um-resp-row">
             <select name="user_id" required>
               <option value="">Sélectionner un membre</option>
-              ${state.data.orgMembers.map((member) => `
-                <option value="${escapeHtml(member.user_id || member.id)}">
-                  ${escapeHtml(
-                    member.full_name ||
-                    member.email ||
-                    member.user_id ||
-                    member.id
-                  )}
-                </option>
-              `).join('')}
+
+              ${state.data.orgMembers
+                .filter((member) => member.active !== false)
+                .map((member) => `
+                  <option value="${escapeHtml(member.user_id || member.id)}">
+                    ${escapeHtml(
+                      member.full_name ||
+                      member.email ||
+                      member.user_id ||
+                      member.id
+                    )}
+                  </option>
+                `).join('')}
             </select>
 
             <select name="assignment_role">
@@ -2149,13 +2363,18 @@
       <div class="um-resp-card">
         <h3>Membres affectés</h3>
 
+        <p class="um-resp-muted">
+          « Retirer » désactive l’affectation et conserve son historique.
+          « Supprimer définitivement » efface uniquement cette affectation.
+        </p>
+
         <table class="um-resp-table">
           <thead>
             <tr>
               <th>Utilisateur</th>
               <th>Rôle</th>
               <th>Statut</th>
-              <th>Action</th>
+              <th>Actions</th>
             </tr>
           </thead>
 
@@ -2164,14 +2383,38 @@
               rows.map((item) => `
                 <tr>
                   <td>${escapeHtml(item.user_id || '—')}</td>
-                  <td>${escapeHtml(item.assignment_role || item.role || '—')}</td>
-                  <td>${escapeHtml(item.active === false ? 'Inactif' : 'Actif')}</td>
+
                   <td>
+                    ${escapeHtml(item.assignment_role || item.role || '—')}
+                  </td>
+
+                  <td>
+                    ${escapeHtml(
+                      item.active === false ? 'Inactif' : 'Actif'
+                    )}
+                  </td>
+
+                  <td>
+                    ${
+                      item.active === false
+                        ? ''
+                        : `
+                          <button
+                            class="um-resp-btn warn"
+                            data-unassign="${escapeHtml(item.user_id || '')}"
+                            ${state.busyKey ? 'disabled' : ''}
+                          >
+                            Retirer
+                          </button>
+                        `
+                    }
+
                     <button
-                      class="um-resp-btn warn"
-                      data-unassign="${escapeHtml(item.user_id || '')}"
+                      class="um-resp-btn sec"
+                      data-delete-assignment="${escapeHtml(item.user_id || '')}"
+                      ${state.busyKey ? 'disabled' : ''}
                     >
-                      Retirer
+                      Supprimer définitivement
                     </button>
                   </td>
                 </tr>
@@ -2210,11 +2453,19 @@
           <div class="um-resp-row">
             <select name="assigned_to">
               <option value="">Non affectée</option>
-              ${state.data.orgMembers.map((member) => `
-                <option value="${escapeHtml(member.user_id || member.id)}">
-                  ${escapeHtml(member.full_name || member.email || member.user_id || member.id)}
-                </option>
-              `).join('')}
+
+              ${state.data.orgMembers
+                .filter((member) => member.active !== false)
+                .map((member) => `
+                  <option value="${escapeHtml(member.user_id || member.id)}">
+                    ${escapeHtml(
+                      member.full_name ||
+                      member.email ||
+                      member.user_id ||
+                      member.id
+                    )}
+                  </option>
+                `).join('')}
             </select>
 
             <select name="priority">
@@ -2332,22 +2583,29 @@
                   <td>${escapeHtml(item.title || '')}</td>
                   <td>${escapeHtml(item.status || '')}</td>
                   <td>${escapeHtml(formatDate(item.created_at))}</td>
+
                   <td>
                     ${
                       item.status === 'submitted' &&
                       isOrganizationAdmin()
                         ? `
-                          <button class="um-resp-btn"
+                          <button
+                            class="um-resp-btn"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="approve">Approuver</button>
+                            data-decision="approve"
+                          >Approuver</button>
 
-                          <button class="um-resp-btn sec"
+                          <button
+                            class="um-resp-btn sec"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="return">Retourner</button>
+                            data-decision="return"
+                          >Retourner</button>
 
-                          <button class="um-resp-btn warn"
+                          <button
+                            class="um-resp-btn warn"
                             data-review-report="${escapeHtml(item.id)}"
-                            data-decision="reject">Rejeter</button>
+                            data-decision="reject"
+                          >Rejeter</button>
                         `
                         : '—'
                     }
@@ -2382,8 +2640,11 @@
             <input type="date" name="due_date" />
           </div>
 
-          <textarea name="action_description" rows="2"
-            placeholder="Description de l'action corrective"></textarea>
+          <textarea
+            name="action_description"
+            rows="2"
+            placeholder="Description de l'action corrective"
+          ></textarea>
 
           <button class="um-resp-btn" type="submit">
             Ajouter l'action
@@ -2413,6 +2674,7 @@
                   <td>${escapeHtml(item.responsible_name || '—')}</td>
                   <td>${escapeHtml(formatDate(item.due_date))}</td>
                   <td>${escapeHtml(item.status || '')}</td>
+
                   <td>
                     <select data-action-status="${escapeHtml(item.id)}">
                       ${optionList(
@@ -2457,8 +2719,11 @@
             <input type="file" name="file" required />
           </div>
 
-          <textarea name="description" rows="2"
-            placeholder="Description du document"></textarea>
+          <textarea
+            name="description"
+            rows="2"
+            placeholder="Description du document"
+          ></textarea>
 
           <button class="um-resp-btn" type="submit">
             Téléverser le document
@@ -2486,9 +2751,12 @@
                   <td>${escapeHtml(item.file_name || '')}</td>
                   <td>${escapeHtml(item.document_type || '')}</td>
                   <td>${escapeHtml(formatBytes(item.file_size))}</td>
+
                   <td>
-                    <button class="um-resp-btn sec"
-                      data-download="${escapeHtml(item.file_path || '')}">
+                    <button
+                      class="um-resp-btn sec"
+                      data-download="${escapeHtml(item.file_path || '')}"
+                    >
                       Télécharger
                     </button>
                   </td>
@@ -2511,9 +2779,11 @@
           Source : v_data_workflow_my_inbox
         </p>
 
-        <input data-wf-comment
+        <input
+          data-wf-comment
           placeholder="Commentaire obligatoire pour un retour ou un rejet"
-          style="margin-bottom:10px;" />
+          style="margin-bottom:10px;"
+        />
 
         <table class="um-resp-table">
           <thead>
@@ -2543,17 +2813,23 @@
                     <td>${escapeHtml(task.status || '')}</td>
 
                     <td>
-                      <button class="um-resp-btn"
+                      <button
+                        class="um-resp-btn"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="approve">Valider</button>
+                        data-wf-act="approve"
+                      >Valider</button>
 
-                      <button class="um-resp-btn sec"
+                      <button
+                        class="um-resp-btn sec"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="return">Retourner</button>
+                        data-wf-act="return"
+                      >Retourner</button>
 
-                      <button class="um-resp-btn warn"
+                      <button
+                        class="um-resp-btn warn"
                         data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="reject">Rejeter</button>
+                        data-wf-act="reject"
+                      >Rejeter</button>
                     </td>
                   </tr>
                 `;
@@ -2713,9 +2989,11 @@
       bodyHtml = `
         <div class="um-resp-card">
           <h3>Aucune organisation active</h3>
+
           <p>
             Le module attend une organisation sélectionnée dans U-MEAL PRO.
           </p>
+
           <p class="um-resp-muted">
             Vérifiez le sélecteur d'organisation dans l'application,
             puis cliquez sur Actualiser.
@@ -2727,30 +3005,39 @@
         case 'dashboard':
           bodyHtml = renderDashboard();
           break;
+
         case 'missions':
           bodyHtml = renderMissions();
           break;
+
         case 'team':
           bodyHtml = renderTeam();
           break;
+
         case 'activities':
           bodyHtml = renderActivities();
           break;
+
         case 'reports':
           bodyHtml = renderReports();
           break;
+
         case 'actions':
           bodyHtml = renderActions();
           break;
+
         case 'documents':
           bodyHtml = renderDocuments();
           break;
+
         case 'workflow':
           bodyHtml = renderWorkflow();
           break;
+
         case 'catalog':
           bodyHtml = renderCatalog();
           break;
+
         default:
           bodyHtml = renderDashboard();
       }
@@ -2881,10 +3168,24 @@
         return;
       }
 
+      const deleteAssignmentButton =
+        target.closest('[data-delete-assignment]');
+
+      if (deleteAssignmentButton) {
+        handleDeleteAssignment(
+          deleteAssignmentButton.dataset.deleteAssignment
+        );
+
+        return;
+      }
+
       const unassignButton = target.closest('[data-unassign]');
 
       if (unassignButton) {
-        handleUnassignMember(unassignButton.dataset.unassign);
+        handleUnassignMember(
+          unassignButton.dataset.unassign
+        );
+
         return;
       }
 
@@ -2943,6 +3244,7 @@
             'Le taux doit être compris entre 0 et 100.',
             'error'
           );
+
           return;
         }
 
@@ -2975,6 +3277,7 @@
 
       if (target.matches('[data-filter="search"]')) {
         const position = target.selectionStart;
+
         state.search = target.value;
 
         rerender();
@@ -2996,6 +3299,7 @@
 
       if (target.matches('[data-catalog-search]')) {
         const position = target.selectionStart;
+
         state.catalogFilter = target.value;
 
         rerender();
@@ -3051,7 +3355,11 @@
       event.preventDefault();
 
       if (state.busyKey) {
-        notify('Une opération est déjà en cours.', 'info');
+        notify(
+          'Une opération est déjà en cours.',
+          'info'
+        );
+
         return;
       }
 
@@ -3061,21 +3369,27 @@
         case 'mission_create':
           handleMissionCreate(form);
           break;
+
         case 'mission_assign':
           handleAssignMember(form);
           break;
+
         case 'activity_create':
           handleActivityCreate(form);
           break;
+
         case 'report_save':
           handleReportSave(form);
           break;
+
         case 'action_create':
           handleActionItemCreate(form);
           break;
+
         case 'document_upload':
           handleDocumentUpload(form);
           break;
+
         default:
           console.warn(
             '[responsabilites] Formulaire non reconnu :',
@@ -3104,12 +3418,15 @@
 
         state.busyKey = null;
         state.error = null;
+
         state.notice = {
-          message: 'Organisation modifiée. Chargement des données...',
+          message:
+            'Organisation modifiée. Chargement des données...',
           type: 'info'
         };
 
         state.loading = true;
+
         rerender();
 
         loadAllData(false);
@@ -3140,12 +3457,16 @@
     const resolvedOrgId = resolveOrgId();
 
     state.data.user = resolveUser();
+
     state.data.organization =
       organization ||
       context.organization ||
       null;
 
-    state.data.orgId = isValidUuid(resolvedOrgId) ? resolvedOrgId : null;
+    state.data.orgId =
+      isValidUuid(resolvedOrgId)
+        ? resolvedOrgId
+        : null;
 
     rootContainer.innerHTML = renderHtml();
 
