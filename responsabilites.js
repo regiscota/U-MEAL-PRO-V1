@@ -3,9 +3,15 @@
  * U-MEAL PRO V1
  * MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.1
+ * VERSION : 1.9.2
  * Compatible : core.js v7.3.0 / super-api v1.9.0
  * Storage : umeal-media (bucket privé)
+ *
+ * CORRECTIONS v1.9.2 :
+ * - Utilisation prioritaire de l'API officielle UM.getSupabase()
+ * - Vérification du client Supabase avant utilisation
+ * - Les erreurs de lecture des tables ne sont plus masquées
+ * - Affichage du nom de la ressource qui provoque une erreur
  *
  * CORRECTIONS v1.9.1 :
  * - Détection correcte de l'organisation via l'API officielle du core
@@ -23,7 +29,7 @@
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.1';
+  const MODULE_VERSION = '1.9.2';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -281,10 +287,47 @@
 
     if (!um) return null;
 
+    /*
+     * API officielle du core.js v7.3.0.
+     * C'est cette méthode qui fournit le client réellement initialisé
+     * par l'application après la configuration et l'authentification.
+     */
+    if (typeof um.getSupabase === 'function') {
+      try {
+        const client = um.getSupabase();
+
+        if (
+          client &&
+          typeof client.from === 'function' &&
+          client.functions &&
+          typeof client.functions.invoke === 'function'
+        ) {
+          return client;
+        }
+
+        if (client) {
+          console.warn(
+            '[responsabilites] UM.getSupabase() a retourné un client incomplet.'
+          );
+        }
+      } catch (error) {
+        console.warn('[responsabilites] UM.getSupabase() :', error);
+      }
+    }
+
+    // Compatibilité avec d'anciennes versions du core.
     if (typeof um.getClient === 'function') {
       try {
         const client = um.getClient();
-        if (client) return client;
+
+        if (
+          client &&
+          typeof client.from === 'function' &&
+          client.functions &&
+          typeof client.functions.invoke === 'function'
+        ) {
+          return client;
+        }
       } catch (error) {
         console.warn('[responsabilites] getClient :', error);
       }
@@ -293,17 +336,39 @@
     if (typeof um.client === 'function') {
       try {
         const client = um.client();
-        if (client) return client;
+
+        if (
+          client &&
+          typeof client.from === 'function' &&
+          client.functions &&
+          typeof client.functions.invoke === 'function'
+        ) {
+          return client;
+        }
       } catch (error) {
-        console.warn('[responsabilites] client :', error);
+        console.warn('[responsabilites] client() :', error);
       }
     }
 
-    return um.supabase || (
-      um.client && typeof um.client.from === 'function'
-        ? um.client
-        : null
-    );
+    const fallback =
+      um.supabase ||
+      (
+        um.client &&
+        typeof um.client.from === 'function'
+          ? um.client
+          : null
+      );
+
+    if (
+      fallback &&
+      typeof fallback.from === 'function' &&
+      fallback.functions &&
+      typeof fallback.functions.invoke === 'function'
+    ) {
+      return fallback;
+    }
+
+    return null;
   }
 
   /*
@@ -381,13 +446,7 @@
       organization.organization_id ||
       organization.org_id ||
       null;
-
-    if (!id) return null;
-
-    return Object.assign({}, organization, { id });
-  }
-
-  function resolveOrgId() {
+      function resolveOrgId() {
     const organization = resolveOrganization();
 
     if (organization && organization.id) {
@@ -743,37 +802,139 @@
 
   async function safeSelect(client, table, orgId, orderColumn) {
     if (!client || typeof client.from !== 'function') {
-      return [];
+      throw new Error(
+        `Lecture ${table} impossible : client Supabase indisponible.`
+      );
     }
 
-    let query = client.from(table).select('*');
+    let query;
 
-    if (
-      orgId &&
-      table !== 'profiles' &&
-      table !== 'v_data_workflow_my_inbox'
-    ) {
-      query = query.eq('organization_id', orgId);
-    }
+    try {
+      query = client.from(table).select('*');
 
-    if (orderColumn) {
-      query = query.order(orderColumn, {
-        ascending: false
-      });
-    }
+      if (
+        orgId &&
+        table !== 'profiles' &&
+        table !== 'v_data_workflow_my_inbox'
+      ) {
+        query = query.eq('organization_id', orgId);
+      }
 
-    const { data, error } = await query.limit(250);
+      if (orderColumn) {
+        query = query.order(orderColumn, {
+          ascending: false
+        });
+      }
 
-    if (error) {
-      console.warn(
-        `[responsabilites] Lecture ${table} :`,
-        error.message
+      const { data, error } = await query.limit(250);
+
+      if (error) {
+        console.error(
+          `[responsabilites] Échec de lecture de ${table} :`,
+          error
+        );
+
+        throw new Error(
+          `Erreur de lecture de la table/vue "${table}" : ${
+            error.message || 'Erreur Supabase non précisée.'
+          }`
+        );
+      }
+
+      if (data == null) return [];
+
+      if (!Array.isArray(data)) {
+        throw new Error(
+          `La ressource "${table}" n'a pas retourné une liste valide.`
+        );
+      }
+
+      return data;
+    } catch (error) {
+      console.error(
+        `[responsabilites] safeSelect("${table}") :`,
+        error
       );
 
-      return [];
+      throw error;
+    }
+  }
+      /* =========================================================================
+     4. LECTURE DES DONNÉES
+     ========================================================================= */
+
+  async function safeSelect(client, table, orgId, orderColumn) {
+    if (!client || typeof client.from !== 'function') {
+      throw new Error(
+        `Lecture ${table} impossible : client Supabase indisponible.`
+      );
     }
 
-    return Array.isArray(data) ? data : [];
+    let query;
+
+    try {
+      query = client.from(table).select('*');
+
+      if (
+        orgId &&
+        table !== 'profiles' &&
+        table !== 'v_data_workflow_my_inbox'
+      ) {
+        query = query.eq('organization_id', orgId);
+      }
+
+      if (orderColumn) {
+        query = query.order(orderColumn, {
+          ascending: false
+        });
+      }
+
+      const { data, error } = await query.limit(250);
+
+      if (error) {
+        console.error(
+          `[responsabilites] Échec de lecture de ${table} :`,
+          error
+        );
+
+        throw new Error(
+          `Erreur de lecture de la table/vue "${table}" : ${
+            error.message || 'Erreur Supabase non précisée.'
+          }`
+        );
+      }
+
+      if (data == null) return [];
+
+      if (!Array.isArray(data)) {
+        throw new Error(
+          `Réponse inattendue lors de la lecture de "${table}".`
+        );
+      }
+
+      return data;
+    } catch (error) {
+      if (
+        error &&
+        typeof error.message === 'string' &&
+        error.message.includes(`"${table}"`)
+      ) {
+        throw error;
+      }
+
+      console.error(
+        `[responsabilites] Exception pendant la lecture de ${table} :`,
+        error
+      );
+
+      throw new Error(
+        `Impossible de lire "${table}" : ${
+          error && error.message
+            ? error.message
+            : 'Erreur inconnue.'
+        }`
+      );
+    }
   }
 
   async function loadAllData(silent) {
@@ -1144,7 +1305,7 @@
       start_date: clean(fd.get('start_date')) || null,
       due_date: clean(fd.get('due_date')) || null,
       priority: clean(fd.get('priority')) || 'normal'
-    };
+            };
 
     await runBusy(
       'mission_activity_create',
@@ -1587,8 +1748,7 @@
           ) / activities.length
         )
       : 0;
-
-    return {
+        return {
       totalMissions: missions.length,
       planned: missions.filter(
         (x) => x.status === 'planned'
@@ -2001,6 +2161,10 @@
 
             <select name="currency">
               <option value="XAF">XAF</option>
+              <option value="EUR">EUR</option>
+              <option value="USD">USD</option>
+            </select>
+                          <option value="XAF">XAF</option>
               <option value="EUR">EUR</option>
               <option value="USD">USD</option>
             </select>
@@ -2417,8 +2581,7 @@
       </div>
     `;
   }
-
-  function renderDocuments() {
+      function renderDocuments() {
     const missionId = state.selectedMissionId;
 
     const rows = state.data.documents.filter(
@@ -2857,6 +3020,84 @@
         state.selectedMissionId =
           selectButton.dataset.selectMission;
 
+        rerender();
+        return;
+      }
+
+      const unassignButton = target.closest('[data-unassign]');
+
+      if (unassignButton) {
+        handleUnassignMember(unassignButton.dataset.unassign);
+        return;
+      }
+
+      const downloadButton = target.closest('[data-download]');
+
+      if (downloadButton) {
+        handleSignedDownload(downloadButton.dataset.download);
+        return;
+      }
+
+      const reviewButton = target.closest('[data-review-report]');
+
+      if (reviewButton) {
+        handleReportReview(
+          reviewButton.dataset.reviewReport,
+          reviewButton.dataset.decision
+        );
+        return;
+      }
+
+      const workflowButton = target.closest('[data-wf]');
+
+      if (workflowButton) {
+        const commentInput =
+          container.querySelector('[data-wf-comment]');
+
+        handleWorkflowProcess(
+          workflowButton.dataset.wf,
+          workflowButton.dataset.wfAct,
+          commentInput ? commentInput.value : ''
+        );
+      }
+    });
+      /* =========================================================================
+     15. ÉVÉNEMENTS
+     ========================================================================= */
+
+  function bindEvents(container) {
+    if (!container) return;
+
+    if (container.dataset.umRespBound === '1') {
+      return;
+    }
+
+    container.dataset.umRespBound = '1';
+
+    container.addEventListener('click', (event) => {
+      const target = event.target;
+
+      if (!target || !target.closest) return;
+
+      const tabButton = target.closest('[data-tab]');
+
+      if (tabButton) {
+        state.tab = tabButton.dataset.tab;
+        rerender();
+        return;
+      }
+
+      if (target.closest('[data-refresh]')) {
+        loadAllData(false);
+        return;
+      }
+
+      const selectButton = target.closest('[data-select-mission]');
+
+      if (selectButton) {
+        state.selectedMissionId =
+          selectButton.dataset.selectMission;
+
         notify('Mission sélectionnée.', 'info');
         return;
       }
@@ -3159,3 +3400,4 @@
 
 })();
 
+    if (!id) return null;
