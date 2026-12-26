@@ -1,9 +1,8 @@
-
 /* =========================================================
    U-MEAL PRO V1
    MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
-   VERSION 1.5.1
-   Compatible avec super-api v1.8.2
+   VERSION 1.6.0
+   Compatible avec super-api v1.8.3
    ========================================================= */
 
 (function () {
@@ -15,7 +14,7 @@
     return;
   }
 
-  const VERSION = '1.5.1';
+  const VERSION = '1.6.0';
   const BUCKET = 'umeal-missions';
   const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
@@ -498,8 +497,7 @@
     const body = element('tbody');
     table.append(thead, body);
     wrapper.appendChild(table);
-
-    return { wrapper, table, body };
+         return { wrapper, table, body };
   }
 
   function addTableRow(body, values) {
@@ -818,6 +816,8 @@
       cancelled: 'Annulée',
       archived: 'Archivée',
       pending: 'En attente',
+      in_progress: 'En cours',
+      assigned: 'Affectée',
       submitted: 'Transmis',
       under_review: 'En examen',
       returned: 'Retourné',
@@ -997,8 +997,7 @@
 
     container.append(form, message);
   }
-
-  // =======================================================
+     // =======================================================
   // 8. ACTIVITES DE MISSION
   // =======================================================
 
@@ -1354,7 +1353,13 @@
             report,
             'return',
             target
-          ))
+          )),
+          button('Rejeter', () => reviewReport(
+            mission,
+            report,
+            'reject',
+            target
+          ), 'danger')
         );
       } else {
         actionCell.textContent = '—';
@@ -1371,13 +1376,15 @@
     const comment = window.prompt(
       decision === 'approve'
         ? 'Commentaire de validation (facultatif) :'
-        : 'Motif du retour pour correction :'
+        : decision === 'reject'
+          ? 'Motif du rejet :'
+          : 'Motif du retour pour correction :'
     );
 
     if (comment === null) return;
 
-    if (decision === 'return' && !clean(comment)) {
-      window.alert('Le motif du retour est obligatoire.');
+    if (decision !== 'approve' && !clean(comment)) {
+      window.alert(decision === 'reject' ? 'Le motif du rejet est obligatoire.' : 'Le motif du retour est obligatoire.');
       return;
     }
 
@@ -1399,6 +1406,194 @@
   }
 
   // =======================================================
+  // 10. ACTIONS CORRECTIVES DE MISSION
+  // =======================================================
+
+  async function canManageMissionCorrectiveActions(mission) {
+    if (isOrganizationAdmin()) return true;
+
+    const userId = getUserId();
+    if (!userId) return false;
+
+    const client = getClient();
+    const { data, error } = await client
+      .from('mission_assignments')
+      .select('assignment_role')
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .eq('user_id', userId)
+      .eq('active', true)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    return !!data &&
+      ['mission_leader', 'supervisor'].includes(data.assignment_role);
+  }
+
+  function renderCorrectiveActionForm(container, mission, reload) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const title = input('text', 'Intitulé de l’action corrective');
+    const description = textarea('Description et mesures à prendre');
+    const responsible = input('text', 'Nom du responsable');
+    const dueDate = input('date', '');
+    const message = element('div');
+    const submit = element('button', 'rp-button primary', 'Ajouter l’action corrective');
+    submit.type = 'submit';
+
+    form.append(
+      field('Action corrective *', title),
+      field('Description', description),
+      field('Responsable', responsible),
+      field('Date limite', dueDate),
+      submit
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+
+      if (!clean(title.value)) {
+        showMessage(message, 'Le titre de l’action corrective est obligatoire.', true);
+        return;
+      }
+
+      submit.disabled = true;
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_add_action_item',
+          organization_id: mission.organization_id,
+          mission_id: mission.id,
+          action_title: clean(title.value),
+          action_description: clean(description.value) || null,
+          responsible_name: clean(responsible.value) || null,
+          due_date: dueDate.value || null
+        });
+
+        showMessage(message, result.message || 'Action corrective créée.', false);
+        form.reset();
+        await reload();
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    container.append(form, message);
+  }
+
+  function editCorrectiveAction(item, mission, target) {
+    const form = element('form', 'rp-form');
+    form.noValidate = true;
+
+    const title = input('text', 'Intitulé', item.action_title);
+    const description = textarea('Description', item.action_description);
+    const responsible = input('text', 'Responsable', item.responsible_name);
+    const dueDate = input('date', '', formatDate(item.due_date) === '—' ? '' : formatDate(item.due_date));
+    const status = select([
+      ['pending', 'En attente'],
+      ['in_progress', 'En cours'],
+      ['completed', 'Terminée'],
+             ['cancelled', 'Annulée']
+    ], item.status || 'pending');
+
+    const message = element('div');
+    const submit = element('button', 'rp-button primary', 'Enregistrer les modifications');
+    submit.type = 'submit';
+
+    form.append(
+      field('Action corrective *', title),
+      field('Description', description),
+      field('Responsable', responsible),
+      field('Date limite', dueDate),
+      field('Statut', status),
+      submit,
+      button('Annuler', () => loadCorrectiveActions(mission, target))
+    );
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!clean(title.value)) {
+        showMessage(message, 'Le titre de l’action corrective est obligatoire.', true);
+        return;
+      }
+
+      submit.disabled = true;
+      try {
+        const result = await invokeSuperApi({
+          action: 'mission_update_action_item',
+          organization_id: mission.organization_id,
+          action_item_id: item.id,
+          action_title: clean(title.value),
+          action_description: clean(description.value) || null,
+          responsible_name: clean(responsible.value) || null,
+          due_date: dueDate.value || null,
+          status: status.value
+        });
+
+        showMessage(message, result.message || 'Action corrective mise à jour.', false);
+        await loadCorrectiveActions(mission, target);
+      } catch (error) {
+        showMessage(message, error.message || String(error), true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    target.replaceChildren(form, message);
+  }
+
+  async function loadCorrectiveActions(mission, target) {
+    const client = getClient();
+    const { data, error } = await client
+      .from('mission_action_items')
+      .select('id,action_title,action_description,responsible_name,due_date,status,created_at')
+      .eq('organization_id', mission.organization_id)
+      .eq('mission_id', mission.id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    target.replaceChildren();
+    if (!data || !data.length) {
+      target.appendChild(emptyState(
+        'Aucune action corrective',
+        'Aucune mesure corrective n’a encore été enregistrée pour cette mission.'
+      ));
+      return;
+    }
+
+    const canManage = await canManageMissionCorrectiveActions(mission);
+    const table = createTable([
+      'Action corrective', 'Responsable', 'Échéance', 'Statut', 'Description', 'Action'
+    ]);
+
+    data.forEach(item => {
+      const row = element('tr');
+      [
+        item.action_title,
+        item.responsible_name || '—',
+        formatDate(item.due_date),
+        statusLabel(item.status),
+        item.action_description || '—'
+      ].forEach(value => row.appendChild(element('td', '', value)));
+
+      const actionCell = element('td');
+      if (canManage) {
+        actionCell.appendChild(button('Modifier', () => editCorrectiveAction(item, mission, target)));
+      } else {
+        actionCell.textContent = '—';
+      }
+      row.appendChild(actionCell);
+      table.body.appendChild(row);
+    });
+
+    target.appendChild(table.wrapper);
+  }
+
+  // =======================================================
   // 10. DOCUMENTS ET TELEVERSEMENT STORAGE
   // =======================================================
 
@@ -1408,7 +1603,6 @@
     ['attendance_sheet', 'Liste de présence'],
     ['terms_of_reference', 'Termes de référence'],
     ['mission_order', 'Ordre de mission'],
-    ['receipt', 'Justificatif'],
     ['other', 'Autre']
   ];
 
@@ -1802,7 +1996,7 @@
 
     if (!data || !data.length) {
       target.appendChild(
-        emptyState('Aucun historique', 'Aucune opération enregistrée.')
+                 emptyState('Aucun historique', 'Aucune opération enregistrée.')
       );
       return;
     }
@@ -1941,6 +2135,26 @@
       loadReports(mission, reportsList)
     );
 
+    const correctiveActionsBox = element('div', 'rp-section');
+    correctiveActionsBox.appendChild(
+      heading('Actions correctives', 'Suivi des mesures correctives, des responsables et des échéances.', 'PLAN DE SUIVI')
+    );
+
+    const correctiveActionsList = element('div');
+    correctiveActionsBox.appendChild(correctiveActionsList);
+
+    try {
+      if (await canManageMissionCorrectiveActions(mission)) {
+        renderCorrectiveActionForm(correctiveActionsBox, mission, () =>
+          loadCorrectiveActions(mission, correctiveActionsList)
+        );
+      }
+    } catch (permissionError) {
+      correctiveActionsBox.appendChild(
+        element('div', 'rp-message error', permissionError.message || String(permissionError))
+      );
+    }
+
     const documentsBox = element('div', 'rp-section');
     documentsBox.appendChild(
       heading('Documents et pièces jointes', 'Téléversement et consultation des documents.', 'MÉDIATHÈQUE DE MISSION')
@@ -1965,6 +2179,7 @@
       activitiesBox,
       assignmentsBox,
       reportsBox,
+      correctiveActionsBox,
       documentsBox,
       historyBox
     );
@@ -1973,6 +2188,7 @@
       () => loadActivities(mission, activitiesList),
       () => loadAssignments(mission, assignmentsList),
       () => loadReports(mission, reportsList),
+      () => loadCorrectiveActions(mission, correctiveActionsList),
       () => loadDocuments(mission, documentsList),
       () => loadMissionHistory(mission, historyList)
     ];
@@ -2280,7 +2496,7 @@
         card.appendChild(meta);
         if (task.review_comment) {
           const review = element('div', 'rp-message' + (task.status === 'returned' ? ' error' : ''));
-          review.textContent = 'Observation / motif : ' + task.review_comment;
+                     review.textContent = 'Observation / motif : ' + task.review_comment;
           card.appendChild(review);
         }
 
