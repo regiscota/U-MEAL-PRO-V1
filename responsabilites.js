@@ -3,9 +3,15 @@
  * U-MEAL PRO V1
  * MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.3
- * Compatible : core.js v7.3.1 / super-api v1.9.2
+ * VERSION : 1.9.4
+ * Compatible : core.js v7.3.1 / super-api v1.9.3
  * Storage : umeal-media (bucket privé)
+ *
+ * CORRECTIONS v1.9.4 :
+ * - Archivage logique des missions avec super-api mission_delete.
+ * - Corbeille séparée des missions actives et restauration mission_restore.
+ * - Historique des opérations sur les missions.
+ * - Contrôle d'accès administrateur et isolation par organisation.
  *
  * CORRECTIONS v1.9.3 :
  * - Compatibilité directe avec UM.getSupabase() de core.js v7.3.1.
@@ -20,7 +26,7 @@
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.3';
+  const MODULE_VERSION = '1.9.4';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -154,6 +160,7 @@
   const DATA_ARRAY_KEYS = [
     'projects',
     'missions',
+    'archivedMissions',
     'assignments',
     'activities',
     'reports',
@@ -185,6 +192,7 @@
       organization: null,
       projects: [],
       missions: [],
+      archivedMissions: [],
       assignments: [],
       activities: [],
       reports: [],
@@ -452,8 +460,7 @@
         // L'absence d'organisation est gérée par le module.
       }
     }
-
-    return null;
+        return null;
   }
 
   function resolveUser() {
@@ -914,8 +921,7 @@
 
     state.data.orgId = orgId;
     state.data.organization = organization || null;
-
-    if (!silent) {
+        if (!silent) {
       state.loading = true;
     }
 
@@ -985,7 +991,14 @@
       }
 
       state.data.projects = projects;
-      state.data.missions = missions;
+      // Les missions archivées restent en base et sont isolées
+      // des missions opérationnelles jusqu'à leur restauration.
+      state.data.missions = missions.filter(
+        (mission) => !mission.deleted_at
+      );
+      state.data.archivedMissions = missions.filter(
+        (mission) => !!mission.deleted_at
+      );
       state.data.assignments = assignments;
       state.data.activities = activities;
       state.data.reports = reports;
@@ -998,15 +1011,18 @@
 
       if (
         state.selectedMissionId &&
-        !missions.some(
+        !state.data.missions.some(
           (mission) => mission.id === state.selectedMissionId
         )
       ) {
         state.selectedMissionId = null;
       }
 
-      if (!state.selectedMissionId && missions.length > 0) {
-        state.selectedMissionId = missions[0].id;
+      if (
+        !state.selectedMissionId &&
+        state.data.missions.length > 0
+      ) {
+        state.selectedMissionId = state.data.missions[0].id;
       }
 
       state.cacheMeta.fromCache = false;
@@ -1128,6 +1144,78 @@
 
       state.tab = 'missions';
 
+      rerender();
+    }
+  }
+
+  async function handleMissionArchive(missionId) {
+    if (!isOrganizationAdmin()) {
+      notify('Seuls les administrateurs peuvent archiver une mission.', 'error');
+      return;
+    }
+
+    const mission = getMission(missionId);
+    if (!mission || !isValidUuid(missionId)) {
+      notify('Mission active introuvable ou identifiant invalide.', 'error');
+      return;
+    }
+
+    const targetOrgId = resolveOrgId();
+    const confirmed = window.confirm(
+      `Mettre la mission « ${mission.title || mission.mission_code || mission.id} » dans la corbeille ?\n\nLa mission ne sera pas détruite. Elle pourra être restaurée depuis la corbeille.`
+    );
+    if (!confirmed) return;
+
+    const result = await runBusy(
+      `mission_delete_${missionId}`,
+      () => invokeSuperApi({
+        action: 'mission_delete',
+        mission_id: missionId
+      }, targetOrgId),
+      'Mission déplacée dans la corbeille. Elle reste restaurable.'
+    );
+
+    if (result && resolveOrgId() === targetOrgId) {
+      if (state.selectedMissionId === missionId) {
+        state.selectedMissionId = null;
+      }
+      state.tab = 'missions';
+      rerender();
+    }
+  }
+
+  async function handleMissionRestore(missionId) {
+    if (!isOrganizationAdmin()) {
+      notify('Seuls les administrateurs peuvent restaurer une mission.', 'error');
+      return;
+    }
+
+    const mission = state.data.archivedMissions.find(
+      (item) => item.id === missionId
+    );
+    if (!mission || !isValidUuid(missionId)) {
+      notify('Mission archivée introuvable ou identifiant invalide.', 'error');
+      return;
+    }
+
+    const targetOrgId = resolveOrgId();
+    const confirmed = window.confirm(
+      `Restaurer la mission « ${mission.title || mission.mission_code || mission.id} » ?\n\nElle réapparaîtra dans les missions actives.`
+    );
+    if (!confirmed) return;
+
+    const result = await runBusy(
+      `mission_restore_${missionId}`,
+      () => invokeSuperApi({
+        action: 'mission_restore',
+        mission_id: missionId
+      }, targetOrgId),
+      'Mission restaurée avec succès.'
+    );
+
+    if (result && resolveOrgId() === targetOrgId) {
+      state.selectedMissionId = missionId;
+      state.tab = 'missions';
       rerender();
     }
   }
@@ -1295,7 +1383,7 @@
       deliverable: clean(fd.get('deliverable')) || null,
       assigned_to: assignedTo || null,
       start_date: clean(fd.get('start_date')) || null,
-      due_date: clean(fd.get('due_date')) || null,
+            due_date: clean(fd.get('due_date')) || null,
       priority: clean(fd.get('priority')) || 'normal'
     };
 
@@ -1757,7 +1845,7 @@
      ========================================================================= */
 
   function computeMetrics() {
-    const missions = state.data.missions;
+        const missions = state.data.missions;
     const activities = state.data.activities;
     const reports = state.data.reports;
     const actions = state.data.actionItems;
@@ -1838,7 +1926,7 @@
         }
 
         return Date.parse(x.due_date) < now;
-      }).length,
+      }),
 
       docs: state.data.documents.length,
       inboxCount: state.data.inbox.length
@@ -2219,383 +2307,7 @@
               type="number"
               name="budget_amount"
               min="0"
-              step="0.01"
-              placeholder="Budget prévisionnel"
-            />
-
-            <select name="currency">
-              <option value="XAF">XAF</option>
-              <option value="EUR">EUR</option>
-              <option value="USD">USD</option>
-            </select>
-
-            <select name="status">
-              ${optionList(MISSION_CREATE_STATUSES, 'planned')}
-            </select>
-          </div>
-
-          <input name="transport" placeholder="Moyen de transport" />
-
-          <textarea
-            name="objective"
-            rows="3"
-            placeholder="Objectif de la mission"
-          ></textarea>
-
-          <button
-            class="um-resp-btn"
-            type="submit"
-            ${state.busyKey ? 'disabled' : ''}
-          >
-            Créer la mission
-          </button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Liste des missions</h3>
-
-        <div class="um-resp-row">
-          <input
-            data-filter="search"
-            value="${escapeHtml(state.search)}"
-            placeholder="Rechercher par titre ou code..."
-          />
-
-          <select data-filter="status">
-            <option value="all">Tous les statuts</option>
-            ${optionList(MISSION_STATUSES, state.statusFilter)}
-          </select>
-        </div>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Titre</th>
-              <th>Statut</th>
-              <th>Période</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              filtered.map((mission) => `
-                <tr>
-                  <td>${escapeHtml(mission.mission_code || mission.code || '—')}</td>
-                  <td>${escapeHtml(mission.title || '')}</td>
-                  <td>
-                    <span class="um-resp-status">
-                      ${escapeHtml(mission.status || '')}
-                    </span>
-                  </td>
-                  <td>
-                    ${escapeHtml(formatDate(mission.start_date))}
-                    →
-                    ${escapeHtml(formatDate(mission.end_date))}
-                  </td>
-                  <td>
-                    <button
-                      class="um-resp-btn sec"
-                      data-select-mission="${escapeHtml(mission.id)}"
-                    >
-                      Sélectionner
-                    </button>
-                  </td>
-                </tr>
-              `).join('') ||
-              '<tr><td colspan="5">Aucune mission trouvée.</td></tr>'
-            }
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  function renderTeam() {
-    const missionId = state.selectedMissionId;
-
-    const rows = state.data.assignments.filter(
-      (item) =>
-        !missionId ||
-        item.mission_id === missionId
-    );
-
-    return `
-      <div class="um-resp-card">
-        <h3>Affecter un membre à la mission</h3>
-
-        <form data-form="mission_assign">
-          <div class="um-resp-row">
-            <select name="user_id" required>
-              <option value="">Sélectionner un membre</option>
-
-              ${state.data.orgMembers
-                .filter((member) => member.active !== false)
-                .map((member) => `
-                  <option value="${escapeHtml(member.user_id || member.id)}">
-                    ${escapeHtml(
-                      member.full_name ||
-                      member.email ||
-                      member.user_id ||
-                      member.id
-                    )}
-                  </option>
-                `).join('')}
-            </select>
-
-            <select name="assignment_role">
-              ${optionList(MISSION_ROLES, 'member')}
-            </select>
-          </div>
-
-          <button
-            class="um-resp-btn"
-            type="submit"
-            ${state.busyKey ? 'disabled' : ''}
-          >
-            Affecter le membre
-          </button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Membres affectés</h3>
-
-        <p class="um-resp-muted">
-          « Retirer » désactive l’affectation et conserve son historique.
-          « Supprimer définitivement » efface uniquement cette affectation.
-        </p>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Utilisateur</th>
-              <th>Rôle</th>
-              <th>Statut</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              rows.map((item) => `
-                <tr>
-                  <td>${escapeHtml(item.user_id || '—')}</td>
-
-                  <td>
-                    ${escapeHtml(item.assignment_role || item.role || '—')}
-                  </td>
-
-                  <td>
-                    ${escapeHtml(
-                      item.active === false ? 'Inactif' : 'Actif'
-                    )}
-                  </td>
-
-                  <td>
-                    ${
-                      item.active === false
-                        ? ''
-                        : `
-                          <button
-                            class="um-resp-btn warn"
-                            data-unassign="${escapeHtml(item.user_id || '')}"
-                            ${state.busyKey ? 'disabled' : ''}
-                          >
-                            Retirer
-                          </button>
-                        `
-                    }
-
-                    <button
-                      class="um-resp-btn sec"
-                      data-delete-assignment="${escapeHtml(item.user_id || '')}"
-                      ${state.busyKey ? 'disabled' : ''}
-                    >
-                      Supprimer définitivement
-                    </button>
-                  </td>
-                </tr>
-              `).join('') ||
-              '<tr><td colspan="4">Aucune affectation.</td></tr>'
-            }
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  function renderActivities() {
-    const missionId = state.selectedMissionId;
-
-    const rows = state.data.activities.filter(
-      (item) =>
-        !missionId ||
-        item.mission_id === missionId
-    );
-
-    return `
-      <div class="um-resp-card">
-        <h3>Nouvelle activité</h3>
-
-        <form data-form="activity_create">
-          <div class="um-resp-row">
-            <input name="title" placeholder="Titre de l'activité *" required />
-            <input name="zone" placeholder="Zone d'intervention" />
-            <input name="deliverable" placeholder="Livrable attendu" />
-            <input name="expected_result" placeholder="Résultat attendu" />
-            <input type="date" name="start_date" />
-            <input type="date" name="due_date" />
-          </div>
-
-          <div class="um-resp-row">
-            <select name="assigned_to">
-              <option value="">Non affectée</option>
-
-              ${state.data.orgMembers
-                .filter((member) => member.active !== false)
-                .map((member) => `
-                  <option value="${escapeHtml(member.user_id || member.id)}">
-                    ${escapeHtml(
-                      member.full_name ||
-                      member.email ||
-                      member.user_id ||
-                      member.id
-                    )}
-                  </option>
-                `).join('')}
-            </select>
-
-            <select name="priority">
-              ${optionList(ACTIVITY_PRIORITIES, 'normal')}
-            </select>
-          </div>
-
-          <textarea
-            name="description"
-            rows="2"
-            placeholder="Description de l'activité"
-          ></textarea>
-
-          <button class="um-resp-btn" type="submit">
-            Ajouter l'activité
-          </button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Activités de la mission</h3>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Activité</th>
-              <th>Responsable</th>
-              <th>Échéance</th>
-              <th>Statut</th>
-              <th>Avancement</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              rows.map((item) => `
-                <tr>
-                  <td>${escapeHtml(item.title || '')}</td>
-                  <td>${escapeHtml(item.assigned_to || '—')}</td>
-                  <td>${escapeHtml(formatDate(item.due_date))}</td>
-                  <td>${escapeHtml(item.status || '')}</td>
-                  <td>${escapeHtml(item.completion_rate ?? 0)}%</td>
-                  <td>
-                    <button
-                      class="um-resp-btn sec"
-                      data-edit-activity="${escapeHtml(item.id)}"
-                    >
-                      Avancement
-                    </button>
-                  </td>
-                </tr>
-              `).join('') ||
-              '<tr><td colspan="6">Aucune activité.</td></tr>'
-            }
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  function renderReports() {
-    const missionId = state.selectedMissionId;
-
-    const rows = state.data.reports.filter(
-      (item) =>
-        !missionId ||
-        item.mission_id === missionId
-    );
-
-    return `
-      <div class="um-resp-card">
-        <h3>Rédiger ou enregistrer un rapport</h3>
-
-        <form data-form="report_save">
-          <div class="um-resp-row">
-            <input name="title" placeholder="Titre du rapport *" required />
-
-            <select name="status">
-              <option value="draft">Enregistrer en brouillon</option>
-              <option value="submitted">Soumettre pour validation</option>
-            </select>
-          </div>
-
-          <textarea name="executive_summary" rows="3" placeholder="Résumé exécutif"></textarea>
-          <textarea name="activities_completed" rows="3" placeholder="Activités réalisées"></textarea>
-          <textarea name="results_obtained" rows="3" placeholder="Résultats obtenus"></textarea>
-          <textarea name="difficulties" rows="3" placeholder="Difficultés rencontrées"></textarea>
-          <textarea name="recommendations" rows="3" placeholder="Recommandations"></textarea>
-          <textarea name="conclusion" rows="3" placeholder="Conclusion"></textarea>
-
-          <button class="um-resp-btn" type="submit">
-            Enregistrer le rapport
-          </button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Rapports enregistrés</h3>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Titre</th>
-              <th>Statut</th>
-              <th>Date</th>
-              <th>Validation</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              rows.map((item) => `
-                <tr>
-                  <td>${escapeHtml(item.title || '')}</td>
-                  <td>${escapeHtml(item.status || '')}</td>
-                  <td>${escapeHtml(formatDate(item.created_at))}</td>
-
-                  <td>
-                    ${
-                      item.status === 'submitted' &&
-                      isOrganizationAdmin()
-                        ? `
-                          <button
-                            class="um-resp-btn"
-                            data-review-report="${escapeHtml(item.id)}"
-                            data-decision="approve"
-                          >Approuver</button>
-
-                          <button
+                                        <button
                             class="um-resp-btn sec"
                             data-review-report="${escapeHtml(item.id)}"
                             data-decision="return"
@@ -2973,7 +2685,9 @@
 
     const tabs = [
       ['dashboard', 'Tableau de bord'],
-      ['missions', 'Missions'],
+      ['missions', `Missions actives (${state.data.missions.length})`],
+      ['trash', `Corbeille (${state.data.archivedMissions.length})`],
+      ['mission_history', 'Historique'],
       ['team', 'Équipes'],
       ['activities', 'Activités'],
       ['reports', 'Rapports'],
@@ -3008,6 +2722,14 @@
 
         case 'missions':
           bodyHtml = renderMissions();
+          break;
+
+        case 'trash':
+          bodyHtml = renderTrash();
+          break;
+
+        case 'mission_history':
+          bodyHtml = renderMissionHistory();
           break;
 
         case 'team':
@@ -3046,7 +2768,469 @@
     const noticeHtml = state.notice
       ? `
         <div class="um-resp-alert ${
-          escapeHtml(state.notice.type)
+                        step="0.01"
+              placeholder="Budget prévisionnel"
+            />
+
+            <select name="currency">
+              <option value="XAF">XAF</option>
+              <option value="EUR">EUR</option>
+              <option value="USD">USD</option>
+            </select>
+
+            <select name="status">
+              ${optionList(MISSION_CREATE_STATUSES, 'planned')}
+            </select>
+          </div>
+
+          <input name="transport" placeholder="Moyen de transport" />
+
+          <textarea
+            name="objective"
+            rows="3"
+            placeholder="Objectif de la mission"
+          ></textarea>
+
+          <button
+            class="um-resp-btn"
+            type="submit"
+            ${state.busyKey ? 'disabled' : ''}
+          >
+            Créer la mission
+          </button>
+        </form>
+      </div>
+
+      <div class="um-resp-card">
+        <h3>Liste des missions</h3>
+
+        <div class="um-resp-row">
+          <input
+            data-filter="search"
+            value="${escapeHtml(state.search)}"
+            placeholder="Rechercher par titre ou code..."
+          />
+
+          <select data-filter="status">
+            <option value="all">Tous les statuts</option>
+            ${optionList(MISSION_STATUSES, state.statusFilter)}
+          </select>
+        </div>
+
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Titre</th>
+              <th>Statut</th>
+              <th>Période</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${
+              filtered.map((mission) => `
+                <tr>
+                  <td>${escapeHtml(mission.mission_code || mission.code || '—')}</td>
+                  <td>${escapeHtml(mission.title || '')}</td>
+                  <td>
+                    <span class="um-resp-status">
+                      ${escapeHtml(mission.status || '')}
+                    </span>
+                  </td>
+                  <td>
+                    ${escapeHtml(formatDate(mission.start_date))}
+                    →
+                    ${escapeHtml(formatDate(mission.end_date))}
+                  </td>
+                  <td>
+                    <button
+                      class="um-resp-btn sec"
+                      data-select-mission="${escapeHtml(mission.id)}"
+                    >
+                      Sélectionner
+                    </button>
+                    ${isOrganizationAdmin() ? `
+                      <button
+                        class="um-resp-btn warn"
+                        data-archive-mission="${escapeHtml(mission.id)}"
+                        ${state.busyKey ? 'disabled' : ''}
+                      >
+                        Mettre à la corbeille
+                      </button>
+                    ` : ''}
+                  </td>
+                </tr>
+              `).join('') ||
+              '<tr><td colspan="5">Aucune mission trouvée.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderTrash() {
+    const rows = state.data.archivedMissions.slice().sort((a, b) =>
+      String(b.deleted_at || '').localeCompare(String(a.deleted_at || ''))
+    );
+
+    return `
+      <div class="um-resp-card">
+        <h3>Corbeille — missions archivées (${rows.length})</h3>
+        <p class="um-resp-muted">
+          Les missions placées ici ne sont pas supprimées définitivement. Un administrateur peut les restaurer.
+        </p>
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Mission</th>
+              <th>Statut</th>
+              <th>Date d'archivage</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((mission) => `
+              <tr>
+                <td>${escapeHtml(mission.mission_code || mission.code || '—')}</td>
+                <td>${escapeHtml(mission.title || 'Sans titre')}</td>
+                <td>${escapeHtml(mission.status || '—')}</td>
+                <td>${escapeHtml(formatDate(mission.deleted_at))}</td>
+                <td>
+                  ${isOrganizationAdmin() ? `
+                    <button class="um-resp-btn" data-restore-mission="${escapeHtml(mission.id)}" ${state.busyKey ? 'disabled' : ''}>
+                      Restaurer
+                    </button>
+                  ` : '<span class="um-resp-muted">Lecture seule</span>'}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">La corbeille est vide.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderMissionHistory() {
+    const rows = state.data.history.slice().sort((a, b) =>
+      String(b.created_at || '').localeCompare(String(a.created_at || ''))
+    );
+
+    return `
+      <div class="um-resp-card">
+        <h3>Historique des missions</h3>
+        <p class="um-resp-muted">
+          Journal des événements disponibles pour l'organisation active.
+        </p>
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Événement</th>
+              <th>Détail</th>
+              <th>Mission</th>
+              <th>Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((item) => `
+              <tr>
+                <td>${escapeHtml(item.event_type || item.action || '—')}</td>
+                <td>${escapeHtml(item.description || item.details || item.comment || '—')}</td>
+                <td>${escapeHtml(item.mission_id || '—')}</td>
+                <td>${escapeHtml(formatDate(item.created_at))}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">Aucun événement enregistré.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderTeam() {
+    const missionId = state.selectedMissionId;
+
+    const rows = state.data.assignments.filter(
+      (item) =>
+        !missionId ||
+        item.mission_id === missionId
+    );
+
+    return `
+      <div class="um-resp-card">
+        <h3>Affecter un membre à la mission</h3>
+
+        <form data-form="mission_assign">
+          <div class="um-resp-row">
+            <select name="user_id" required>
+              <option value="">Sélectionner un membre</option>
+
+              ${state.data.orgMembers
+                .filter((member) => member.active !== false)
+                .map((member) => `
+                  <option value="${escapeHtml(member.user_id || member.id)}">
+                    ${escapeHtml(
+                      member.full_name ||
+                      member.email ||
+                      member.user_id ||
+                      member.id
+                    )}
+                  </option>
+                `).join('')}
+            </select>
+
+            <select name="assignment_role">
+              ${optionList(MISSION_ROLES, 'member')}
+            </select>
+          </div>
+
+          <button
+            class="um-resp-btn"
+            type="submit"
+            ${state.busyKey ? 'disabled' : ''}
+          >
+            Affecter le membre
+          </button>
+        </form>
+      </div>
+
+      <div class="um-resp-card">
+        <h3>Membres affectés</h3>
+
+        <p class="um-resp-muted">
+          « Retirer » désactive l’affectation et conserve son historique.
+          « Supprimer définitivement » efface uniquement cette affectation.
+        </p>
+
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Utilisateur</th>
+              <th>Rôle</th>
+              <th>Statut</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${
+              rows.map((item) => `
+                <tr>
+                  <td>${escapeHtml(item.user_id || '—')}</td>
+
+                  <td>
+                    ${escapeHtml(item.assignment_role || item.role || '—')}
+                  </td>
+
+                  <td>
+                    ${escapeHtml(
+                      item.active === false ? 'Inactif' : 'Actif'
+                    )}
+                  </td>
+
+                  <td>
+                    ${
+                      item.active === false
+                        ? ''
+                        : `
+                          <button
+                            class="um-resp-btn warn"
+                            data-unassign="${escapeHtml(item.user_id || '')}"
+                            ${state.busyKey ? 'disabled' : ''}
+                          >
+                            Retirer
+                          </button>
+                        `
+                    }
+
+                    <button
+                      class="um-resp-btn sec"
+                      data-delete-assignment="${escapeHtml(item.user_id || '')}"
+                      ${state.busyKey ? 'disabled' : ''}
+                    >
+                      Supprimer définitivement
+                    </button>
+                  </td>
+                </tr>
+              `).join('') ||
+              '<tr><td colspan="4">Aucune affectation.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderActivities() {
+    const missionId = state.selectedMissionId;
+
+    const rows = state.data.activities.filter(
+      (item) =>
+        !missionId ||
+        item.mission_id === missionId
+    );
+
+    return `
+      <div class="um-resp-card">
+        <h3>Nouvelle activité</h3>
+
+        <form data-form="activity_create">
+          <div class="um-resp-row">
+            <input name="title" placeholder="Titre de l'activité *" required />
+            <input name="zone" placeholder="Zone d'intervention" />
+            <input name="deliverable" placeholder="Livrable attendu" />
+            <input name="expected_result" placeholder="Résultat attendu" />
+            <input type="date" name="start_date" />
+            <input type="date" name="due_date" />
+          </div>
+
+          <div class="um-resp-row">
+            <select name="assigned_to">
+              <option value="">Non affectée</option>
+
+              ${state.data.orgMembers
+                .filter((member) => member.active !== false)
+                .map((member) => `
+                  <option value="${escapeHtml(member.user_id || member.id)}">
+                    ${escapeHtml(
+                      member.full_name ||
+                      member.email ||
+                      member.user_id ||
+                      member.id
+                    )}
+                  </option>
+                `).join('')}
+            </select>
+
+            <select name="priority">
+              ${optionList(ACTIVITY_PRIORITIES, 'normal')}
+            </select>
+          </div>
+
+          <textarea
+            name="description"
+            rows="2"
+            placeholder="Description de l'activité"
+          ></textarea>
+
+          <button class="um-resp-btn" type="submit">
+            Ajouter l'activité
+          </button>
+        </form>
+      </div>
+
+      <div class="um-resp-card">
+        <h3>Activités de la mission</h3>
+
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Activité</th>
+              <th>Responsable</th>
+              <th>Échéance</th>
+              <th>Statut</th>
+              <th>Avancement</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${
+              rows.map((item) => `
+                <tr>
+                  <td>${escapeHtml(item.title || '')}</td>
+                  <td>${escapeHtml(item.assigned_to || '—')}</td>
+                  <td>${escapeHtml(formatDate(item.due_date))}</td>
+                  <td>${escapeHtml(item.status || '')}</td>
+                  <td>${escapeHtml(item.completion_rate ?? 0)}%</td>
+                  <td>
+                    <button
+                      class="um-resp-btn sec"
+                      data-edit-activity="${escapeHtml(item.id)}"
+                    >
+                      Avancement
+                    </button>
+                  </td>
+                </tr>
+              `).join('') ||
+              '<tr><td colspan="6">Aucune activité.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderReports() {
+    const missionId = state.selectedMissionId;
+
+    const rows = state.data.reports.filter(
+      (item) =>
+        !missionId ||
+        item.mission_id === missionId
+    );
+
+    return `
+      <div class="um-resp-card">
+        <h3>Rédiger ou enregistrer un rapport</h3>
+
+        <form data-form="report_save">
+          <div class="um-resp-row">
+            <input name="title" placeholder="Titre du rapport *" required />
+
+            <select name="status">
+              <option value="draft">Enregistrer en brouillon</option>
+              <option value="submitted">Soumettre pour validation</option>
+            </select>
+          </div>
+
+          <textarea name="executive_summary" rows="3" placeholder="Résumé exécutif"></textarea>
+          <textarea name="activities_completed" rows="3" placeholder="Activités réalisées"></textarea>
+          <textarea name="results_obtained" rows="3" placeholder="Résultats obtenus"></textarea>
+          <textarea name="difficulties" rows="3" placeholder="Difficultés rencontrées"></textarea>
+          <textarea name="recommendations" rows="3" placeholder="Recommandations"></textarea>
+          <textarea name="conclusion" rows="3" placeholder="Conclusion"></textarea>
+
+          <button class="um-resp-btn" type="submit">
+            Enregistrer le rapport
+          </button>
+        </form>
+      </div>
+
+      <div class="um-resp-card">
+        <h3>Rapports enregistrés</h3>
+
+        <table class="um-resp-table">
+          <thead>
+            <tr>
+              <th>Titre</th>
+              <th>Statut</th>
+              <th>Date</th>
+              <th>Validation</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            ${
+              rows.map((item) => `
+                <tr>
+                  <td>${escapeHtml(item.title || '')}</td>
+                  <td>${escapeHtml(item.status || '')}</td>
+                  <td>${escapeHtml(formatDate(item.created_at))}</td>
+
+                  <td>
+                    ${
+                      item.status === 'submitted' &&
+                      isOrganizationAdmin()
+                        ? `
+                          <button
+                            class="um-resp-btn"
+                            data-review-report="${escapeHtml(item.id)}"
+                            data-decision="approve"
+                          >Approuver</button>
+                                    escapeHtml(state.notice.type)
         }">
           ${escapeHtml(state.notice.message)}
         </div>
@@ -3148,6 +3332,18 @@
 
       if (target.closest('[data-refresh]')) {
         loadAllData(false);
+        return;
+      }
+
+      const archiveButton = target.closest('[data-archive-mission]');
+      if (archiveButton) {
+        handleMissionArchive(archiveButton.dataset.archiveMission);
+        return;
+      }
+
+      const restoreButton = target.closest('[data-restore-mission]');
+      if (restoreButton) {
+        handleMissionRestore(restoreButton.dataset.restoreMission);
         return;
       }
 
