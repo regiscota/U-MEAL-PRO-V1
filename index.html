@@ -120,6 +120,38 @@
       letter-spacing: 0.5px;
     }
 
+    #umeal-diagnostic {
+      position: fixed;
+      z-index: 999999;
+      bottom: 10px;
+      left: 10px;
+      right: 10px;
+      max-height: 45vh;
+      overflow: auto;
+      padding: 15px;
+      border: 2px solid #356B35;
+      border-radius: 8px;
+      background: #FFFFFF;
+      color: #222222;
+      font: 12px/1.6 monospace;
+      white-space: pre-wrap;
+      display: none;
+    }
+
+    #umeal-diagnostic.has-errors {
+      border-color: #B00020;
+    }
+
+    #umeal-diagnostic button {
+      margin-top: 10px;
+      padding: 7px 12px;
+      border: 0;
+      border-radius: 5px;
+      background: #356B35;
+      color: white;
+      cursor: pointer;
+    }
+
     @media (max-width: 600px) {
       .umeal-institutional-footer {
         padding: 18px 12px;
@@ -196,11 +228,9 @@
         </p>
 
         <p>
-          Elle a pour vocation de faciliter la planification,
-          la collecte des données, le suivi des indicateurs,
-          l’analyse des résultats, la gestion des bénéficiaires,
-          la production des rapports et le partage des
-          connaissances.
+          Elle facilite la planification, la collecte des données,
+          le suivi des indicateurs, l’analyse des résultats,
+          la gestion des bénéficiaires et la production des rapports.
         </p>
 
         <p><strong>Organisme concepteur et développeur :</strong> ONG AP2MD-DOUKÉ.</p>
@@ -223,6 +253,38 @@
       <p>JavaScript doit être activé dans votre navigateur pour utiliser cette plateforme.</p>
     </div>
   </noscript>
+
+  <!-- DIAGNOSTIC DES ERREURS JAVASCRIPT -->
+  <script>
+    window.__UMEAL_ERRORS = [];
+
+    window.addEventListener("error", function (event) {
+      window.__UMEAL_ERRORS.push({
+        type: "JavaScript",
+        message: event.message || "Erreur de chargement",
+        fichier: event.filename || "",
+        ligne: event.lineno || 0,
+        colonne: event.colno || 0
+      });
+    }, true);
+
+    window.addEventListener("unhandledrejection", function (event) {
+      window.__UMEAL_ERRORS.push({
+        type: "Promise",
+        message: String(event.reason?.stack || event.reason)
+      });
+    });
+
+    window.__UMEAL_SCRIPT_STATUS = {};
+
+    window.__UMEAL_TRACK_SCRIPT = function (name) {
+      window.__UMEAL_SCRIPT_STATUS[name] = "chargé";
+    };
+
+    window.__UMEAL_SCRIPT_ERROR = function (name) {
+      window.__UMEAL_SCRIPT_STATUS[name] = "échec de chargement";
+    };
+  </script>
 
   <!-- 1. BIBLIOTHEQUE SUPABASE -->
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -250,10 +312,10 @@
   <!-- 8. IMPORTATION UNIVERSELLE -->
   <script defer src="./importation.js?v=1.4.2"></script>
 
-  <!-- 9. CONSULTATION QUALITE DES SOUMISSIONS KOBO -->
+  <!-- 9. CONSULTATION QUALITE KOBO -->
   <script defer src="./qualite.js?v=2.1.0"></script>
 
-  <!-- 10. CONTROLE QUALITE DES FICHIERS IMPORTES -->
+  <!-- 10. CONTROLE QUALITE -->
   <script defer src="./controle.qualite.js?v=1.2.1"></script>
 
   <!-- 11. ADMINISTRATION -->
@@ -274,59 +336,76 @@
   <!-- 16. SYNCHRONISATION KOBO -->
   <script defer src="./synchro.js?v=1.1.2"></script>
 
-  <!-- 17. VALIDATION UNIVERSELLE DES SOUMISSIONS KOBO -->
+  <!-- 17. VALIDATION KOBO -->
   <script defer src="./validation.kobo.js?v=1.0.1"></script>
 
-  <!-- 18. RESPONSABILITES ET ESPACE PERSONNEL -->
-  <script defer src="./responsabilites.js?v=1.9.4-fix1"></script>
-<script>
-window.addEventListener("load", function () {
-  const module = window.UM?.pages?.responsabilites;
+  <!-- 18. RESPONSABILITES -->
+  <script
+    defer
+    src="./responsabilites.js?v=1.9.4-fix2"
+    onload="window.__UMEAL_TRACK_SCRIPT('responsabilites.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('responsabilites.js')"
+  ></script>
 
-  const diagnostic = {
-    UM_charge: !!window.UM,
-    pages_disponible: !!window.UM?.pages,
-    module_responsabilites: !!module,
-    fonction_render: typeof module?.render,
-    scripts: [...document.scripts]
-      .map(s => s.src)
-      .filter(src => src.includes("responsabilites"))
-  };
-
-  console.log("DIAGNOSTIC U-MEAL :", diagnostic);
-
-  document.body.insertAdjacentHTML(
-    "beforeend",
-    '<pre id="umeal-diagnostic" style="position:fixed;z-index:99999;bottom:10px;left:10px;right:10px;background:#fff;color:#111;padding:15px;border:2px solid #356B35;max-height:45vh;overflow:auto;white-space:pre-wrap"></pre>'
-  );
-
-  document.getElementById("umeal-diagnostic").textContent =
-    JSON.stringify(diagnostic, null, 2);
-});
-</script>
   <!-- 19. APPLICATION PRINCIPALE -->
-  <script defer src="./app.js?v=6.2-fix1"></script>
+  <script defer src="./app.js?v=6.2-fix2"></script>
 
-  <!-- 20. VERIFICATION DU CHARGEMENT DU MODULE -->
+  <!-- 20. DIAGNOSTIC VISUEL FINAL -->
   <script>
-    window.addEventListener('load', function () {
-      const module = window.UM &&
-                     window.UM.pages &&
-                     window.UM.pages.responsabilites;
+    window.addEventListener("load", function () {
+      const module = window.UM?.pages?.responsabilites;
+      const panel = document.createElement("pre");
 
-      if (!module || typeof module.render !== 'function') {
+      panel.id = "umeal-diagnostic";
+
+      const diagnostic = {
+        UM_charge: !!window.UM,
+        pages_disponible: !!window.UM?.pages,
+        module_responsabilites: !!module,
+        fonction_render: typeof module?.render,
+        version_module: module?.version || null,
+        script_responsabilites:
+          window.__UMEAL_SCRIPT_STATUS["responsabilites.js"] || "non confirmé",
+        erreurs_javascript: window.__UMEAL_ERRORS
+      };
+
+      if (!module || typeof module.render !== "function") {
+        panel.classList.add("has-errors");
+      }
+
+      panel.textContent =
+        "DIAGNOSTIC U-MEAL PRO\n\n" +
+        JSON.stringify(diagnostic, null, 2);
+
+      const closeButton = document.createElement("button");
+      closeButton.textContent = "Fermer le diagnostic";
+      closeButton.onclick = function () {
+        panel.style.display = "none";
+      };
+
+      panel.appendChild(document.createTextNode("\n"));
+      panel.appendChild(closeButton);
+
+      document.body.appendChild(panel);
+
+      if (!module || typeof module.render !== "function") {
+        panel.style.display = "block";
         console.error(
-          '[U-MEAL PRO] Module responsabilités non chargé ou non enregistré.',
-          module
+          "[U-MEAL PRO] Le moteur Responsabilités n'est pas enregistré.",
+          diagnostic
         );
       } else {
         console.info(
-          '[U-MEAL PRO] Module responsabilités chargé :',
-          module.version
+          "[U-MEAL PRO] Module Responsabilités enregistré.",
+          module
         );
       }
+
+      const app = document.getElementById("app");
+      if (app) app.setAttribute("aria-busy", "false");
     });
   </script>
 
 </body>
 </html>
+
