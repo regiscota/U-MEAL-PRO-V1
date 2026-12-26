@@ -446,7 +446,13 @@
       organization.organization_id ||
       organization.org_id ||
       null;
-      function resolveOrgId() {
+
+    if (!id) return null;
+
+    return Object.assign({}, organization, { id });
+  }
+
+  function resolveOrgId() {
     const organization = resolveOrganization();
 
     if (organization && organization.id) {
@@ -797,69 +803,6 @@
   }
 
   /* =========================================================================
-     4. LECTURE DES DONNÉES
-     ========================================================================= */
-
-  async function safeSelect(client, table, orgId, orderColumn) {
-    if (!client || typeof client.from !== 'function') {
-      throw new Error(
-        `Lecture ${table} impossible : client Supabase indisponible.`
-      );
-    }
-
-    let query;
-
-    try {
-      query = client.from(table).select('*');
-
-      if (
-        orgId &&
-        table !== 'profiles' &&
-        table !== 'v_data_workflow_my_inbox'
-      ) {
-        query = query.eq('organization_id', orgId);
-      }
-
-      if (orderColumn) {
-        query = query.order(orderColumn, {
-          ascending: false
-        });
-      }
-
-      const { data, error } = await query.limit(250);
-
-      if (error) {
-        console.error(
-          `[responsabilites] Échec de lecture de ${table} :`,
-          error
-        );
-
-        throw new Error(
-          `Erreur de lecture de la table/vue "${table}" : ${
-            error.message || 'Erreur Supabase non précisée.'
-          }`
-        );
-      }
-
-      if (data == null) return [];
-
-      if (!Array.isArray(data)) {
-        throw new Error(
-          `La ressource "${table}" n'a pas retourné une liste valide.`
-        );
-      }
-
-      return data;
-    } catch (error) {
-      console.error(
-        `[responsabilites] safeSelect("${table}") :`,
-        error
-      );
-
-      throw error;
-    }
-  }
-      /* =========================================================================
      4. LECTURE DES DONNÉES
      ========================================================================= */
 
@@ -1305,7 +1248,7 @@
       start_date: clean(fd.get('start_date')) || null,
       due_date: clean(fd.get('due_date')) || null,
       priority: clean(fd.get('priority')) || 'normal'
-            };
+    };
 
     await runBusy(
       'mission_activity_create',
@@ -1748,7 +1691,8 @@
           ) / activities.length
         )
       : 0;
-        return {
+
+    return {
       totalMissions: missions.length,
       planned: missions.filter(
         (x) => x.status === 'planned'
@@ -2161,10 +2105,6 @@
 
             <select name="currency">
               <option value="XAF">XAF</option>
-              <option value="EUR">EUR</option>
-              <option value="USD">USD</option>
-            </select>
-                          <option value="XAF">XAF</option>
               <option value="EUR">EUR</option>
               <option value="USD">USD</option>
             </select>
@@ -2581,7 +2521,8 @@
       </div>
     `;
   }
-      function renderDocuments() {
+
+  function renderDocuments() {
     const missionId = state.selectedMissionId;
 
     const rows = state.data.documents.filter(
@@ -3020,84 +2961,6 @@
         state.selectedMissionId =
           selectButton.dataset.selectMission;
 
-        rerender();
-        return;
-      }
-
-      const unassignButton = target.closest('[data-unassign]');
-
-      if (unassignButton) {
-        handleUnassignMember(unassignButton.dataset.unassign);
-        return;
-      }
-
-      const downloadButton = target.closest('[data-download]');
-
-      if (downloadButton) {
-        handleSignedDownload(downloadButton.dataset.download);
-        return;
-      }
-
-      const reviewButton = target.closest('[data-review-report]');
-
-      if (reviewButton) {
-        handleReportReview(
-          reviewButton.dataset.reviewReport,
-          reviewButton.dataset.decision
-        );
-        return;
-      }
-
-      const workflowButton = target.closest('[data-wf]');
-
-      if (workflowButton) {
-        const commentInput =
-          container.querySelector('[data-wf-comment]');
-
-        handleWorkflowProcess(
-          workflowButton.dataset.wf,
-          workflowButton.dataset.wfAct,
-          commentInput ? commentInput.value : ''
-        );
-      }
-    });
-      /* =========================================================================
-     15. ÉVÉNEMENTS
-     ========================================================================= */
-
-  function bindEvents(container) {
-    if (!container) return;
-
-    if (container.dataset.umRespBound === '1') {
-      return;
-    }
-
-    container.dataset.umRespBound = '1';
-
-    container.addEventListener('click', (event) => {
-      const target = event.target;
-
-      if (!target || !target.closest) return;
-
-      const tabButton = target.closest('[data-tab]');
-
-      if (tabButton) {
-        state.tab = tabButton.dataset.tab;
-        rerender();
-        return;
-      }
-
-      if (target.closest('[data-refresh]')) {
-        loadAllData(false);
-        return;
-      }
-
-      const selectButton = target.closest('[data-select-mission]');
-
-      if (selectButton) {
-        state.selectedMissionId =
-          selectButton.dataset.selectMission;
-
         notify('Mission sélectionnée.', 'info');
         return;
       }
@@ -3399,5 +3262,3 @@
   );
 
 })();
-
-    if (!id) return null;
