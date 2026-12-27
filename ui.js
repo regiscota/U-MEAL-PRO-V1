@@ -1,958 +1,187 @@
 
-/* =====================================================
-   U-MEAL PRO
-   MOTEUR D'INTERFACE UTILISATEUR
-   Version 3.0
-   FORMULAIRES + MODALES + TABLEAUX + NOTIFICATIONS
-   ===================================================== */
+/* ============================================================================
+ * U-MEAL PRO V1
+ * SHELL UI, NAVIGATION, SELECTEUR D'ORGANISATION & INDICATEURS
+ * Fichier : ui.js
+ * VERSION : 2.1.0
+ * Compatible : core.js v7.3.2 / app.js v3.1.0 / sauvegarde.js v2.1.0
+ * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const UM = window.UM;
+  const UI_VERSION = '2.1.0';
 
-  if (!UM) {
-    throw new Error(
-      'Le moteur central core.js doit être chargé avant ui.js.'
-    );
+  const ROUTE_LABELS = {
+    responsabilites: 'Espace personnel & missions',
+    dashboard: 'Tableau de bord',
+    inbox: 'Boîte de réception',
+    missions: 'Missions',
+    workflow: 'Workflow',
+    admin: 'Administration'
+  };
+
+  function getUM() {
+    return window.UM || null;
   }
 
-  /* =====================================================
-     1. CREATION DES ELEMENTS HTML
-     ===================================================== */
+  function clean(value) {
+    return String(value ?? '').trim();
+  }
 
-  UM.h = function (tag, attributes, ...children) {
-    const element = document.createElement(tag);
-
-    if (attributes) {
-      Object.entries(attributes).forEach(([key, value]) => {
-        if (value === null || value === undefined) return;
-
-        if (key.startsWith('on') && typeof value === 'function') {
-          element.addEventListener(
-            key.slice(2).toLowerCase(),
-            value
-          );
-
-        } else if (key === 'className') {
-          element.className = value;
-
-        } else if (key === 'dataset') {
-          Object.assign(element.dataset, value);
-
-        } else if (key === 'style' && typeof value === 'object') {
-          Object.assign(element.style, value);
-
-        } else if (key === 'textContent') {
-          element.textContent = value;
-
-        } else if (key === 'htmlFor') {
-          element.htmlFor = value;
-
-        } else if (key in element && key !== 'list') {
-          try {
-            element[key] = value;
-          } catch (error) {
-            element.setAttribute(key, String(value));
-          }
-
-        } else {
-          element.setAttribute(key, String(value));
-        }
-      });
+  function escapeHtml(value) {
+    const um = getUM();
+    if (um && typeof um.escapeHtml === 'function') {
+      return um.escapeHtml(value);
     }
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
-    function append(child) {
-      if (
-        child === null ||
-        child === undefined ||
-        child === false
-      ) {
-        return;
-      }
-
-      if (Array.isArray(child)) {
-        child.forEach(append);
-        return;
-      }
-
-      if (child instanceof Node) {
-        element.appendChild(child);
-        return;
-      }
-
-      element.appendChild(
-        document.createTextNode(String(child))
-      );
+  function isOnline() {
+    const um = getUM();
+    if (um && um.state && typeof um.state.online === 'boolean') {
+      return um.state.online;
     }
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
 
-    children.forEach(append);
-
-    return element;
-  };
-
-  /* =====================================================
-     2. RACCOURCIS GLOBAUX
-     ===================================================== */
-
-  window.h = UM.h;
-
-  window.btn = function (label, action, className = '') {
-    return UM.h('button', {
-      type: 'button',
-      className: ('btn ' + className).trim(),
-      onclick: typeof action === 'function' ? action : null
-    }, label);
-  };
-
-  /* =====================================================
-     3. GESTION CENTRALISEE DES ERREURS
-     ===================================================== */
-
-  window.run = function (callback) {
-    return async function (event) {
+  function getSyncBadge() {
+    if (!isOnline()) {
+      return { text: 'Hors connexion', cls: 'err' };
+    }
+    const um = getUM();
+    const saveMod = um?.modules?.sauvegarde;
+    if (saveMod && typeof saveMod.getSyncStatus === 'function') {
       try {
-        if (event) {
-          event.preventDefault();
-        }
+        const st = saveMod.getSyncStatus();
+        if (st.state === 'syncing') return { text: 'Synchronisation…', cls: 'warn' };
+        if (st.state === 'sync_failed') return { text: `Échec (${st.failed})`, cls: 'err' };
+        if (st.state === 'pending') return { text: `En attente (${st.pending})`, cls: 'warn' };
+      } catch (_) {}
+    }
+    return { text: 'Synchronisé', cls: 'ok' };
+  }
 
-        if (typeof callback !== 'function') {
-          throw new Error('Action non définie.');
-        }
+  function renderStyles() {
+    return `
+      <style>
+        .um-shell{--g:#356B35;--b:#79502F;--r:#713C45;font-family:inherit;color:#1f2937}
+        .um-topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;background:#fff;border:1px solid #e5e7eb;border-top:4px solid var(--g);border-radius:8px;margin-bottom:12px}
+        .um-brand{display:flex;align-items:center;gap:10px}
+        .um-brand strong{font-size:15px;color:var(--g)}
+        .um-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+        .um-org-select{padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:12.5px;background:#fff}
+        .um-badge{font-size:12px;padding:4px 9px;border-radius:999px;border:1px solid #d1d5db;background:#f3f4f6}
+        .um-badge.ok{background:#f0fdf4;color:#166534;border-color:#bbf7d0}
+        .um-badge.warn{background:#fffbeb;color:#92400e;border-color:#fde68a}
+        .um-badge.err{background:#fef2f2;color:#991b1b;border-color:#fecaca}
+        .um-btn{background:var(--g);color:#fff;border:none;padding:6px 11px;border-radius:6px;cursor:pointer;font-size:12px}
+        .um-btn.sec{background:var(--b)}
+        .um-nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+        .um-nav-btn{border:1px solid #d1d5db;background:#fff;padding:6px 11px;border-radius:6px;cursor:pointer;font-size:12.5px}
+        .um-nav-btn.is-active{background:var(--g);color:#fff;border-color:var(--g);font-weight:600}
+      </style>
+    `;
+  }
 
-        return await callback(event);
+  function renderShell(shellContainer, activeRoute) {
+    if (!shellContainer) return;
+    const um = getUM();
+    const orgs = Array.isArray(um?.state?.organizations) ? um.state.organizations : [];
+    const activeOrg = typeof um?.organization === 'function' ? um.organization() : null;
+    const user = typeof um?.user === 'function' ? um.user() : null;
+    const pages = um?.pages && typeof um.pages === 'object' ? Object.keys(um.pages) : ['responsabilites'];
+    const badge = getSyncBadge();
 
-      } catch (error) {
-        console.error('U-MEAL PRO :', error);
+    shellContainer.innerHTML = `
+      ${renderStyles()}
+      <div class="um-shell">
+        <div class="um-topbar">
+          <div class="um-brand">
+            <strong>U-MEAL PRO V1</strong>
+            <span style="font-size:12px;color:#6b7280;">${escapeHtml(user?.name || user?.email || 'Session active')}</span>
+          </div>
+          <div class="um-controls">
+            <select class="um-org-select" data-um-org-select aria-label="Organisation active">
+              <option value="">Organisation…</option>
+              ${orgs.map((o) => `
+                <option value="${escapeHtml(o.id)}" ${activeOrg?.id === o.id ? 'selected' : ''}>
+                  ${escapeHtml(o.name || o.id)}
+                </option>
+              `).join('')}
+            </select>
+            <span class="um-badge ${escapeHtml(badge.cls)}">${escapeHtml(badge.text)}</span>
+            <button type="button" class="um-btn sec" data-um-sync-now>Synchroniser</button>
+          </div>
+        </div>
+        <nav class="um-nav" aria-label="Navigation principale">
+          ${pages.map((route) => {
+            const label = ROUTE_LABELS[route] || um?.pages?.[route]?.title || route;
+            const isActive = route === activeRoute;
+            return `<button type="button" class="um-nav-btn ${isActive ? 'is-active' : ''}" data-um-route="${escapeHtml(route)}">${escapeHtml(label)}</button>`;
+          }).join('')}
+        </nav>
+      </div>
+    `;
 
-        UM.toast(
-          error.message || 'Une erreur est survenue.',
-          'error'
-        );
+    if (shellContainer.dataset.umUiBound === '1') return;
+    shellContainer.dataset.umUiBound = '1';
 
-        return null;
+    shellContainer.addEventListener('change', (event) => {
+      const sel = event.target?.closest?.('[data-um-org-select]');
+      if (!sel) return;
+      const orgId = clean(sel.value);
+      const found = orgs.find((o) => o.id === orgId) || null;
+      if (found && um && typeof um.setOrganization === 'function') {
+        um.setOrganization(found);
       }
+    });
+
+    shellContainer.addEventListener('click', (event) => {
+      const syncBtn = event.target?.closest?.('[data-um-sync-now]');
+      if (!syncBtn) return;
+      const saveMod = um?.modules?.sauvegarde;
+      if (saveMod && typeof saveMod.flushQueue === 'function') {
+        saveMod.flushQueue().catch(() => {});
+      }
+      window.dispatchEvent(new CustomEvent('um:organizationChanged', {
+        detail: { organizationId: activeOrg?.id || null, organization: activeOrg || null }
+      }));
+    });
+  }
+
+  if (typeof window !== 'undefined' && !window.__umUiBound) {
+    window.__umUiBound = true;
+    const refreshBadges = () => {
+      const shell = document.getElementById('um-shell-root');
+      if (!shell) return;
+      const currentRoute = window.UM?.app?.state?.activeRoute || 'responsabilites';
+      renderShell(shell, currentRoute);
     };
-  };
+    window.addEventListener('um:organizationChanged', refreshBadges);
+    window.addEventListener('um:connectivityChanged', refreshBadges);
+    window.addEventListener('um:syncFlushed', refreshBadges);
+  }
 
-  /* =====================================================
-     4. NOTIFICATIONS
-     ===================================================== */
-
-  UM.toast = function (message, type = 'success') {
-    let container = document.getElementById(
-      'umeal-toast-container'
-    );
-
-    if (!container) {
-      container = UM.h('div', {
-        id: 'umeal-toast-container',
-        'aria-live': 'polite',
-        'aria-atomic': 'true'
-      });
-
-      document.body.appendChild(container);
-    }
-
-    const allowedTypes = [
-      'success',
-      'error',
-      'warning',
-      'info'
-    ];
-
-    const safeType = allowedTypes.includes(type)
-      ? type
-      : 'info';
-
-    const toast = UM.h('div', {
-      className: 'toast ' + safeType,
-      role: 'status'
-    }, String(message || ''));
-
-    container.appendChild(toast);
-
-    const timeout = window.setTimeout(function () {
-      toast.remove();
-    }, 4000);
-
-    toast.addEventListener('click', function () {
-      window.clearTimeout(timeout);
-      toast.remove();
-    });
-
-    return toast;
-  };
-
-  /* =====================================================
-     5. FENETRE MODALE
-     ===================================================== */
-
-  UM.modal = function (title, content, options = {}) {
-    const backdrop = UM.h('div', {
-      className: 'modal-backdrop'
-    });
-
-    const box = UM.h('div', {
-      className: 'modal',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-label': String(title || 'Fenêtre')
-    });
-
-    const closeButton = UM.h('button', {
-      type: 'button',
-      className: 'btn secondary',
-      'aria-label': 'Fermer la fenêtre',
-      onclick: close
-    }, 'Fermer');
-
-    const header = UM.h('div', {
-      className: 'modal-header'
-    },
-      UM.h('h3', null, title),
-      closeButton
-    );
-
-    const body = UM.h('div', {
-      className: 'modal-body'
-    }, content);
-
-    box.append(header, body);
-    backdrop.appendChild(box);
-    document.body.appendChild(backdrop);
-
-    let closed = false;
-    const previousFocus = document.activeElement;
-
-    function close() {
-      if (closed) return;
-
-      closed = true;
-      backdrop.remove();
-
-      document.removeEventListener(
-        'keydown',
-        handleKeydown
-      );
-
-      if (
-        previousFocus &&
-        typeof previousFocus.focus === 'function' &&
-        document.contains(previousFocus)
-      ) {
-        previousFocus.focus();
-      }
-
-      if (typeof options.onClose === 'function') {
-        options.onClose();
-      }
-    }
-
-    function handleKeydown(event) {
-      if (event.key === 'Escape') {
-        if (options.closeOnEscape !== false) {
-          close();
-        }
-      }
-
-      if (event.key === 'Tab') {
-        const focusable = box.querySelectorAll(
-          'button:not([disabled]),' +
-          'input:not([disabled]),' +
-          'select:not([disabled]),' +
-          'textarea:not([disabled]),' +
-          'a[href]'
-        );
-
-        if (!focusable.length) return;
-
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-
-        if (
-          event.shiftKey &&
-          document.activeElement === first
-        ) {
-          event.preventDefault();
-          last.focus();
-
-        } else if (
-          !event.shiftKey &&
-          document.activeElement === last
-        ) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    }
-
-    backdrop.addEventListener('click', function (event) {
-      if (
-        event.target === backdrop &&
-        options.closeOnBackdrop !== false
-      ) {
-        close();
-      }
-    });
-
-    document.addEventListener(
-      'keydown',
-      handleKeydown
-    );
-
-    window.setTimeout(function () {
-      closeButton.focus();
-    }, 0);
-
-    return {
-      element: backdrop,
-      box,
-      body,
-      close
+  const um = getUM();
+  if (um) {
+    um.modules = um.modules || {};
+    um.modules.ui = {
+      version: UI_VERSION,
+      renderShell,
+      getSyncBadge
     };
+  }
+
+  window.UMUI = {
+    version: UI_VERSION,
+    renderShell,
+    getSyncBadge
   };
-
-  /* =====================================================
-     6. BOITE DE CONFIRMATION
-     ===================================================== */
-
-  UM.confirm = function (message) {
-    return new Promise(resolve => {
-      let completed = false;
-
-      const cancelButton = window.btn(
-        'Annuler',
-        finishCancel,
-        'secondary'
-      );
-
-      const confirmButton = window.btn(
-        'Confirmer',
-        finishConfirm,
-        'primary'
-      );
-
-      const content = UM.h('div', null,
-        UM.h('p', null, message),
-        UM.h('div', {
-          className: 'bar'
-        },
-          cancelButton,
-          confirmButton
-        )
-      );
-
-      const modal = UM.modal(
-        'Confirmation',
-        content,
-        {
-          onClose: function () {
-            if (!completed) {
-              completed = true;
-              resolve(false);
-            }
-          }
-        }
-      );
-
-      function finishCancel() {
-        if (completed) return;
-
-        completed = true;
-        modal.close();
-        resolve(false);
-      }
-
-      function finishConfirm() {
-        if (completed) return;
-
-        completed = true;
-        modal.close();
-        resolve(true);
-      }
-    });
-  };
-
-  /* =====================================================
-     7. CONSTRUCTION DES FORMULAIRES
-     ===================================================== */
-
-  UM.buildForm = function (fields = [], values = {}) {
-    const form = UM.h('form', {
-      className: 'umeal-form',
-      autocomplete: 'off',
-      novalidate: false
-    });
-
-    fields.forEach(function (field, index) {
-      if (!field || !field.name) {
-        throw new Error(
-          'Chaque champ doit posséder un nom valide.'
-        );
-      }
-
-      const wrapper = UM.h('div', {
-        className: 'form-field'
-      });
-
-      const inputId = field.id ||
-        'umeal-field-' + field.name + '-' + index;
-
-      const label = UM.h('label', {
-        htmlFor: inputId
-      }, field.label || field.name);
-
-      if (field.required) {
-        label.appendChild(
-          UM.h('span', {
-            className: 'required',
-            'aria-hidden': 'true'
-          }, ' *')
-        );
-      }
-
-      wrapper.appendChild(label);
-
-      const value = field.value !== undefined
-        ? field.value
-        : (
-            values[field.name] !== undefined
-              ? values[field.name]
-              : ''
-          );
-
-      const commonAttributes = {
-        id: inputId,
-        name: field.name,
-        required: !!field.required,
-        disabled: !!field.disabled,
-        placeholder: field.placeholder || ''
-      };
-
-      if (field.type === 'textarea') {
-        const attributes = Object.assign(
-          {},
-          commonAttributes,
-          {
-            rows: field.rows || 4,
-            maxLength: field.maxLength
-          }
-        );
-
-        const input = UM.h(
-          'textarea',
-          attributes,
-          value
-        );
-
-        wrapper.appendChild(input);
-
-      } else if (
-        field.type === 'select' ||
-        field.type === 'multiselect'
-      ) {
-        const multiple = field.type === 'multiselect';
-
-        const input = UM.h('select', Object.assign(
-          {},
-          commonAttributes,
-          {
-            multiple: multiple
-          }
-        ));
-
-        if (!multiple) {
-          input.appendChild(
-            UM.h('option', {
-              value: '',
-              disabled: !!field.required,
-              selected: value === ''
-            }, '-- Sélectionner --')
-          );
-        }
-
-        const selectedValues = Array.isArray(value)
-          ? value.map(String)
-          : [String(value)];
-
-        (field.options || []).forEach(function (option) {
-          const optionValue =
-            typeof option === 'object'
-              ? option.value
-              : option;
-
-          const optionLabel =
-            typeof option === 'object'
-              ? option.label
-              : option;
-
-          input.appendChild(
-            UM.h('option', {
-              value: optionValue,
-              selected: selectedValues.includes(
-                String(optionValue)
-              )
-            }, optionLabel)
-          );
-        });
-
-        wrapper.appendChild(input);
-
-      } else if (field.type === 'checkbox') {
-        const input = UM.h('input', {
-          id: inputId,
-          name: field.name,
-          type: 'checkbox',
-          checked: value === true || value === 'true',
-          required: !!field.required,
-          disabled: !!field.disabled
-        });
-
-        wrapper.appendChild(input);
-
-      } else if (field.type === 'radio') {
-        const radioGroup = UM.h('div', {
-          className: 'radio-group'
-        });
-
-        (field.options || []).forEach(function (option, optionIndex) {
-          const optionValue =
-            typeof option === 'object'
-              ? option.value
-              : option;
-
-          const optionLabel =
-            typeof option === 'object'
-              ? option.label
-              : option;
-
-          const radioId = inputId + '-' + optionIndex;
-
-          const radio = UM.h('input', {
-            type: 'radio',
-            id: radioId,
-            name: field.name,
-            value: optionValue,
-            checked: String(value) === String(optionValue),
-            required: !!field.required,
-            disabled: !!field.disabled
-          });
-
-          radioGroup.appendChild(
-            UM.h('div', {
-              className: 'radio-option'
-            },
-              radio,
-              UM.h('label', {
-                htmlFor: radioId
-              }, optionLabel)
-            )
-          );
-        });
-
-        wrapper.appendChild(radioGroup);
-
-      } else {
-        const inputType = field.type || 'text';
-
-        const attributes = Object.assign(
-          {},
-          commonAttributes,
-          {
-            type: inputType,
-            value: inputType === 'file' ? '' : value,
-            accept: field.accept || '',
-            min: field.min,
-            max: field.max,
-            step: field.step,
-            minLength: field.minLength,
-            maxLength: field.maxLength,
-            multiple: !!field.multiple,
-            autocomplete: field.autocomplete
-          }
-        );
-
-        const input = UM.h('input', attributes);
-
-        wrapper.appendChild(input);
-      }
-
-      if (field.help) {
-        wrapper.appendChild(
-          UM.h('small', {
-            className: 'form-help'
-          }, field.help)
-        );
-      }
-
-      form.appendChild(wrapper);
-    });
-
-    return form;
-  };
-
-  /* =====================================================
-     8. EXTRACTION DES DONNEES DU FORMULAIRE
-     ===================================================== */
-
-  UM.getFormData = function (form, fields = []) {
-    const data = {};
-
-    fields.forEach(function (field) {
-      if (!field || !field.name) return;
-
-      const elements = form.elements.namedItem(field.name);
-
-      if (!elements) return;
-
-      if (
-        elements instanceof RadioNodeList ||
-        (
-          typeof RadioNodeList !== 'undefined' &&
-          elements instanceof RadioNodeList
-        )
-      ) {
-        const checked = Array.from(elements).find(
-          element => element.checked
-        );
-
-        data[field.name] = checked
-          ? checked.value
-          : '';
-
-        return;
-      }
-
-      const input = elements;
-
-      if (input.type === 'file') {
-        data[field.name] = input.multiple
-          ? Array.from(input.files || [])
-          : (input.files[0] || null);
-
-      } else if (input.type === 'checkbox') {
-        data[field.name] = input.checked;
-
-      } else if (input.multiple) {
-        data[field.name] = Array.from(
-          input.selectedOptions
-        ).map(option => option.value);
-
-      } else if (input.type === 'number') {
-        data[field.name] = input.value === ''
-          ? ''
-          : Number(input.value);
-
-      } else if (input.type === 'date' ||
-                 input.type === 'time' ||
-                 input.type === 'datetime-local') {
-        data[field.name] = input.value;
-
-      } else {
-        data[field.name] = input.value;
-      }
-    });
-
-    return data;
-  };
-
-  /* =====================================================
-     9. FENETRE DE FORMULAIRE
-     ===================================================== */
-
-  UM.formModal = function (
-    title,
-    fields,
-    callback,
-    initialValues = {}
-  ) {
-    const form = UM.buildForm(
-      fields,
-      initialValues
-    );
-
-    const submit = window.btn(
-      'Enregistrer',
-      null,
-      'primary'
-    );
-
-    const cancel = window.btn(
-      'Annuler',
-      null,
-      'secondary'
-    );
-
-    const actions = UM.h('div', {
-      className: 'bar'
-    }, cancel, submit);
-
-    form.appendChild(actions);
-
-    const modal = UM.modal(
-      title,
-      form
-    );
-
-    cancel.addEventListener('click', function () {
-      modal.close();
-    });
-
-    let submitting = false;
-
-    async function submitForm(event) {
-      if (event) {
-        event.preventDefault();
-      }
-
-      if (submitting) return;
-
-      if (!form.reportValidity()) {
-        return;
-      }
-
-      if (typeof callback !== 'function') {
-        UM.toast(
-          'Aucune fonction d’enregistrement définie.',
-          'error'
-        );
-        return;
-      }
-
-      const data = UM.getFormData(form, fields);
-
-      try {
-        submitting = true;
-        submit.disabled = true;
-        submit.textContent = 'Enregistrement...';
-
-        await callback(data);
-
-        UM.toast(
-          'Enregistrement effectué.',
-          'success'
-        );
-
-        modal.close();
-
-      } catch (error) {
-        console.error(
-          'U-MEAL PRO - formulaire :',
-          error
-        );
-
-        UM.toast(
-          error.message || 'Enregistrement impossible.',
-          'error'
-        );
-
-      } finally {
-        submitting = false;
-        submit.disabled = false;
-        submit.textContent = 'Enregistrer';
-      }
-    }
-
-    submit.addEventListener(
-      'click',
-      submitForm
-    );
-
-    form.addEventListener(
-      'submit',
-      submitForm
-    );
-
-    return modal;
-  };
-
-  /* =====================================================
-     10. TABLEAUX DE DONNEES
-     ===================================================== */
-
-  UM.table = function (
-    columns = [],
-    rows = [],
-    options = {}
-  ) {
-    const wrapper = UM.h('div', {
-      className: 'table-container'
-    });
-
-    const originalRows = Array.isArray(rows)
-      ? rows.slice()
-      : [];
-
-    let displayedRows = originalRows.slice();
-
-    const table = UM.h('table');
-    const head = UM.h('thead');
-    const body = UM.h('tbody');
-
-    const search = options.search
-      ? UM.h('input', {
-          type: 'search',
-          className: 'table-search',
-          placeholder: options.searchPlaceholder ||
-            'Rechercher...',
-          'aria-label': 'Rechercher dans le tableau',
-          oninput: function (event) {
-            const query = event.target.value
-              .trim()
-              .toLowerCase();
-
-            displayedRows = originalRows.filter(
-              function (row) {
-                return columns.some(function (column) {
-                  let value = column.render
-                    ? column.render(row)
-                    : row[column.key];
-
-                  if (value instanceof Node) {
-                    value = value.textContent || '';
-                  }
-
-                  return String(value ?? '')
-                    .toLowerCase()
-                    .includes(query);
-                });
-              }
-            );
-
-            renderTable();
-          }
-        })
-      : null;
-
-    function renderTable() {
-      body.replaceChildren();
-
-      displayedRows.forEach(function (row) {
-        const tr = UM.h('tr');
-
-        columns.forEach(function (column) {
-          const value = typeof column.render === 'function'
-            ? column.render(row)
-            : row[column.key];
-
-          const td = UM.h('td', {
-            className: column.className || '',
-            style: column.align
-              ? { textAlign: column.align }
-              : null
-          }, value);
-
-          tr.appendChild(td);
-        });
-
-        body.appendChild(tr);
-      });
-
-      if (!displayedRows.length) {
-        body.appendChild(
-          UM.h('tr', null,
-            UM.h('td', {
-              colSpan: Math.max(columns.length, 1),
-              className: 'empty-table'
-            },
-              options.emptyMessage ||
-              'Aucune donnée disponible.'
-            )
-          )
-        );
-      }
-    }
-
-    columns.forEach(function (column) {
-      head.appendChild(
-        UM.h('th', {
-          className: column.className || '',
-          style: column.align
-            ? { textAlign: column.align }
-            : null
-        }, column.label || '')
-      );
-    });
-
-    table.append(head, body);
-
-    wrapper.append(
-      ...(search ? [search] : []),
-      table
-    );
-
-    renderTable();
-
-    return wrapper;
-  };
-
-  /* =====================================================
-     11. BADGES
-     ===================================================== */
-
-  UM.badge = function (label, type = '') {
-    const allowedTypes = [
-      'success',
-      'danger',
-      'warning',
-      'info',
-      'primary',
-      'secondary'
-    ];
-
-    const safeType = allowedTypes.includes(type)
-      ? type
-      : '';
-
-    return UM.h('span', {
-      className: ('badge ' + safeType).trim()
-    }, label);
-  };
-
-  /* =====================================================
-     12. LECTURE DES FICHIERS
-     ===================================================== */
-
-  UM.readFileDataURL = function (file) {
-    return new Promise(function (resolve, reject) {
-      if (!(file instanceof Blob)) {
-        reject(
-          new Error('Le fichier fourni est invalide.')
-        );
-        return;
-      }
-
-      const reader = new FileReader();
-
-      reader.onload = function () {
-        resolve(reader.result);
-      };
-
-      reader.onerror = function () {
-        reject(
-          reader.error ||
-          new Error('Impossible de lire le fichier.')
-        );
-      };
-
-      reader.onabort = function () {
-        reject(
-          new Error('Lecture du fichier interrompue.')
-        );
-      };
-
-      reader.readAsDataURL(file);
-    });
-  };
-
-  /* =====================================================
-     13. FIN DU MOTEUR D'INTERFACE
-     ===================================================== */
-
-  console.log(
-    'U-MEAL PRO : interface utilisateur version ' +
-    '3.0 chargée.'
-  );
-
 })();
