@@ -1,310 +1,357 @@
-
-/* =========================================================
-   U-MEAL PRO
-   MODULE SAUVEGARDES
-   Version 1.0.0
-   EXPORTATION ET RESTAURATION JSON
-   Compatible core.js V7.3.0
-   ========================================================= */
+/* ============================================================================
+ * U-MEAL PRO V1
+ * SAUVEGARDE LOCALE, BROUILLONS, SNAPSHOTS & FILE DE SYNCHRONISATION
+ * Fichier : sauvegarde.js
+ * VERSION : 2.1.0
+ * Compatible : core.js v7.3.2 / responsabilites.js v1.9.6 / super-api v1.9.4
+ * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const UM = window.UM = window.UM || {};
+  const SAVE_VERSION = '2.1.0';
+  const MAX_DRAFTS_PER_ORG = 100;
+  const MAX_QUEUE_PER_ORG = 250;
 
-  const VERSION = '1.0.0';
-
-  function escapeHTML(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  function getFileName() {
-    const organization = UM.organization();
-
-    const name = organization && organization.name
-      ? organization.name
-      : 'organisation';
-
-    const safeName = name
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9_-]+/g, '_')
-      .replace(/^_+|_+$/g, '');
-
-    const date = new Date().toISOString()
-      .slice(0, 10);
-
-    return 'UMEAL_PRO_SAUVEGARDE_' +
-      (safeName || 'organisation') +
-      '_' + date + '.json';
-  }
-
-  async function exportBackup(button, message) {
-    button.disabled = true;
-    button.textContent = 'Préparation de la sauvegarde...';
-    message.textContent = '';
-
-    try {
-      const data = await UM.exportData();
-
-      const json = JSON.stringify(data, null, 2);
-
-      const blob = new Blob(
-        [json],
-        { type: 'application/json;charset=utf-8' }
-      );
-
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-
-      link.href = url;
-      link.download = getFileName();
-
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-
-      setTimeout(function () {
-        URL.revokeObjectURL(url);
-      }, 1000);
-
-      message.textContent =
-        'Sauvegarde générée. Vérifiez le dossier Téléchargements de votre appareil.';
-
-      message.style.color = '#356B35';
-
-    } catch (error) {
-      message.textContent = UM.errorMessage(error);
-      message.style.color = '#713C45';
-
-    } finally {
-      button.disabled = false;
-      button.textContent = 'Télécharger une sauvegarde';
-    }
-  }
-
-  async function importBackup(file, message, details) {
-    message.textContent = '';
-    details.innerHTML = '';
-
-    if (!file) return;
-
-    if (!file.name.toLowerCase().endsWith('.json')) {
-      message.textContent =
-        'Veuillez sélectionner un fichier de sauvegarde JSON.';
-      message.style.color = '#713C45';
-      return;
-    }
-
-    try {
-      const content = await file.text();
-      const data = JSON.parse(content);
-
-      if (!data || data.application !== 'U-MEAL PRO' ||
-          !data.stores || typeof data.stores !== 'object') {
-        throw new Error(
-          'Ce fichier ne correspond pas à une sauvegarde U-MEAL PRO valide.'
-        );
-      }
-
-      const organization = UM.organization();
-
-      if (!organization) {
-        throw new Error('Aucune organisation active.');
-      }
-
-      if (data.organization_id !== organization.id) {
-        throw new Error(
-          'Cette sauvegarde appartient à une autre organisation. Restauration refusée.'
-        );
-      }
-
-      const confirmed = window.confirm(
-        'Confirmer la restauration de cette sauvegarde ?\n\n' +
-        'Organisation : ' + organization.name + '\n' +
-        'Date de sauvegarde : ' +
-        (data.exported_at || 'Non précisée') + '\n\n' +
-        'Les données seront importées ou mises à jour. ' +
-        'Les données existantes ne seront pas supprimées.'
-      );
-
-      if (!confirmed) {
-        message.textContent = 'Restauration annulée.';
-        message.style.color = '#79502F';
-        return;
-      }
-
-      message.textContent = 'Restauration en cours...';
-      message.style.color = '#79502F';
-
-      const result = await UM.importData(data);
-
-      message.textContent =
-        'Restauration terminée : ' +
-        result.imported + ' donnée(s) importée(s), ' +
-        result.skipped + ' ignorée(s), ' +
-        result.errors.length + ' erreur(s).';
-
-      message.style.color =
-        result.errors.length > 0 ? '#79502F' : '#356B35';
-
-      if (result.errors.length > 0) {
-        details.innerHTML =
-          '<h4>Informations sur les erreurs</h4>' +
-          result.errors.slice(0, 30).map(function (item) {
-            return '<p><strong>' +
-              escapeHTML(item.store) +
-              '</strong> — ' +
-              escapeHTML(item.id || '') +
-              '<br>' +
-              escapeHTML(item.message) +
-              '</p>';
-          }).join('');
-      }
-
-    } catch (error) {
-      message.textContent = UM.errorMessage(error);
-      message.style.color = '#713C45';
-    }
-  }
-
-  function render(container) {
-    if (!container) return;
-
-    const organization = UM.organization();
-
-    if (!UM.isAuthenticated() || !organization) {
-      container.innerHTML =
-        '<div class="um-card">' +
-          '<h2>Sauvegardes</h2>' +
-          '<p>Connectez-vous et sélectionnez une organisation pour accéder aux sauvegardes.</p>' +
-        '</div>';
-      return;
-    }
-
-    container.innerHTML = `
-      <section class="um-card" style="padding:24px;">
-        <div style="margin-bottom:24px;">
-          <h2 style="color:#356B35;margin:0 0 8px;">
-            Sauvegardes et restauration
-          </h2>
-          <p style="color:#666;margin:0;">
-            Protégez les données de votre organisation.
-          </p>
-          <p style="margin-top:12px;">
-            <strong>Organisation active :</strong>
-            ${escapeHTML(organization.name)}
-          </p>
-        </div>
-
-        <div style="
-          border:1px solid #ddd;
-          border-radius:12px;
-          padding:20px;
-          margin-bottom:20px;
-        ">
-          <h3 style="color:#356B35;margin-top:0;">
-            Exporter une sauvegarde
-          </h3>
-
-          <p>
-            Générer un fichier JSON contenant les données
-            accessibles de l'organisation active.
-          </p>
-
-          <button
-            type="button"
-            id="um-backup-export"
-            style="
-              background:#356B35;
-              color:white;
-              border:0;
-              border-radius:8px;
-              padding:12px 18px;
-              cursor:pointer;
-            "
-          >
-            Télécharger une sauvegarde
-          </button>
-        </div>
-
-        <div style="
-          border:1px solid #ddd;
-          border-radius:12px;
-          padding:20px;
-        ">
-          <h3 style="color:#79502F;margin-top:0;">
-            Restaurer une sauvegarde
-          </h3>
-
-          <p>
-            Sélectionner un fichier JSON précédemment exporté
-            depuis cette organisation.
-          </p>
-
-          <input
-            type="file"
-            id="um-backup-file"
-            accept=".json,application/json"
-            style="display:block;margin:15px 0;"
-          >
-
-          <p style="font-size:13px;color:#79502F;">
-            Attention : la restauration ajoute ou met à jour
-            les données. Elle ne supprime pas les données existantes.
-            Les médias et fichiers de la médiathèque ne sont pas inclus.
-          </p>
-
-          <div
-            id="um-backup-message"
-            role="status"
-            style="margin-top:15px;font-weight:600;"
-          ></div>
-
-          <div
-            id="um-backup-details"
-            style="margin-top:12px;font-size:13px;"
-          ></div>
-        </div>
-      </section>
-    `;
-
-    const exportButton =
-      container.querySelector('#um-backup-export');
-
-    const fileInput =
-      container.querySelector('#um-backup-file');
-
-    const message =
-      container.querySelector('#um-backup-message');
-
-    const details =
-      container.querySelector('#um-backup-details');
-
-    exportButton.addEventListener('click', function () {
-      exportBackup(exportButton, message);
-    });
-
-    fileInput.addEventListener('change', function () {
-      const file = fileInput.files && fileInput.files[0];
-
-      importBackup(file, message, details);
-
-      fileInput.value = '';
-    });
-  }
-
-  UM.pages = UM.pages || {};
-
-  UM.pages.sauvegardes = {
-    title: 'Sauvegardes',
-    version: VERSION,
-    render: render
+  const state = {
+    flushing: false,
+    lastFlushAt: null,
+    lastError: null
   };
 
+  function getUM() {
+    return window.UM || null;
+  }
+
+  function clean(value) {
+    return String(value ?? '').trim();
+  }
+
+  function isValidUuid(value) {
+    const um = getUM();
+    if (um && typeof um.isValidUuid === 'function') {
+      return um.isValidUuid(value);
+    }
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      String(value ?? '').trim()
+    );
+  }
+
+  function isOnline() {
+    const um = getUM();
+    if (um && um.state && typeof um.state.online === 'boolean') {
+      return um.state.online;
+    }
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
+
+  function getStorage(kind) {
+    try {
+      const store = kind === 'session' ? window.sessionStorage : window.localStorage;
+      if (!store) return null;
+      const probe = '__um_save_probe__';
+      store.setItem(probe, '1');
+      store.removeItem(probe);
+      return store;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resolveOrgId(overrideOrgId) {
+    const candidate = clean(overrideOrgId);
+    if (isValidUuid(candidate)) return candidate;
+    const um = getUM();
+    if (um && typeof um.requireOrganization === 'function') {
+      try {
+        const id = um.requireOrganization();
+        if (isValidUuid(id)) return id;
+      } catch (_) {}
+    }
+    const orgId = um?.state?.organization?.id || null;
+    return isValidUuid(orgId) ? orgId : null;
+  }
+
+  function resolveUserId() {
+    const um = getUM();
+    const uid = um?.state?.user?.id || um?.user?.()?.id || 'anon';
+    return clean(uid) || 'anon';
+  }
+
+  function scopedKey(orgId, suffix) {
+    return `umeal_v1_save_${orgId}_${resolveUserId()}_${suffix}`;
+  }
+
+  function readJson(store, key, fallback) {
+    if (!store) return fallback;
+    try {
+      const raw = store.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeJson(store, key, value) {
+    if (!store) return false;
+    try {
+      store.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function listDrafts(orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return [];
+    const ls = getStorage('local');
+    const items = readJson(ls, scopedKey(orgId, 'drafts'), []);
+    return Array.isArray(items) ? items : [];
+  }
+
+  function saveDraft(draft, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) {
+      throw new Error('Aucune organisation active pour enregistrer le brouillon.');
+    }
+    const ls = getStorage('local');
+    const now = new Date().toISOString();
+    const existing = listDrafts(orgId);
+
+    const id = clean(draft?.id) || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const record = {
+      id,
+      organization_id: orgId,
+      module: clean(draft?.module) || 'responsabilites',
+      entity_type: clean(draft?.entity_type) || 'draft',
+      title: clean(draft?.title) || 'Brouillon sans titre',
+      payload: draft?.payload ?? {},
+      sync_status: 'local_only',
+      updated_at: now,
+      created_at: clean(draft?.created_at) || now
+    };
+
+    const filtered = existing.filter((d) => d && d.id !== id);
+    filtered.unshift(record);
+    const trimmed = filtered.slice(0, MAX_DRAFTS_PER_ORG);
+    writeJson(ls, scopedKey(orgId, 'drafts'), trimmed);
+    return record;
+  }
+
+  function removeDraft(draftId, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId || !draftId) return false;
+    const ls = getStorage('local');
+    const next = listDrafts(orgId).filter((d) => d && d.id !== draftId);
+    return writeJson(ls, scopedKey(orgId, 'drafts'), next);
+  }
+
+  function getQueue(orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return [];
+    const ls = getStorage('local');
+    const items = readJson(ls, scopedKey(orgId, 'queue'), []);
+    return Array.isArray(items) ? items : [];
+  }
+
+  function setQueue(items, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return false;
+    const ls = getStorage('local');
+    const trimmed = (Array.isArray(items) ? items : []).slice(0, MAX_QUEUE_PER_ORG);
+    return writeJson(ls, scopedKey(orgId, 'queue'), trimmed);
+  }
+
+  function enqueueSync(entry, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) {
+      throw new Error('Aucune organisation active pour la file de synchronisation.');
+    }
+    const payload = entry?.payload && typeof entry.payload === 'object'
+      ? Object.assign({}, entry.payload)
+      : null;
+
+    if (!payload || !clean(payload.action)) {
+      throw new Error('Opération invalide : action manquante.');
+    }
+
+    const action = clean(payload.action);
+    const isSensitiveApproval =
+      action === 'process_workflow_task' &&
+      ['approve', 'reject', 'cancel'].includes(clean(payload.workflow_action));
+
+    if (isSensitiveApproval) {
+      throw new Error(
+        'Validation/décision définitive bloquée hors connexion : contrôle serveur requis.'
+      );
+    }
+
+    payload.organization_id = orgId;
+    const now = new Date().toISOString();
+    const record = {
+      id: clean(entry?.id) || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      organization_id: orgId,
+      label: clean(entry?.label) || action,
+      payload,
+      status: 'pending',
+      attempts: 0,
+      last_error: null,
+      created_at: now,
+      updated_at: now
+    };
+
+    const queue = getQueue(orgId);
+    queue.unshift(record);
+    setQueue(queue, orgId);
+    return record;
+  }
+
+  async function flushQueue(orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return { flushed: 0, remaining: 0 };
+    if (state.flushing || !isOnline()) {
+      return { flushed: 0, remaining: getQueue(orgId).length };
+    }
+
+    const um = getUM();
+    if (!um || typeof um.callSuperApi !== 'function') {
+      return { flushed: 0, remaining: getQueue(orgId).length };
+    }
+
+    state.flushing = true;
+    state.lastError = null;
+    const queue = getQueue(orgId);
+    const remaining = [];
+    let flushed = 0;
+
+    for (const item of queue) {
+      if (!item || item.organization_id !== orgId) continue;
+      try {
+        await um.callSuperApi(item.payload, { requireOrg: true });
+        flushed++;
+      } catch (err) {
+        const msg = err?.message || 'Erreur de synchronisation.';
+        state.lastError = msg;
+        remaining.push(
+          Object.assign({}, item, {
+            status: 'failed',
+            attempts: Number(item.attempts || 0) + 1,
+            last_error: msg,
+            updated_at: new Date().toISOString()
+          })
+        );
+      }
+    }
+
+    setQueue(remaining, orgId);
+    state.flushing = false;
+    state.lastFlushAt = new Date().toISOString();
+
+    if (flushed > 0 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('um:syncFlushed', {
+          detail: { organizationId: orgId, flushed, remaining: remaining.length }
+        })
+      );
+    }
+
+    return { flushed, remaining: remaining.length };
+  }
+
+  function saveSnapshot(key, data, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return false;
+    const ss = getStorage('session');
+    return writeJson(ss, scopedKey(orgId, `snap_${clean(key) || 'default'}`), {
+      organization_id: orgId,
+      saved_at: new Date().toISOString(),
+      data
+    });
+  }
+
+  function loadSnapshot(key, orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return null;
+    const ss = getStorage('session');
+    const snap = readJson(ss, scopedKey(orgId, `snap_${clean(key) || 'default'}`), null);
+    if (!snap || snap.organization_id !== orgId) return null;
+    return snap;
+  }
+
+  function clearOrgCache(orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    if (!orgId) return;
+    const ss = getStorage('session');
+    if (!ss) return;
+    try {
+      const prefix = `umeal_v1_save_${orgId}_${resolveUserId()}_snap_`;
+      const keys = [];
+      for (let i = 0; i < ss.length; i++) {
+        const k = ss.key(i);
+        if (k && k.startsWith(prefix)) keys.push(k);
+      }
+      keys.forEach((k) => ss.removeItem(k));
+    } catch (_) {}
+  }
+
+  function getSyncStatus(orgIdOverride) {
+    const orgId = resolveOrgId(orgIdOverride);
+    const queue = orgId ? getQueue(orgId) : [];
+    const failed = queue.filter((q) => q.status === 'failed').length;
+    const online = isOnline();
+    return {
+      version: SAVE_VERSION,
+      online,
+      flushing: state.flushing,
+      pending: queue.length,
+      failed,
+      state: !online
+        ? 'offline'
+        : state.flushing
+          ? 'syncing'
+          : failed > 0
+            ? 'sync_failed'
+            : queue.length > 0
+              ? 'pending'
+              : 'synced',
+      lastFlushAt: state.lastFlushAt,
+      lastError: state.lastError
+    };
+  }
+
+  if (typeof window !== 'undefined' && !window.__umSauvegardeBound) {
+    window.__umSauvegardeBound = true;
+    window.addEventListener('online', () => {
+      flushQueue().catch(() => {});
+    });
+    window.addEventListener('um:connectivityChanged', (ev) => {
+      if (ev?.detail?.online) flushQueue().catch(() => {});
+    });
+    window.addEventListener('um:organizationChanged', (ev) => {
+      const prevId = ev?.detail?.previousId;
+      if (prevId && isValidUuid(prevId)) clearOrgCache(prevId);
+    });
+  }
+
+  const um = getUM();
+  if (um) {
+    um.modules = um.modules || {};
+    um.modules.sauvegarde = {
+      version: SAVE_VERSION,
+      saveDraft,
+      listDrafts,
+      removeDraft,
+      getQueue,
+      enqueueSync,
+      flushQueue,
+      saveSnapshot,
+      loadSnapshot,
+      clearOrgCache,
+      getSyncStatus
+    };
+  }
 })();
