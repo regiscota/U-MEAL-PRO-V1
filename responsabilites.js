@@ -1,34 +1,29 @@
 
 /* ============================================================================
  * U-MEAL PRO V1
- * MODULE RESPONSABILITES ET MISSIONS DE TERRAIN
+ * ESPACE DE TRAVAIL PERSONNEL, RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.4
+ * VERSION : 1.9.6
  * Compatible : core.js v7.3.1 / super-api v1.9.3
  * Storage : umeal-media (bucket privé)
- *
- * CORRECTIONS v1.9.4 :
- * - Archivage logique des missions avec super-api mission_delete.
- * - Corbeille séparée des missions actives et restauration mission_restore.
- * - Historique des opérations sur les missions.
- * - Contrôle d'accès administrateur et isolation par organisation.
- *
- * CORRECTIONS v1.9.3 :
- * - Compatibilité directe avec UM.getSupabase() de core.js v7.3.1.
- * - Conservation de la compatibilité avec UM.getClient().
- * - Les erreurs de lecture Supabase sont désormais signalées clairement.
- * - Protection contre l'affichage de données d'une autre organisation.
- * - Retrait simple et suppression définitive des affectations distincts.
- * - Suppression définitive limitée à l'affectation de mission concernée.
- * - Conservation du cache local et des protections de concurrence.
+ * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.4';
+  const MODULE_VERSION = '1.9.6';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
+
+  const UNIVERSAL_WORKFLOW_STEPS = [
+    ['collect', 'COLLECTE'],
+    ['field_supervision', 'SUPERVISION TERRAIN'],
+    ['data_control', 'CONTRÔLE DES DONNÉES'],
+    ['meal_analysis', 'ANALYSE MEAL'],
+    ['final_validation', 'VALIDATION FINALE'],
+    ['archive', 'ARCHIVAGE']
+  ];
 
   const MISSION_STATUSES = [
     ['draft', 'Brouillon'],
@@ -69,14 +64,6 @@
     ['urgent', 'Urgente']
   ];
 
-  const REPORT_STATUSES = [
-    ['draft', 'Brouillon'],
-    ['submitted', 'Soumis'],
-    ['returned', 'Retourné'],
-    ['rejected', 'Rejeté'],
-    ['approved', 'Approuvé']
-  ];
-
   const ACTION_ITEM_STATUSES = [
     ['pending', 'En attente'],
     ['in_progress', 'En cours'],
@@ -94,64 +81,25 @@
   ];
 
   const WORKFLOW_ACTIONS = [
-    'start', 'submit', 'approve', 'return', 'reject', 'cancel'
+    ['start', 'Démarrer'],
+    ['submit', 'Transmettre'],
+    ['approve', 'Approuver'],
+    ['return', 'Retourner'],
+    ['reject', 'Rejeter'],
+    ['cancel', 'Annuler']
   ];
 
   const RESPONSIBILITIES_CATALOG = [
-    {
-      code: 'collector',
-      label: 'Agent de collecte',
-      category: 'Terrain',
-      desc: 'Collecte des données primaires et respect des protocoles.'
-    },
-    {
-      code: 'field_supervisor',
-      label: 'Superviseur terrain',
-      category: 'Opérationnel',
-      desc: 'Encadrement des équipes, contrôle qualité et suivi quotidien.'
-    },
-    {
-      code: 'data_controller',
-      label: 'Contrôleur qualité',
-      category: 'MEAL',
-      desc: 'Vérification de complétude, cohérence et conformité DQA.'
-    },
-    {
-      code: 'data_manager',
-      label: 'Gestionnaire de données',
-      category: 'MEAL',
-      desc: 'Consolidation, nettoyage et sécurisation des bases.'
-    },
-    {
-      code: 'meal_manager',
-      label: 'Responsable MEAL',
-      category: 'Gouvernance',
-      desc: 'Pilotage du cadre de redevabilité, indicateurs et validations.'
-    },
-    {
-      code: 'project_coordinator',
-      label: 'Coordinateur projet',
-      category: 'Projet',
-      desc: 'Alignement opérationnel avec le plan projet et le calendrier.'
-    },
-    {
-      code: 'project_manager',
-      label: 'Chef de projet',
-      category: 'Projet',
-      desc: 'Pilotage budgétaire, arbitrages et livrables majeurs.'
-    },
-    {
-      code: 'viewer',
-      label: 'Observateur / Lecteur',
-      category: 'Audit',
-      desc: 'Consultation en lecture seule selon les droits accordés.'
-    },
-    {
-      code: 'workflow_manager',
-      label: 'Gestionnaire workflow',
-      category: 'Système',
-      desc: 'Administration des circuits et responsabilités de validation.'
-    }
+    { code: 'collector', label: 'Collecteur', category: 'Terrain', desc: 'Collecte des données primaires et respect des protocoles.' },
+    { code: 'field_agent', label: 'Agent de terrain', category: 'Terrain', desc: 'Exécution terrain, accompagnement local et remontées.' },
+    { code: 'field_supervisor', label: 'Superviseur terrain', category: 'Opérationnel', desc: 'Encadrement des équipes, contrôle qualité et suivi quotidien.' },
+    { code: 'data_controller', label: 'Contrôleur de données', category: 'MEAL', desc: 'Vérification de complétude, cohérence et conformité DQA.' },
+    { code: 'data_manager', label: 'Gestionnaire de données', category: 'MEAL', desc: 'Consolidation, nettoyage et sécurisation des bases.' },
+    { code: 'meal_manager', label: 'Responsable MEAL', category: 'Gouvernance', desc: 'Pilotage du cadre de redevabilité, indicateurs et validations.' },
+    { code: 'project_coordinator', label: 'Coordonnateur de projet', category: 'Projet', desc: 'Alignement opérationnel, arbitrages et validation finale.' },
+    { code: 'project_manager', label: 'Gestionnaire de projet', category: 'Projet', desc: 'Pilotage budgétaire, planification et livrables.' },
+    { code: 'workflow_manager', label: 'Responsable de workflow', category: 'Système', desc: 'Administration des circuits et responsabilités de validation.' },
+    { code: 'viewer', label: 'Observateur', category: 'Audit', desc: 'Consultation en lecture seule selon les droits accordés.' }
   ];
 
   const UUID_RE =
@@ -168,24 +116,44 @@
     'documents',
     'history',
     'inbox',
+    'workflowTasks',
+    'workflowTemplates',
+    'workflowSteps',
+    'workflowAssignments',
+    'workflowAssignmentHistory',
+    'workflowResponsibilityRoles',
     'workflowHistory',
-    'orgMembers'
+    'notifications',
+    'orgMembers',
+    'koboSubmissions',
+    'publications',
+    'indicators'
   ];
 
   const state = {
     tab: 'dashboard',
+    scopeAllMissions: false,
     loading: false,
     busyKey: null,
     error: null,
     notice: null,
     search: '',
     statusFilter: 'all',
+    typeFilter: 'all',
+    priorityFilter: 'all',
+    projectFilter: 'all',
+    senderFilter: '',
+    dateFilter: '',
+    importantIds: [],
+    dismissedInboxIds: [],
+    readNotificationIds: [],
     selectedMissionId: null,
+    selectedItemDetail: null,
+    drafts: [],
+    syncQueue: [],
+    syncingQueue: false,
     catalogFilter: '',
-    cacheMeta: {
-      fromCache: false,
-      syncedAt: null
-    },
+    cacheMeta: { fromCache: false, syncedAt: null },
     data: {
       user: null,
       orgId: null,
@@ -200,19 +168,26 @@
       documents: [],
       history: [],
       inbox: [],
+      workflowTasks: [],
+      workflowTemplates: [],
+      workflowSteps: [],
+      workflowAssignments: [],
+      workflowAssignmentHistory: [],
+      workflowResponsibilityRoles: [],
       workflowHistory: [],
-      orgMembers: []
+      notifications: [],
+      orgMembers: [],
+      koboSubmissions: [],
+      publications: [],
+      indicators: []
     }
   };
 
   let rootContainer = null;
   let organizationListenerBound = false;
+  let onlineListenerBound = false;
   let currentRenderToken = 0;
   let orgEpoch = 0;
-
-  /* =========================================================================
-     1. UTILITAIRES
-     ========================================================================= */
 
   function clean(value) {
     return String(value ?? '').trim();
@@ -228,24 +203,18 @@
   }
 
   function isValidUuid(value) {
-    return typeof value === 'string' &&
-      UUID_RE.test(value.trim());
+    return typeof value === 'string' && UUID_RE.test(value.trim());
   }
 
   function isSafeStoragePath(filePath) {
     const path = clean(filePath);
-
     if (!path || path.length > 512) return false;
-
     if (
       path.startsWith('/') ||
       path.includes('..') ||
       path.includes('\\') ||
       path.includes('//')
-    ) {
-      return false;
-    }
-
+    ) return false;
     return true;
   }
 
@@ -260,37 +229,22 @@
 
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
-
     if (!Number.isFinite(n) || n <= 0) return '0 o';
-
     const units = ['o', 'Ko', 'Mo', 'Go'];
-
-    const index = Math.min(
-      units.length - 1,
-      Math.floor(Math.log(n) / Math.log(1024))
-    );
-
-    return `${(n / Math.pow(1024, index)).toFixed(
-      index === 0 ? 0 : 1
-    )} ${units[index]}`;
+    const index = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
   }
 
   function formatDate(value) {
     if (!value) return '—';
-
     const date = new Date(value);
-
-    if (Number.isNaN(date.getTime())) {
-      return String(value);
-    }
-
+    if (Number.isNaN(date.getTime())) return String(value);
     return date.toLocaleDateString('fr-FR');
   }
 
   function optionList(items, selected) {
     return items.map(([value, label]) => `
-      <option value="${escapeHtml(value)}"
-        ${String(selected) === String(value) ? 'selected' : ''}>
+      <option value="${escapeHtml(value)}" ${String(selected) === String(value) ? 'selected' : ''}>
         ${escapeHtml(label)}
       </option>
     `).join('');
@@ -300,322 +254,113 @@
     return window.UM || null;
   }
 
-  /*
-   * Récupération du client Supabase.
-   *
-   * Priorité :
-   * 1. UM.getClient() : compatibilité avec les anciens modules.
-   * 2. UM.getSupabase() : API officielle de core.js v7.3.1.
-   * 3. Autres anciennes propriétés, pour compatibilité descendante.
-   *
-   * Aucun nouveau client n'est créé ici.
-   */
-
   function getSupabaseClient() {
     const um = getUM();
-
     if (!um) return null;
-
     if (typeof um.getClient === 'function') {
-      try {
-        const client = um.getClient();
-
-        if (client) return client;
-      } catch (error) {
-        console.warn(
-          '[responsabilites] UM.getClient() :',
-          error
-        );
-      }
+      try { const c = um.getClient(); if (c) return c; } catch (_) {}
     }
-
     if (typeof um.getSupabase === 'function') {
-      try {
-        const client = um.getSupabase();
-
-        if (client) return client;
-      } catch (error) {
-        console.warn(
-          '[responsabilites] UM.getSupabase() :',
-          error
-        );
-      }
+      try { const c = um.getSupabase(); if (c) return c; } catch (_) {}
     }
-
-    if (typeof um.client === 'function') {
-      try {
-        const client = um.client();
-
-        if (client) return client;
-      } catch (error) {
-        console.warn(
-          '[responsabilites] UM.client() :',
-          error
-        );
-      }
-    }
-
-    if (um.state && um.state.supabase) {
-      return um.state.supabase;
-    }
-
-    if (
-      um.supabase &&
-      typeof um.supabase.from === 'function'
-    ) {
-      return um.supabase;
-    }
-
-    if (
-      um.client &&
-      typeof um.client.from === 'function'
-    ) {
-      return um.client;
-    }
-
+    if (um.state && um.state.supabase) return um.state.supabase;
     return null;
   }
 
   function resolveOrganization() {
     const um = getUM();
-
     if (!um) return null;
-
-    let organization = null;
-
+    let org = null;
     if (typeof um.organization === 'function') {
-      try {
-        organization = um.organization();
-      } catch (error) {
-        console.warn(
-          '[responsabilites] UM.organization() :',
-          error
-        );
-      }
+      try { org = um.organization(); } catch (_) {}
     }
-
-    if (
-      !organization &&
-      um.state &&
-      um.state.organization
-    ) {
-      organization = um.state.organization;
-    }
-
-    if (
-      !organization &&
-      typeof um.getOrganizationContext === 'function'
-    ) {
-      try {
-        const context = um.getOrganizationContext();
-
-        if (context && context.organization) {
-          organization = context.organization;
-        }
-      } catch (error) {
-        console.warn(
-          '[responsabilites] Contexte organisation :',
-          error
-        );
-      }
-    }
-
-    if (!organization) return null;
-
-    if (typeof organization === 'string') {
-      return {
-        id: organization,
-        name: organization
-      };
-    }
-
-    const id =
-      organization.id ||
-      organization.organization_id ||
-      organization.org_id ||
-      null;
-
-    if (!id) return null;
-
-    return Object.assign({}, organization, { id });
+    if (!org && um.state && um.state.organization) org = um.state.organization;
+    if (!org) return null;
+    if (typeof org === 'string') return { id: org, name: org };
+    const id = org.id || org.organization_id || org.org_id || null;
+    return id ? Object.assign({}, org, { id }) : null;
   }
 
   function resolveOrgId() {
-    const organization = resolveOrganization();
-
-    if (organization && organization.id) {
-      return organization.id;
-    }
-
+    const org = resolveOrganization();
+    if (org && org.id) return org.id;
     const um = getUM();
-
     if (um && typeof um.requireOrganization === 'function') {
-      try {
-        const id = um.requireOrganization();
-
-        if (typeof id === 'string' && id) {
-          return id;
-        }
-      } catch (_) {
-        // L'absence d'organisation est gérée par le module.
-      }
+      try { const id = um.requireOrganization(); if (typeof id === 'string' && id) return id; } catch (_) {}
     }
-
     return null;
   }
 
   function resolveUser() {
     const um = getUM();
-
     if (!um) return null;
-
-    let user = null;
-
-    if (um.state && um.state.user) {
-      user = um.state.user;
+    let u = um.state && um.state.user ? um.state.user : null;
+    if (!u && typeof um.user === 'function') {
+      try { u = um.user(); } catch (_) {}
     }
-
-    if (!user && typeof um.user === 'function') {
-      try {
-        user = um.user();
-      } catch (error) {
-        console.warn(
-          '[responsabilites] Lecture utilisateur :',
-          error
-        );
-      }
-    }
-
-    if (!user) return null;
-
-    const id = user.id || user.user_id || null;
-
+    if (!u) return null;
+    const id = u.id || u.user_id || null;
     if (!id) return null;
-
     return {
       id,
-      email: user.email || '',
-      name:
-        user.full_name ||
-        user.name ||
-        user.email ||
-        'Utilisateur',
-      global_role:
-        user.global_role ||
-        user.profile?.global_role ||
-        ''
-    };
-  }
-
-  function getOrganizationContext() {
-    const um = getUM();
-
-    if (
-      um &&
-      typeof um.getOrganizationContext === 'function'
-    ) {
-      try {
-        return um.getOrganizationContext() || {};
-      } catch (_) {}
-    }
-
-    return {
-      user: um && um.state ? um.state.user : null,
-      organization: resolveOrganization(),
-      organizations:
-        um && typeof um.organizations === 'function'
-          ? um.organizations()
-          : [],
-      authenticated: !!resolveUser(),
-      online: isOnline()
+      email: u.email || '',
+      name: u.full_name || u.name || u.email || 'Utilisateur',
+      global_role: u.global_role || u.profile?.global_role || ''
     };
   }
 
   function isOnline() {
-    return typeof navigator === 'undefined' ||
-      navigator.onLine !== false;
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
   }
 
-  function clearOrganizationData() {
-    DATA_ARRAY_KEYS.forEach((key) => {
-      state.data[key] = [];
-    });
-
-    state.data.orgId = null;
-    state.data.organization = null;
-    state.selectedMissionId = null;
-    state.cacheMeta.fromCache = false;
-    state.cacheMeta.syncedAt = null;
+  function getLocalStorageSafe() {
+    try { return typeof localStorage === 'undefined' ? null : localStorage; } catch (_) { return null; }
   }
-
-  function notify(message, type) {
-    state.notice = {
-      message,
-      type: type || 'info'
-    };
-
-    const um = getUM();
-
-    if (um && typeof um.notify === 'function') {
-      try {
-        um.notify(message, type || 'info');
-      } catch (_) {}
-    } else if (
-      um &&
-      um.ui &&
-      typeof um.ui.toast === 'function'
-    ) {
-      try {
-        um.ui.toast(message, type || 'info');
-      } catch (_) {}
-    }
-
-    rerender();
-  }
-
-  function getMission(id) {
-    return state.data.missions.find(
-      (mission) => mission.id === id
-    ) || null;
-  }
-
-  function getSelectedMission() {
-    return getMission(state.selectedMissionId);
-  }
-
-  function isOrganizationAdmin() {
-    const um = getUM();
-    const user = resolveUser();
-
-    if (!um || !user) return false;
-
-    if (user.global_role === 'super_admin') {
-      return true;
-    }
-
-    const member = state.data.orgMembers.find((item) =>
-      (item.user_id || item.id) === user.id
-    );
-
-    return !!(
-      member &&
-      member.role === 'org_admin' &&
-      member.active !== false
-    );
-  }
-
-  /* =========================================================================
-     2. CACHE LOCAL
-     ========================================================================= */
 
   function getSessionStorageSafe() {
-    try {
-      if (typeof sessionStorage === 'undefined') return null;
+    try { return typeof sessionStorage === 'undefined' ? null : sessionStorage; } catch (_) { return null; }
+  }
 
-      return sessionStorage;
-    } catch (_) {
-      return null;
-    }
+  function orgStoragePrefix(orgId) {
+    const uid = state.data.user?.id || 'anon';
+    return `umeal_v1_ws_${orgId}_${uid}`;
+  }
+
+  function loadWorkspacePrefs(orgId) {
+    const ls = getLocalStorageSafe();
+    state.importantIds = [];
+    state.dismissedInboxIds = [];
+    state.readNotificationIds = [];
+    state.drafts = [];
+    state.syncQueue = [];
+    if (!orgId || !ls) return;
+    try {
+      const raw = ls.getItem(`${orgStoragePrefix(orgId)}_prefs`);
+      if (raw) {
+        const p = JSON.parse(raw);
+        state.importantIds = Array.isArray(p.importantIds) ? p.importantIds : [];
+        state.dismissedInboxIds = Array.isArray(p.dismissedInboxIds) ? p.dismissedInboxIds : [];
+        state.readNotificationIds = Array.isArray(p.readNotificationIds) ? p.readNotificationIds : [];
+      }
+      const rawDrafts = ls.getItem(`${orgStoragePrefix(orgId)}_drafts`);
+      if (rawDrafts) state.drafts = JSON.parse(rawDrafts) || [];
+      const rawQueue = ls.getItem(`${orgStoragePrefix(orgId)}_queue`);
+      if (rawQueue) state.syncQueue = JSON.parse(rawQueue) || [];
+    } catch (_) {}
+  }
+
+  function saveWorkspacePrefs(orgId) {
+    const ls = getLocalStorageSafe();
+    if (!orgId || !ls) return;
+    try {
+      ls.setItem(`${orgStoragePrefix(orgId)}_prefs`, JSON.stringify({
+        importantIds: state.importantIds,
+        dismissedInboxIds: state.dismissedInboxIds,
+        readNotificationIds: state.readNotificationIds
+      }));
+      ls.setItem(`${orgStoragePrefix(orgId)}_drafts`, JSON.stringify(state.drafts));
+      ls.setItem(`${orgStoragePrefix(orgId)}_queue`, JSON.stringify(state.syncQueue));
+    } catch (_) {}
   }
 
   function cacheKey(orgId) {
@@ -624,220 +369,186 @@
 
   function saveLocalCache(orgId) {
     const storage = getSessionStorageSafe();
-
     if (!orgId || !storage) return;
-
     try {
-      const payload = {
-        savedAt: new Date().toISOString(),
-        organizationId: orgId,
-        data: {}
-      };
-
-      DATA_ARRAY_KEYS.forEach((key) => {
-        payload.data[key] = state.data[key];
-      });
-
-      storage.setItem(
-        cacheKey(orgId),
-        JSON.stringify(payload)
-      );
-    } catch (error) {
-      console.warn(
-        '[responsabilites] Cache local indisponible.',
-        error
-      );
-    }
+      const payload = { savedAt: new Date().toISOString(), organizationId: orgId, data: {} };
+      DATA_ARRAY_KEYS.forEach((key) => { payload.data[key] = state.data[key]; });
+      storage.setItem(cacheKey(orgId), JSON.stringify(payload));
+    } catch (_) {}
   }
 
   function loadLocalCache(orgId) {
     const storage = getSessionStorageSafe();
-
-    if (!orgId || !storage) {
-      return false;
-    }
-
+    if (!orgId || !storage) return false;
     try {
       const raw = storage.getItem(cacheKey(orgId));
-
       if (!raw) return false;
-
       const parsed = JSON.parse(raw);
-
-      if (
-        !parsed ||
-        !parsed.data ||
-        parsed.organizationId !== orgId
-      ) {
-        return false;
-      }
-
+      if (!parsed || !parsed.data || parsed.organizationId !== orgId) return false;
       DATA_ARRAY_KEYS.forEach((key) => {
-        state.data[key] = Array.isArray(parsed.data[key])
-          ? parsed.data[key]
-          : [];
+        state.data[key] = Array.isArray(parsed.data[key]) ? parsed.data[key] : [];
       });
-
       state.data.orgId = orgId;
-
       state.cacheMeta.fromCache = true;
       state.cacheMeta.syncedAt = parsed.savedAt || null;
-
-      if (
-        !state.selectedMissionId &&
-        state.data.missions.length
-      ) {
+      if (!state.selectedMissionId && state.data.missions.length) {
         state.selectedMissionId = state.data.missions[0].id;
       }
-
       return true;
-    } catch (error) {
-      console.warn(
-        '[responsabilites] Cache illisible :',
-        error
-      );
-
+    } catch (_) {
       return false;
     }
   }
 
-  /* =========================================================================
-     3. CONTRAT SUPABASE EDGE FUNCTION super-api v1.9.3
-     ========================================================================= */
+  function clearOrganizationData() {
+    DATA_ARRAY_KEYS.forEach((key) => { state.data[key] = []; });
+    state.data.orgId = null;
+    state.data.organization = null;
+    state.selectedMissionId = null;
+    state.selectedItemDetail = null;
+    state.cacheMeta.fromCache = false;
+    state.cacheMeta.syncedAt = null;
+  }
+
+  function notify(message, type) {
+    state.notice = { message, type: type || 'info' };
+    const um = getUM();
+    if (um && typeof um.toast === 'function') {
+      try { um.toast(message, type || 'info'); } catch (_) {}
+    }
+    rerender();
+  }
+
+  async function confirmDialog(message) {
+    const um = getUM();
+    if (um && typeof um.confirm === 'function') {
+      try { return Boolean(await um.confirm(message)); } catch (_) {}
+    }
+    return window.confirm(message);
+  }
+
+  function getMission(id) {
+    return state.data.missions.find((m) => m.id === id) || null;
+  }
+
+  function getSelectedMission() {
+    return getMission(state.selectedMissionId);
+  }
+
+  function isOrganizationAdmin() {
+    const user = resolveUser();
+    if (!user) return false;
+    if (user.global_role === 'super_admin') return true;
+    const member = state.data.orgMembers.find((item) => (item.user_id || item.id) === user.id);
+    return Boolean(member && member.role === 'org_admin' && member.active !== false);
+  }
+
+  function getMemberLabel(userId) {
+    const m = state.data.orgMembers.find((x) => (x.user_id || x.id) === userId);
+    return m?.full_name || m?.name || m?.email || userId || '—';
+  }
+
+  function getProjectLabel(projectId) {
+    const p = state.data.projects.find((x) => x.id === projectId);
+    return p?.name || p?.title || projectId || '—';
+  }
 
   async function invokeSuperApi(payload, expectedOrgId) {
     const client = getSupabaseClient();
-
-    if (
-      !client ||
-      !client.functions ||
-      typeof client.functions.invoke !== 'function'
-    ) {
-      throw new Error(
-        'Client Supabase ou Edge Functions indisponible. Vérifiez core.js et la session.'
-      );
+    if (!client || !client.functions || typeof client.functions.invoke !== 'function') {
+      throw new Error('Client Supabase ou Edge Functions indisponible.');
     }
-
     const orgId = expectedOrgId || resolveOrgId();
-
     if (!isValidUuid(orgId)) {
-      throw new Error(
-        'Aucune organisation active valide. Sélectionnez votre organisation dans U-MEAL PRO.'
-      );
+      throw new Error('Aucune organisation active valide.');
     }
-
     if (!isOnline()) {
-      throw new Error(
-        'Hors connexion : aucune écriture Supabase n’a été effectuée.'
-      );
+      throw new Error('Hors connexion : aucune écriture Supabase n’a été effectuée.');
     }
-
-    const body = Object.assign({}, payload, {
-      organization_id: orgId
-    });
-
-    let result;
-
-    try {
-      result = await client.functions.invoke(
-        'super-api',
-        { body }
-      );
-    } catch (error) {
-      console.error(
-        '[responsabilites] Erreur invocation super-api :',
-        error
-      );
-
-      throw new Error(
-        error?.message ||
-        'Impossible de contacter la fonction super-api.'
-      );
-    }
-
-    if (!result) {
-      throw new Error(
-        'Aucune réponse reçue de super-api.'
-      );
-    }
-
+    const body = Object.assign({}, payload, { organization_id: orgId });
+    const result = await client.functions.invoke('super-api', { body });
+    if (!result) throw new Error('Aucune réponse reçue de super-api.');
     if (result.error) {
-      console.error(
-        '[responsabilites] Réponse en erreur super-api :',
-        result.error
-      );
-
-      let detail = result.error.message ||
-        'Erreur lors de l’appel à super-api.';
-
-      if (
-        result.data &&
-        typeof result.data === 'object' &&
-        (result.data.message || result.data.error)
-      ) {
-        detail =
-          result.data.message ||
-          result.data.error;
-      }
-
+      const detail = result.data?.message || result.data?.error || result.error.message || 'Erreur super-api.';
       throw new Error(detail);
     }
-
     const data = result.data;
-
-    if (!data) {
-      throw new Error(
-        'Réponse vide retournée par super-api.'
-      );
+    if (!data || data.success === false) {
+      throw new Error(data?.message || data?.error || 'Opération refusée par super-api.');
     }
-
-    if (data.success === false) {
-      throw new Error(
-        data.message ||
-        data.error ||
-        'Opération refusée par super-api.'
-      );
-    }
-
     return data;
   }
 
-  async function runBusy(key, fn, successMessage) {
+  function enqueueOfflineOperation(label, payload, allowOffline) {
+    const orgId = resolveOrgId();
+    if (!isValidUuid(orgId)) return notify('Aucune organisation active.', 'error');
+    if (!allowOffline) {
+      return notify('Opération sensible bloquée hors connexion : validation côté serveur requise.', 'error');
+    }
+    const entry = {
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      label,
+      payload,
+      status: 'pending',
+      attempts: 0,
+      lastError: null,
+      createdAt: new Date().toISOString()
+    };
+    state.syncQueue.unshift(entry);
+    saveWorkspacePrefs(orgId);
+    notify(`En attente de synchronisation : ${label}`, 'info');
+  }
+
+  async function flushSyncQueue() {
+    if (state.syncingQueue || !isOnline() || !state.syncQueue.length) return;
+    const orgId = resolveOrgId();
+    if (!isValidUuid(orgId)) return;
+    state.syncingQueue = true;
+    rerender();
+    let processed = 0;
+    for (const item of [...state.syncQueue]) {
+      if (item.status === 'synced') continue;
+      try {
+        await invokeSuperApi(item.payload, orgId);
+        state.syncQueue = state.syncQueue.filter((q) => q.id !== item.id);
+        processed++;
+      } catch (err) {
+        item.status = 'failed';
+        item.attempts = (item.attempts || 0) + 1;
+        item.lastError = err?.message || 'Erreur de synchronisation';
+      }
+    }
+    saveWorkspacePrefs(orgId);
+    state.syncingQueue = false;
+    if (processed > 0) {
+      notify(`${processed} opération(s) synchronisée(s) avec Supabase.`, 'success');
+      await loadAllData(true);
+    } else {
+      rerender();
+    }
+  }
+
+  async function runBusy(key, fn, successMessage, offlineOpts) {
     if (state.busyKey) return null;
-
+    if (!isOnline() && offlineOpts) {
+      enqueueOfflineOperation(offlineOpts.label, offlineOpts.payload, offlineOpts.allowOffline);
+      return null;
+    }
     const startEpoch = orgEpoch;
-
     state.busyKey = key;
     state.error = null;
-
     rerender();
-
     try {
       const result = await fn();
-
-      if (startEpoch !== orgEpoch) {
-        return null;
-      }
-
-      if (successMessage) {
-        notify(successMessage, 'success');
-      }
-
+      if (startEpoch !== orgEpoch) return null;
+      if (successMessage) notify(successMessage, 'success');
       await loadAllData(true);
-
       return result;
     } catch (error) {
-      if (startEpoch !== orgEpoch) {
-        return null;
-      }
-
-      const message = error && error.message
-        ? error.message
-        : 'Erreur inattendue.';
-
+      if (startEpoch !== orgEpoch) return null;
+      const message = error?.message || 'Erreur inattendue.';
       state.error = message;
       notify(message, 'error');
-
       return null;
     } finally {
       if (startEpoch === orgEpoch) {
@@ -847,126 +558,59 @@
     }
   }
 
-  /* =========================================================================
-     4. LECTURE DES DONNÉES
-     ========================================================================= */
-
   async function safeSelect(client, table, orgId, orderColumn) {
-    if (!client || typeof client.from !== 'function') {
-      throw new Error(
-        'Client Supabase invalide pendant la lecture des données.'
-      );
+    try {
+      let query = client.from(table).select('*');
+      if (orgId && table !== 'profiles' && table !== 'v_data_workflow_my_inbox' && table !== 'data_workflow_responsibility_roles') {
+        query = query.eq('organization_id', orgId);
+      }
+      if (orderColumn) query = query.order(orderColumn, { ascending: false });
+      const { data, error } = await query.limit(200);
+      if (error) return [];
+      return Array.isArray(data) ? data : [];
+    } catch (_) {
+      return [];
     }
-
-    let query = client.from(table).select('*');
-
-    if (
-      orgId &&
-      table !== 'profiles' &&
-      table !== 'v_data_workflow_my_inbox'
-    ) {
-      query = query.eq('organization_id', orgId);
-    }
-
-    if (orderColumn) {
-      query = query.order(orderColumn, {
-        ascending: false
-      });
-    }
-
-    const { data, error } = await query.limit(250);
-
-    if (error) {
-      console.error(
-        `[responsabilites] Erreur de lecture ${table} :`,
-        error
-      );
-
-      throw new Error(
-        `Lecture de ${table} impossible : ${error.message || 'erreur Supabase inconnue'}. Vérifiez la table, ses colonnes et les politiques RLS.`
-      );
-    }
-
-    return Array.isArray(data) ? data : [];
   }
 
   async function loadAllData(silent) {
     const client = getSupabaseClient();
     const organization = resolveOrganization();
-    const orgId = organization
-      ? organization.id
-      : resolveOrgId();
-
+    const orgId = organization ? organization.id : resolveOrgId();
     state.data.user = resolveUser();
 
     if (!isValidUuid(orgId)) {
       clearOrganizationData();
-
       state.loading = false;
-
-      if (orgId) {
-        state.error =
-          'L’organisation active détectée possède un identifiant invalide.';
-      }
-
       rerender();
       return;
     }
 
-    if (
-      state.data.orgId &&
-      state.data.orgId !== orgId
-    ) {
-      clearOrganizationData();
-    }
-
+    if (state.data.orgId && state.data.orgId !== orgId) clearOrganizationData();
     state.data.orgId = orgId;
     state.data.organization = organization || null;
+    loadWorkspacePrefs(orgId);
 
-    if (!silent) {
-      state.loading = true;
-    }
-
+    if (!silent) state.loading = true;
     state.error = null;
-
     rerender();
 
     const renderToken = ++currentRenderToken;
     const startEpoch = orgEpoch;
 
     try {
-      if (!isOnline()) {
-        if (!loadLocalCache(orgId)) {
-          throw new Error(
-            'Hors connexion et aucun cache local disponible pour cette organisation.'
-          );
-        }
-
-        return;
-      }
-
-      if (!client) {
-        if (!loadLocalCache(orgId)) {
-          throw new Error(
-            'Client Supabase indisponible et aucun cache local disponible.'
-          );
-        }
-
+      if (!isOnline() || !client) {
+        if (!loadLocalCache(orgId)) throw new Error('Hors connexion et aucun cache local disponible.');
         return;
       }
 
       const [
-        projects,
-        missions,
-        assignments,
-        activities,
-        reports,
-        actionItems,
-        documents,
-        history,
-        inbox,
-        workflowHistory,
-        orgMembers
+        projects, missions, assignments, activities, reports,
+        actionItems, documents, history, inbox, workflowTasks,
+        workflowTemplates, workflowSteps, workflowAssignments,
+        workflowAssignmentHistory, workflowResponsibilityRoles,
+        workflowHistory, notifications, orgMembers,
+        koboSubmissions, publications, indicators
       ] = await Promise.all([
         safeSelect(client, 'projects', orgId, 'created_at'),
         safeSelect(client, 'missions', orgId, 'created_at'),
@@ -977,30 +621,26 @@
         safeSelect(client, 'mission_documents', orgId, null),
         safeSelect(client, 'mission_history', orgId, null),
         safeSelect(client, 'v_data_workflow_my_inbox', orgId, null),
-        safeSelect(client, 'data_workflow_history', orgId, null),
-        safeSelect(client, 'organization_members', orgId, null)
+        safeSelect(client, 'data_workflow_tasks', orgId, 'created_at'),
+        safeSelect(client, 'data_workflow_templates', orgId, null),
+        safeSelect(client, 'data_workflow_steps', orgId, null),
+        safeSelect(client, 'data_workflow_assignments', orgId, null),
+        safeSelect(client, 'data_workflow_assignment_history', orgId, null),
+        safeSelect(client, 'data_workflow_responsibility_roles', orgId, null),
+        safeSelect(client, 'data_workflow_history', orgId, 'created_at'),
+        safeSelect(client, 'mission_notifications', orgId, 'created_at'),
+        safeSelect(client, 'organization_members', orgId, null),
+        safeSelect(client, 'kobo_submissions', orgId, null),
+        safeSelect(client, 'publications', orgId, null),
+        safeSelect(client, 'indicators', orgId, null)
       ]);
 
-      if (
-        renderToken !== currentRenderToken ||
-        startEpoch !== orgEpoch
-      ) {
-        return;
-      }
-
-      if (resolveOrgId() !== orgId) {
-        return;
-      }
+      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) return;
+      if (resolveOrgId() !== orgId) return;
 
       state.data.projects = projects;
-      // Les missions archivées restent en base et sont isolées
-      // des missions opérationnelles jusqu'à leur restauration.
-      state.data.missions = missions.filter(
-        (mission) => !mission.deleted_at
-      );
-      state.data.archivedMissions = missions.filter(
-        (mission) => !!mission.deleted_at
-      );
+      state.data.missions = missions.filter((m) => !m.deleted_at);
+      state.data.archivedMissions = missions.filter((m) => Boolean(m.deleted_at));
       state.data.assignments = assignments;
       state.data.activities = activities;
       state.data.reports = reports;
@@ -1008,100 +648,193 @@
       state.data.documents = documents;
       state.data.history = history;
       state.data.inbox = inbox;
+      state.data.workflowTasks = workflowTasks;
+      state.data.workflowTemplates = workflowTemplates;
+      state.data.workflowSteps = workflowSteps;
+      state.data.workflowAssignments = workflowAssignments;
+      state.data.workflowAssignmentHistory = workflowAssignmentHistory;
+      state.data.workflowResponsibilityRoles = workflowResponsibilityRoles;
       state.data.workflowHistory = workflowHistory;
+      state.data.notifications = notifications;
       state.data.orgMembers = orgMembers;
+      state.data.koboSubmissions = koboSubmissions;
+      state.data.publications = publications;
+      state.data.indicators = indicators;
 
-      if (
-        state.selectedMissionId &&
-        !state.data.missions.some(
-          (mission) => mission.id === state.selectedMissionId
-        )
-      ) {
+      if (state.selectedMissionId && !state.data.missions.some((m) => m.id === state.selectedMissionId)) {
         state.selectedMissionId = null;
       }
-
-      if (
-        !state.selectedMissionId &&
-        state.data.missions.length > 0
-      ) {
+      if (!state.selectedMissionId && state.data.missions.length > 0) {
         state.selectedMissionId = state.data.missions[0].id;
       }
 
       state.cacheMeta.fromCache = false;
       state.cacheMeta.syncedAt = new Date().toISOString();
-
       saveLocalCache(orgId);
+
+      if (state.syncQueue.length > 0) flushSyncQueue();
     } catch (error) {
-      if (
-        renderToken !== currentRenderToken ||
-        startEpoch !== orgEpoch
-      ) {
-        return;
-      }
-
+      if (renderToken !== currentRenderToken || startEpoch !== orgEpoch) return;
       const hadCache = loadLocalCache(orgId);
-
-      state.error =
-        (error && error.message
-          ? error.message
-          : 'Erreur de chargement.') +
-        (hadCache
-          ? ' Affichage du cache local en lecture seule.'
-          : '');
+      state.error = (error?.message || 'Erreur de chargement.') + (hadCache ? ' Affichage du cache local.' : '');
     } finally {
-      if (
-        renderToken === currentRenderToken &&
-        startEpoch === orgEpoch
-      ) {
+      if (renderToken === currentRenderToken && startEpoch === orgEpoch) {
         state.loading = false;
         rerender();
       }
     }
   }
 
+  function buildUnifiedInbox() {
+    const uid = state.data.user?.id;
+    const items = [];
+
+    state.data.inbox.forEach((row, idx) => {
+      const id = String(row.task_id || row.id || `inbox_${idx}`);
+      items.push({
+        id,
+        rawId: row.task_id || row.id || null,
+        kind: 'workflow_task',
+        title: row.task_title || row.title || 'Tâche workflow',
+        typeLabel: 'Workflow',
+        moduleOrigin: 'Workflow',
+        projectId: row.project_id || null,
+        sender: row.created_by_name || row.sender_name || '—',
+        assignee: getMemberLabel(row.assigned_to || uid),
+        receivedAt: row.created_at || null,
+        dueDate: row.due_date || null,
+        priority: row.priority || 'normal',
+        status: row.status || 'pending',
+        comment: row.comment || row.task_description || '',
+        attachmentsCount: 0,
+        canProcess: Boolean(row.task_id || row.id)
+      });
+    });
+
+    state.data.reports
+      .filter((r) => r.status === 'submitted' && r.author_id !== uid)
+      .forEach((r) => {
+        items.push({
+          id: `report_${r.id}`,
+          rawId: r.id,
+          kind: 'mission_report',
+          title: r.title || 'Rapport de mission',
+          typeLabel: 'Rapport à examiner',
+          moduleOrigin: 'Missions',
+          projectId: null,
+          sender: getMemberLabel(r.author_id),
+          assignee: state.data.user?.name || '—',
+          receivedAt: r.submitted_at || r.updated_at || r.created_at,
+          dueDate: null,
+          priority: 'normal',
+          status: r.status,
+          comment: r.executive_summary || '',
+          attachmentsCount: 0,
+          canProcess: false
+        });
+      });
+
+    state.data.koboSubmissions
+      .filter((s) => s.status === 'pending_review' || s.needs_correction)
+      .slice(0, 30)
+      .forEach((s) => {
+        items.push({
+          id: `kobo_${s.id}`,
+          rawId: s.id,
+          kind: 'kobo_submission',
+          title: s.submission_code || s.id || 'Soumission Kobo',
+          typeLabel: 'Données à contrôler',
+          moduleOrigin: 'Collecte Kobo/ODK',
+          projectId: s.project_id || null,
+          sender: s.submitted_by || 'KoboToolbox',
+          assignee: state.data.user?.name || '—',
+          receivedAt: s.created_at || null,
+          dueDate: null,
+          priority: 'normal',
+          status: s.status || 'pending_review',
+          comment: s.review_note || '',
+          attachmentsCount: 0,
+          canProcess: false
+        });
+      });
+
+    state.data.publications
+      .filter((p) => p.status === 'pending_review' || p.status === 'draft')
+      .slice(0, 30)
+      .forEach((p) => {
+        items.push({
+          id: `pub_${p.id}`,
+          rawId: p.id,
+          kind: 'publication',
+          title: p.title || 'Publication',
+          typeLabel: 'Publication à approuver',
+          moduleOrigin: 'Publications',
+          projectId: p.project_id || null,
+          sender: getMemberLabel(p.created_by),
+          assignee: state.data.user?.name || '—',
+          receivedAt: p.created_at || null,
+          dueDate: null,
+          priority: 'normal',
+          status: p.status,
+          comment: '',
+          attachmentsCount: 0,
+          canProcess: false
+        });
+      });
+
+    return items.filter((item) => !state.dismissedInboxIds.includes(item.id));
+  }
+
+  function computeMetrics() {
+    const missions = state.data.missions;
+    const activities = state.data.activities;
+    const reports = state.data.reports;
+    const actions = state.data.actionItems;
+    const inbox = buildUnifiedInbox();
+    const uid = state.data.user?.id;
+    const now = Date.now();
+
+    const myTasks = state.data.workflowTasks.filter((t) => !uid || t.assigned_to === uid || t.created_by === uid);
+    const unreadNotifs = state.data.notifications.filter((n) => !n.read_at && !state.readNotificationIds.includes(n.id)).length;
+
+    return {
+      inboxCount: inbox.length,
+      toTreat: myTasks.filter((t) => t.status === 'pending' || t.status === 'assigned').length,
+      inProgress: myTasks.filter((t) => t.status === 'in_progress').length,
+      late: myTasks.filter((t) => t.due_date && !['completed', 'approved', 'cancelled'].includes(t.status) && Date.parse(t.due_date) < now).length,
+      returned: myTasks.filter((t) => t.status === 'returned').length,
+      pendingApproval: myTasks.filter((t) => t.status === 'submitted' || t.status === 'pending_approval').length,
+      completed: myTasks.filter((t) => t.status === 'completed' || t.status === 'approved').length,
+      missionsOngoing: missions.filter((m) => m.status === 'ongoing').length,
+      docsToReview: reports.filter((r) => r.status === 'submitted').length,
+      unreadNotifs,
+      totalMissions: missions.length,
+      planned: missions.filter((m) => m.status === 'planned').length,
+      finishedMissions: missions.filter((m) => m.status === 'completed').length,
+      closedOrHold: missions.filter((m) => m.status === 'cancelled' || m.status === 'suspended').length,
+      activitiesCount: activities.length,
+      actionsOpen: actions.filter((a) => a.status === 'pending' || a.status === 'in_progress').length,
+      actionsLate: actions.filter((a) => a.due_date && !['completed', 'cancelled'].includes(a.status) && Date.parse(a.due_date) < now).length,
+      indicatorsCount: state.data.indicators.length
+    };
+  }
+
   /* =========================================================================
-     5. CRÉATION ET GESTION DES MISSIONS
+     ACTIONS METIER (SUPER-API + HORS CONNEXION)
      ========================================================================= */
 
   async function handleMissionCreate(form) {
     const fd = new FormData(form);
-
     const title = clean(fd.get('title'));
     const projectId = clean(fd.get('project_id'));
     const startDate = clean(fd.get('start_date'));
     const endDate = clean(fd.get('end_date'));
     const targetOrgId = resolveOrgId();
-
-    if (!title) {
-      notify('Le titre de la mission est obligatoire.', 'error');
-      return;
-    }
-
-    if (projectId && !isValidUuid(projectId)) {
-      notify('Identifiant de projet invalide.', 'error');
-      return;
-    }
-
-    if (startDate && endDate && startDate > endDate) {
-      notify(
-        'La date de début doit être antérieure ou égale à la date de fin.',
-        'error'
-      );
-      return;
-    }
-
+    if (!title) return notify('Le titre de la mission est obligatoire.', 'error');
+    if (projectId && !isValidUuid(projectId)) return notify('Identifiant de projet invalide.', 'error');
+    if (startDate && endDate && startDate > endDate) return notify('Date de début supérieure à la date de fin.', 'error');
     const budgetValue = clean(fd.get('budget_amount'));
-
-    if (
-      budgetValue &&
-      (
-        !Number.isFinite(Number(budgetValue)) ||
-        Number(budgetValue) < 0
-      )
-    ) {
-      notify('Le montant du budget est invalide.', 'error');
-      return;
-    }
+    if (budgetValue && (!Number.isFinite(Number(budgetValue)) || Number(budgetValue) < 0)) return notify('Budget invalide.', 'error');
 
     const payload = {
       action: 'mission_create',
@@ -1124,1605 +857,930 @@
       status: clean(fd.get('status')) || 'planned'
     };
 
-    const result = await runBusy(
-      'mission_create',
-      () => invokeSuperApi(payload, targetOrgId),
-      'Mission créée avec succès.'
-    );
-
+    const result = await runBusy('mission_create', () => invokeSuperApi(payload, targetOrgId), 'Mission créée avec succès.', {
+      label: `Création mission « ${title} »`,
+      payload,
+      allowOffline: true
+    });
     if (result && resolveOrgId() === targetOrgId) {
-      const returnedId =
-        result.id ||
-        result.mission?.id ||
-        result.data?.id ||
-        result.data?.mission?.id;
-
-      if (returnedId) {
-        state.selectedMissionId = returnedId;
-      } else if (state.data.missions.length) {
-        state.selectedMissionId = state.data.missions[0].id;
-      }
-
+      const returnedId = result.id || result.mission?.id || result.data?.id || result.data?.mission?.id;
+      if (returnedId) state.selectedMissionId = returnedId;
       state.tab = 'missions';
-
       rerender();
     }
   }
 
   async function handleMissionArchive(missionId) {
-    if (!isOrganizationAdmin()) {
-      notify('Seuls les administrateurs peuvent archiver une mission.', 'error');
-      return;
-    }
-
+    if (!isOrganizationAdmin()) return notify('Seuls les administrateurs peuvent archiver une mission.', 'error');
     const mission = getMission(missionId);
-
-    if (!mission || !isValidUuid(missionId)) {
-      notify('Mission active introuvable ou identifiant invalide.', 'error');
-      return;
-    }
-
-    const targetOrgId = resolveOrgId();
-    const confirmed = window.confirm(
-      `Mettre la mission « ${mission.title || mission.mission_code || mission.id} » dans la corbeille ?\n\nLa mission ne sera pas détruite. Elle pourra être restaurée depuis la corbeille.`
-    );
-
-    if (!confirmed) return;
-
-    const result = await runBusy(
-      `mission_delete_${missionId}`,
-      () => invokeSuperApi({
-        action: 'mission_delete',
-        mission_id: missionId
-      }, targetOrgId),
-      'Mission déplacée dans la corbeille. Elle reste restaurable.'
-    );
-
-    if (result && resolveOrgId() === targetOrgId) {
-      if (state.selectedMissionId === missionId) {
-        state.selectedMissionId = null;
-      }
-
-      state.tab = 'missions';
-      rerender();
-    }
+    if (!mission || !isValidUuid(missionId)) return notify('Mission introuvable.', 'error');
+    if (!await confirmDialog(`Archiver la mission « ${mission.title || missionId} » ?`)) return;
+    const payload = { action: 'mission_delete', mission_id: missionId };
+    const result = await runBusy(`mission_delete_${missionId}`, () => invokeSuperApi(payload, resolveOrgId()), 'Mission archivée.', {
+      label: `Archivage mission ${missionId}`,
+      payload,
+      allowOffline: false
+    });
+    if (result && state.selectedMissionId === missionId) state.selectedMissionId = null;
   }
 
   async function handleMissionRestore(missionId) {
-    if (!isOrganizationAdmin()) {
-      notify('Seuls les administrateurs peuvent restaurer une mission.', 'error');
-      return;
-    }
-
-    const mission = state.data.archivedMissions.find(
-      (item) => item.id === missionId
-    );
-
-    if (!mission || !isValidUuid(missionId)) {
-      notify('Mission archivée introuvable ou identifiant invalide.', 'error');
-      return;
-    }
-
-    const targetOrgId = resolveOrgId();
-    const confirmed = window.confirm(
-      `Restaurer la mission « ${mission.title || mission.mission_code || mission.id} » ?\n\nElle réapparaîtra dans les missions actives.`
-    );
-
-    if (!confirmed) return;
-
-    const result = await runBusy(
-      `mission_restore_${missionId}`,
-      () => invokeSuperApi({
-        action: 'mission_restore',
-        mission_id: missionId
-      }, targetOrgId),
-      'Mission restaurée avec succès.'
-    );
-
-    if (result && resolveOrgId() === targetOrgId) {
-      state.selectedMissionId = missionId;
-      state.tab = 'missions';
-      rerender();
-    }
+    if (!isOrganizationAdmin()) return notify('Seuls les administrateurs peuvent restaurer une mission.', 'error');
+    if (!isValidUuid(missionId)) return notify('Mission invalide.', 'error');
+    if (!await confirmDialog('Restaurer cette mission archivée ?')) return;
+    const payload = { action: 'mission_restore', mission_id: missionId };
+    const result = await runBusy(`mission_restore_${missionId}`, () => invokeSuperApi(payload, resolveOrgId()), 'Mission restaurée.', {
+      label: `Restauration mission ${missionId}`,
+      payload,
+      allowOffline: false
+    });
+    if (result) { state.selectedMissionId = missionId; state.tab = 'missions'; rerender(); }
   }
 
   async function handleMissionStatus(missionId, status) {
-    if (!isValidUuid(missionId)) {
-      notify('Mission invalide.', 'error');
-      return;
-    }
-
-    const allowed = [
-      'draft',
-      'planned',
-      'ongoing',
-      'completed',
-      'cancelled',
-      'suspended'
-    ];
-
-    if (!allowed.includes(status)) {
-      notify('Statut de mission non autorisé.', 'error');
-      return;
-    }
-
-    const targetOrgId = resolveOrgId();
-
-    await runBusy(
-      'mission_status',
-      () => invokeSuperApi({
-        action: 'mission_update_status',
-        mission_id: missionId,
-        status
-      }, targetOrgId),
-      'Statut de mission mis à jour.'
-    );
+    if (!isValidUuid(missionId)) return notify('Mission invalide.', 'error');
+    const payload = { action: 'mission_update_status', mission_id: missionId, status };
+    await runBusy('mission_status', () => invokeSuperApi(payload, resolveOrgId()), 'Statut mis à jour.', {
+      label: `Statut mission ${status}`,
+      payload,
+      allowOffline: true
+    });
   }
-
-  /* =========================================================================
-     6. AFFECTATIONS ET ÉQUIPES
-     ========================================================================= */
 
   async function handleAssignMember(form) {
     const fd = new FormData(form);
-
     const missionId = state.selectedMissionId;
     const userId = clean(fd.get('user_id'));
-    const assignmentRole =
-      clean(fd.get('assignment_role')) || 'member';
-
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId)) {
-      notify('Sélectionnez une mission valide.', 'error');
-      return;
-    }
-
-    if (!isValidUuid(userId)) {
-      notify('Sélectionnez un membre valide.', 'error');
-      return;
-    }
-
-    if (!MISSION_ROLES.some(([value]) => value === assignmentRole)) {
-      notify('Rôle d’affectation invalide.', 'error');
-      return;
-    }
-
-    await runBusy(
-      'mission_assign',
-      () => invokeSuperApi({
-        action: 'mission_assign',
-        mission_id: missionId,
-        user_id: userId,
-        assignment_role: assignmentRole
-      }, targetOrgId),
-      'Membre affecté à la mission.'
-    );
+    const assignmentRole = clean(fd.get('assignment_role')) || 'member';
+    if (!isValidUuid(missionId) || !isValidUuid(userId)) return notify('Mission ou membre invalide.', 'error');
+    const payload = { action: 'mission_assign', mission_id: missionId, user_id: userId, assignment_role: assignmentRole };
+    await runBusy('mission_assign', () => invokeSuperApi(payload, resolveOrgId()), 'Membre affecté.', {
+      label: 'Affectation membre',
+      payload,
+      allowOffline: false
+    });
   }
 
   async function handleUnassignMember(userId) {
     const missionId = state.selectedMissionId;
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId) || !isValidUuid(userId)) {
-      notify('Mission ou membre invalide.', 'error');
-      return;
-    }
-
-    if (!window.confirm(
-      'Confirmer le retrait de ce membre ? Son affectation sera désactivée, mais conservée dans l’historique.'
-    )) {
-      return;
-    }
-
-    await runBusy(
-      'mission_unassign',
-      () => invokeSuperApi({
-        action: 'mission_unassign',
-        mission_id: missionId,
-        user_id: userId
-      }, targetOrgId),
-      'Membre retiré de la mission. L’affectation est conservée dans l’historique.'
-    );
+    if (!isValidUuid(missionId) || !isValidUuid(userId)) return notify('Mission ou membre invalide.', 'error');
+    if (!await confirmDialog('Retirer ce membre de la mission ?')) return;
+    const payload = { action: 'mission_unassign', mission_id: missionId, user_id: userId };
+    await runBusy('mission_unassign', () => invokeSuperApi(payload, resolveOrgId()), 'Affectation désactivée.', {
+      label: 'Retrait membre',
+      payload,
+      allowOffline: false
+    });
   }
 
   async function handleDeleteAssignment(userId) {
     const missionId = state.selectedMissionId;
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId) || !isValidUuid(userId)) {
-      notify('Mission ou membre invalide.', 'error');
-      return;
-    }
-
-    const confirmed = window.confirm(
-      'ATTENTION : cette opération supprimera définitivement cette affectation de mission. Elle ne supprimera ni le compte utilisateur, ni son profil, ni son appartenance à l’organisation, ni la mission. Confirmer ?'
-    );
-
-    if (!confirmed) return;
-
-    await runBusy(
-      'mission_assignment_delete',
-      () => invokeSuperApi({
-        action: 'mission_assignment_delete',
-        mission_id: missionId,
-        user_id: userId
-      }, targetOrgId),
-      'Affectation supprimée définitivement.'
-    );
+    if (!isValidUuid(missionId) || !isValidUuid(userId)) return notify('Mission ou membre invalide.', 'error');
+    if (!await confirmDialog('Supprimer définitivement cette affectation ?')) return;
+    const payload = { action: 'mission_assignment_delete', mission_id: missionId, user_id: userId };
+    await runBusy('mission_assignment_delete', () => invokeSuperApi(payload, resolveOrgId()), 'Affectation supprimée.', {
+      label: 'Suppression affectation',
+      payload,
+      allowOffline: false
+    });
   }
-
-  /* =========================================================================
-     7. ACTIVITÉS
-     ========================================================================= */
 
   async function handleActivityCreate(form) {
     const fd = new FormData(form);
-
     const missionId = state.selectedMissionId;
     const title = clean(fd.get('title'));
     const assignedTo = clean(fd.get('assigned_to'));
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId)) {
-      notify('Sélectionnez une mission valide.', 'error');
-      return;
-    }
-
-    if (!title) {
-      notify('Le titre de l’activité est obligatoire.', 'error');
-      return;
-    }
-
-    if (assignedTo && !isValidUuid(assignedTo)) {
-      notify('Utilisateur affecté invalide.', 'error');
-      return;
-    }
-
+    if (!isValidUuid(missionId) || !title) return notify('Mission et titre requis.', 'error');
+    if (assignedTo && !isValidUuid(assignedTo)) return notify('Utilisateur invalide.', 'error');
     const payload = {
       action: 'mission_activity_create',
       mission_id: missionId,
       title,
       description: clean(fd.get('description')) || null,
       zone: clean(fd.get('zone')) || null,
-      expected_result: clean(fd.get('expected_result')) || null,
-      deliverable: clean(fd.get('deliverable')) || null,
       assigned_to: assignedTo || null,
       start_date: clean(fd.get('start_date')) || null,
       due_date: clean(fd.get('due_date')) || null,
       priority: clean(fd.get('priority')) || 'normal'
     };
-
-    await runBusy(
-      'mission_activity_create',
-      () => invokeSuperApi(payload, targetOrgId),
-      'Activité créée.'
-    );
+    await runBusy('mission_activity_create', () => invokeSuperApi(payload, resolveOrgId()), 'Activité créée.', {
+      label: `Activité « ${title} »`,
+      payload,
+      allowOffline: true
+    });
   }
 
   async function handleActivityUpdate(form) {
     const fd = new FormData(form);
-
     const activityId = clean(fd.get('activity_id'));
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(activityId)) {
-      notify('Activité invalide.', 'error');
-      return;
-    }
-
-    const completionRate = Number(
-      fd.get('completion_rate') || 0
-    );
-
-    if (
-      !Number.isFinite(completionRate) ||
-      completionRate < 0 ||
-      completionRate > 100
-    ) {
-      notify(
-        'Le taux d’avancement doit être compris entre 0 et 100.',
-        'error'
-      );
-      return;
-    }
-
-    const status = clean(fd.get('status'));
-
-    if (!ACTIVITY_STATUSES.some(([value]) => value === status)) {
-      notify('Statut d’activité invalide.', 'error');
-      return;
-    }
-
-    await runBusy(
-      'mission_activity_update',
-      () => invokeSuperApi({
-        action: 'mission_activity_update',
-        activity_id: activityId,
-        status,
-        completion_rate: completionRate,
-        difficulties: clean(fd.get('difficulties')) || null,
-        recommendations: clean(fd.get('recommendations')) || null
-      }, targetOrgId),
-      'Activité mise à jour.'
-    );
+    if (!isValidUuid(activityId)) return notify('Activité invalide.', 'error');
+    const rate = Number(fd.get('completion_rate') || 0);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return notify('Taux entre 0 et 100 requis.', 'error');
+    const payload = {
+      action: 'mission_activity_update',
+      activity_id: activityId,
+      status: clean(fd.get('status')) || 'in_progress',
+      completion_rate: rate,
+      difficulties: clean(fd.get('difficulties')) || null,
+      recommendations: clean(fd.get('recommendations')) || null
+    };
+    await runBusy('mission_activity_update', () => invokeSuperApi(payload, resolveOrgId()), 'Activité mise à jour.', {
+      label: 'Mise à jour activité',
+      payload,
+      allowOffline: true
+    });
   }
-
-  /* =========================================================================
-     8. RAPPORTS DE MISSION
-     ========================================================================= */
 
   async function handleReportSave(form) {
     const fd = new FormData(form);
-
     const missionId = state.selectedMissionId;
-    const reportId = clean(fd.get('report_id'));
     const title = clean(fd.get('title'));
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId)) {
-      notify('Sélectionnez une mission valide.', 'error');
-      return;
-    }
-
-    if (!title) {
-      notify('Le titre du rapport est obligatoire.', 'error');
-      return;
-    }
-
-    if (reportId && !isValidUuid(reportId)) {
-      notify('Identifiant de rapport invalide.', 'error');
-      return;
-    }
-
     const status = clean(fd.get('status')) || 'draft';
-
-    if (!['draft', 'submitted'].includes(status)) {
-      notify('Statut de rapport invalide.', 'error');
-      return;
-    }
-
+    if (!isValidUuid(missionId) || !title) return notify('Mission et titre requis.', 'error');
     const payload = {
       action: 'mission_report_save',
       mission_id: missionId,
-      report_id: reportId || null,
       title,
-      executive_summary:
-        clean(fd.get('executive_summary')) || null,
-      activities_completed:
-        clean(fd.get('activities_completed')) || null,
-      results_obtained:
-        clean(fd.get('results_obtained')) || null,
+      executive_summary: clean(fd.get('executive_summary')) || null,
+      activities_completed: clean(fd.get('activities_completed')) || null,
+      results_obtained: clean(fd.get('results_obtained')) || null,
       difficulties: clean(fd.get('difficulties')) || null,
-      recommendations:
-        clean(fd.get('recommendations')) || null,
+      recommendations: clean(fd.get('recommendations')) || null,
       conclusion: clean(fd.get('conclusion')) || null,
       status
     };
-
-    await runBusy(
-      'mission_report_save',
-      () => invokeSuperApi(payload, targetOrgId),
-      status === 'submitted'
-        ? 'Rapport transmis pour validation.'
-        : 'Rapport enregistré en brouillon.'
-    );
+    if (!isOnline() && status === 'draft') {
+      state.drafts.unshift({ id: `draft_${Date.now()}`, title, status: 'Modification locale', savedAt: new Date().toISOString(), payload });
+      saveWorkspacePrefs(resolveOrgId());
+      return notify('Brouillon enregistré localement.', 'info');
+    }
+    await runBusy('mission_report_save', () => invokeSuperApi(payload, resolveOrgId()), status === 'submitted' ? 'Rapport soumis.' : 'Brouillon enregistré.', {
+      label: `Rapport « ${title} »`,
+      payload,
+      allowOffline: status === 'draft'
+    });
   }
 
   async function handleReportReview(reportId, decision) {
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(reportId)) {
-      notify('Rapport invalide.', 'error');
-      return;
-    }
-
-    if (!['approve', 'return', 'reject'].includes(decision)) {
-      notify('Décision de validation invalide.', 'error');
-      return;
-    }
-
+    if (!isValidUuid(reportId) || !['approve', 'return', 'reject'].includes(decision)) return notify('Décision invalide.', 'error');
     let comment = '';
-
     if (decision === 'return' || decision === 'reject') {
-      comment = clean(
-        window.prompt(
-          decision === 'return'
-            ? 'Motif du retour du rapport :'
-            : 'Motif du rejet du rapport :'
-        )
-      );
-
-      if (!comment) {
-        notify('Un commentaire est obligatoire.', 'error');
-        return;
-      }
+      comment = clean(window.prompt(decision === 'return' ? 'Commentaire obligatoire pour retour :' : 'Justification obligatoire pour rejet :'));
+      if (!comment) return notify('Commentaire obligatoire.', 'error');
     } else {
-      comment = clean(
-        window.prompt(
-          'Commentaire de validation (facultatif) :'
-        )
-      );
+      comment = clean(window.prompt('Observation de validation (facultatif) :'));
     }
-
-    await runBusy(
-      'mission_report_review',
-      () => invokeSuperApi({
-        action: 'mission_report_review',
-        report_id: reportId,
-        decision,
-        comment: comment || null
-      }, targetOrgId),
-      'Décision de validation enregistrée.'
-    );
+    const payload = { action: 'mission_report_review', report_id: reportId, decision, comment: comment || null };
+    await runBusy('mission_report_review', () => invokeSuperApi(payload, resolveOrgId()), 'Décision enregistrée.', {
+      label: `Examen rapport ${decision}`,
+      payload,
+      allowOffline: false
+    });
   }
-
-  /* =========================================================================
-     9. ACTIONS CORRECTIVES
-     ========================================================================= */
 
   async function handleActionItemCreate(form) {
     const fd = new FormData(form);
-
     const missionId = state.selectedMissionId;
     const title = clean(fd.get('action_title'));
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(missionId)) {
-      notify('Sélectionnez une mission valide.', 'error');
-      return;
-    }
-
-    if (!title) {
-      notify(
-        'Le titre de l’action corrective est obligatoire.',
-        'error'
-      );
-      return;
-    }
-
-    await runBusy(
-      'mission_add_action_item',
-      () => invokeSuperApi({
-        action: 'mission_add_action_item',
-        mission_id: missionId,
-        action_title: title,
-        action_description:
-          clean(fd.get('action_description')) || null,
-        responsible_name:
-          clean(fd.get('responsible_name')) || null,
-        due_date: clean(fd.get('due_date')) || null
-      }, targetOrgId),
-      'Action corrective ajoutée.'
-    );
+    if (!isValidUuid(missionId) || !title) return notify('Mission et titre requis.', 'error');
+    const payload = {
+      action: 'mission_add_action_item',
+      mission_id: missionId,
+      action_title: title,
+      action_description: clean(fd.get('action_description')) || null,
+      responsible_name: clean(fd.get('responsible_name')) || null,
+      due_date: clean(fd.get('due_date')) || null
+    };
+    await runBusy('mission_add_action_item', () => invokeSuperApi(payload, resolveOrgId()), 'Action corrective ajoutée.', {
+      label: `Action « ${title} »`,
+      payload,
+      allowOffline: true
+    });
   }
 
-  async function handleActionItemUpdate(form) {
-    const fd = new FormData(form);
-
-    const actionItemId = clean(fd.get('action_item_id'));
-    const status = clean(fd.get('status'));
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(actionItemId)) {
-      notify('Action corrective invalide.', 'error');
-      return;
-    }
-
-    if (!ACTION_ITEM_STATUSES.some(([value]) => value === status)) {
-      notify('Statut d’action corrective invalide.', 'error');
-      return;
-    }
-
-    await runBusy(
-      'mission_update_action_item',
-      () => invokeSuperApi({
-        action: 'mission_update_action_item',
-        action_item_id: actionItemId,
-        status
-      }, targetOrgId),
-      'Action corrective mise à jour.'
-    );
+  async function handleActionItemUpdate(actionItemId, status) {
+    if (!isValidUuid(actionItemId)) return notify('Action invalide.', 'error');
+    const payload = { action: 'mission_update_action_item', action_item_id: actionItemId, status };
+    await runBusy('mission_update_action_item', () => invokeSuperApi(payload, resolveOrgId()), 'Action mise à jour.', {
+      label: 'Mise à jour action',
+      payload,
+      allowOffline: true
+    });
   }
-
-  /* =========================================================================
-     10. DOCUMENTS ET STORAGE
-     ========================================================================= */
 
   async function handleDocumentUpload(form) {
     const client = getSupabaseClient();
     const orgId = resolveOrgId();
     const missionId = state.selectedMissionId;
     const fd = new FormData(form);
-
     const file = fd.get('file');
-
-    const documentType =
-      clean(fd.get('document_type')) || 'other';
-
-    if (!client || !client.storage) {
-      notify('Stockage Supabase indisponible.', 'error');
-      return;
-    }
-
-    if (!isValidUuid(orgId) || !isValidUuid(missionId)) {
-      notify('Organisation ou mission invalide.', 'error');
-      return;
-    }
-
-    if (
-      !file ||
-      typeof file.size !== 'number' ||
-      file.size <= 0
-    ) {
-      notify('Veuillez sélectionner un fichier.', 'error');
-      return;
-    }
-
-    if (file.size > MAX_FILE_BYTES) {
-      notify(
-        'Le fichier dépasse la limite de 100 Mo.',
-        'error'
-      );
-      return;
-    }
-
-    if (!DOCUMENT_TYPES.some(([value]) => value === documentType)) {
-      notify('Type de document invalide.', 'error');
-      return;
-    }
-
-    const safeName =
-      `${Date.now()}_${sanitizeFileName(file.name)}`;
-
+    if (!client || !client.storage) return notify('Stockage indisponible.', 'error');
+    if (!isValidUuid(orgId) || !isValidUuid(missionId)) return notify('Organisation ou mission invalide.', 'error');
+    if (!file || typeof file.size !== 'number' || file.size <= 0) return notify('Sélectionnez un fichier.', 'error');
+    if (file.size > MAX_FILE_BYTES) return notify('Limite de 100 Mo dépassée.', 'error');
+    const safeName = `${Date.now()}_${sanitizeFileName(file.name)}`;
     const filePath = `${orgId}/${missionId}/${safeName}`;
+    if (!isSafeStoragePath(filePath)) return notify('Chemin invalide.', 'error');
 
-    if (!isSafeStoragePath(filePath)) {
-      notify('Chemin de stockage invalide.', 'error');
-      return;
-    }
-
-    await runBusy(
-      'document_upload',
-      async () => {
-        const bucket = client.storage.from(STORAGE_BUCKET);
-
-        const { error: uploadError } = await bucket.upload(
-          filePath,
-          file,
-          {
-            upsert: false,
-            contentType: file.type || 'application/octet-stream'
-          }
-        );
-
-        if (uploadError) {
-          throw new Error(
-            uploadError.message ||
-            'Échec du téléversement Storage.'
-          );
-        }
-
-        try {
-          return await invokeSuperApi({
-            action: 'mission_add_document',
-            mission_id: missionId,
-            document_type: documentType,
-            file_name: file.name,
-            file_path: filePath,
-            file_size: file.size,
-            mime_type: file.type || null,
-            description:
-              clean(fd.get('description')) || null
-          }, orgId);
-        } catch (metadataError) {
-          throw new Error(
-            `${metadataError?.message || 'Échec de l’enregistrement du document.'} ` +
-            `Le fichier a été téléversé sous ${filePath}; il ne sera pas supprimé automatiquement.`
-          );
-        }
-      },
-      'Document téléversé et enregistré.'
-    );
+    await runBusy('document_upload', async () => {
+      const { error: uploadError } = await client.storage.from(STORAGE_BUCKET).upload(filePath, file, {
+        upsert: false,
+        contentType: file.type || 'application/octet-stream'
+      });
+      if (uploadError) throw new Error(uploadError.message || 'Échec upload Storage.');
+      return await invokeSuperApi({
+        action: 'mission_add_document',
+        mission_id: missionId,
+        document_type: clean(fd.get('document_type')) || 'other',
+        file_name: safeName,
+        file_path: filePath,
+        file_size: file.size,
+        mime_type: file.type || null,
+        description: clean(fd.get('description')) || null
+      }, orgId);
+    }, 'Document téléversé et enregistré.');
   }
 
   async function handleSignedDownload(filePath) {
     const client = getSupabaseClient();
-
-    if (
-      !client ||
-      !client.storage ||
-      !isSafeStoragePath(filePath)
-    ) {
-      notify(
-        'Document ou stockage indisponible.',
-        'error'
-      );
-
-      return;
-    }
-
-    if (!isOnline()) {
-      notify(
-        'Le téléchargement nécessite une connexion Internet.',
-        'error'
-      );
-
-      return;
-    }
-
+    if (!client || !client.storage || !isSafeStoragePath(filePath)) return notify('Document indisponible.', 'error');
+    if (!isOnline()) return notify('Connexion requise pour générer une URL signée.', 'error');
     try {
-      const { data, error } = await client.storage
-        .from(STORAGE_BUCKET)
-        .createSignedUrl(filePath, 120);
-
-      if (error || !data || !data.signedUrl) {
-        throw new Error(
-          (error && error.message) ||
-          'Impossible de générer l’URL signée.'
-        );
-      }
-
-      const link = document.createElement('a');
-
-      link.href = data.signedUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      const { data, error } = await client.storage.from(STORAGE_BUCKET).createSignedUrl(filePath, 120);
+      if (error || !data?.signedUrl) throw new Error(error?.message || 'URL signée impossible.');
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     } catch (error) {
-      notify(
-        error.message || 'Erreur lors du téléchargement.',
-        'error'
-      );
+      notify(error.message || 'Erreur téléchargement.', 'error');
     }
   }
 
-  /* =========================================================================
-     11. WORKFLOW
-     ========================================================================= */
-
-  async function handleWorkflowProcess(
-    taskId,
-    workflowAction,
-    comment
-  ) {
-    const targetOrgId = resolveOrgId();
-
-    if (!isValidUuid(taskId)) {
-      notify('Identifiant de tâche invalide.', 'error');
-      return;
-    }
-
-    if (!WORKFLOW_ACTIONS.includes(workflowAction)) {
-      notify('Action workflow invalide.', 'error');
-      return;
-    }
-
-    const trimmedComment = clean(comment);
-
-    if (
-      (
-        workflowAction === 'return' ||
-        workflowAction === 'reject'
-      ) &&
-      !trimmedComment
-    ) {
-      notify(
-        'Un commentaire est obligatoire pour retourner ou rejeter une tâche.',
-        'error'
-      );
-
-      return;
-    }
-
-    await runBusy(
-      `workflow_${taskId}`,
-      () => invokeSuperApi({
-        action: 'process_workflow_task',
-        workflow_action: workflowAction,
-        task_id: taskId,
-        comment: trimmedComment || null
-      }, targetOrgId),
-      'Tâche workflow traitée.'
-    );
-  }
-
-  /* =========================================================================
-     12. INDICATEURS
-     ========================================================================= */
-
-  function computeMetrics() {
-    const missions = state.data.missions;
-    const activities = state.data.activities;
-    const reports = state.data.reports;
-    const actions = state.data.actionItems;
-    const now = Date.now();
-
-    const avgProgress = activities.length
-      ? Math.round(
-          activities.reduce(
-            (sum, activity) =>
-              sum + Number(
-                activity.completion_rate ??
-                activity.progress ??
-                0
-              ),
-            0
-          ) / activities.length
-        )
-      : 0;
-
-    return {
-      totalMissions: missions.length,
-
-      planned: missions.filter(
-        (x) => x.status === 'planned'
-      ).length,
-
-      inProgress: missions.filter(
-        (x) => x.status === 'ongoing'
-      ).length,
-
-      completed: missions.filter(
-        (x) => x.status === 'completed'
-      ).length,
-
-      closedOrHold: missions.filter(
-        (x) =>
-          x.status === 'cancelled' ||
-          x.status === 'suspended'
-      ).length,
-
-      assignments: state.data.assignments.length,
-
-      activities: activities.length,
-
-      completedActivities: activities.filter(
-        (x) => x.status === 'completed'
-      ).length,
-
-      avgProgress,
-
-      reportsSubmitted: reports.filter(
-        (x) => x.status === 'submitted'
-      ).length,
-
-      reportsApproved: reports.filter(
-        (x) => x.status === 'approved'
-      ).length,
-
-      reportsPending: reports.filter(
-        (x) =>
-          x.status === 'draft' ||
-          x.status === 'returned'
-      ).length,
-
-      actionsOpen: actions.filter(
-        (x) =>
-          x.status === 'pending' ||
-          x.status === 'in_progress'
-      ).length,
-
-      actionsLate: actions.filter((x) => {
-        if (
-          x.status === 'completed' ||
-          x.status === 'cancelled' ||
-          !x.due_date
-        ) {
-          return false;
-        }
-
-        return Date.parse(x.due_date) < now;
-      }),
-
-      docs: state.data.documents.length,
-      inboxCount: state.data.inbox.length
+  async function handleWorkflowCreate(form) {
+    const fd = new FormData(form);
+    const templateId = clean(fd.get('template_id'));
+    const taskTitle = clean(fd.get('task_title'));
+    if (!isValidUuid(templateId) || !taskTitle) return notify('Modèle de circuit et titre requis.', 'error');
+    const payload = {
+      action: 'create_workflow_task',
+      template_id: templateId,
+      task_title: taskTitle,
+      project_id: clean(fd.get('project_id')) || null,
+      work_item_type: clean(fd.get('work_item_type')) || 'submission',
+      task_description: clean(fd.get('task_description')) || null,
+      task_data: {}
     };
+    await runBusy('create_workflow_task', () => invokeSuperApi(payload, resolveOrgId()), 'Tâche workflow créée.', {
+      label: `Tâche workflow « ${taskTitle} »`,
+      payload,
+      allowOffline: false
+    });
+  }
+
+  async function handleWorkflowProcess(taskId, workflowAction, comment) {
+    if (!isValidUuid(taskId)) return notify('Tâche invalide.', 'error');
+    const trimmed = clean(comment);
+    if ((workflowAction === 'return' || workflowAction === 'reject') && !trimmed) {
+      return notify('Un commentaire est obligatoire pour retourner ou rejeter.', 'error');
+    }
+    const payload = { action: 'process_workflow_task', workflow_action: workflowAction, task_id: taskId, comment: trimmed || null };
+    const allowOffline = workflowAction === 'start';
+    await runBusy(`workflow_${taskId}`, () => invokeSuperApi(payload, resolveOrgId()), 'Tâche workflow traitée.', {
+      label: `Workflow ${workflowAction}`,
+      payload,
+      allowOffline
+    });
+  }
+
+  async function handleResponsibilityAssign(form) {
+    if (!isOrganizationAdmin()) return notify('Action réservée aux administrateurs.', 'error');
+    const fd = new FormData(form);
+    const userId = clean(fd.get('user_id'));
+    const code = clean(fd.get('responsibility_code'));
+    if (!isValidUuid(userId) || !code) return notify('Utilisateur et responsabilité requis.', 'error');
+    const payload = {
+      action: 'manage_workflow_responsibility',
+      operation: 'assign',
+      user_id: userId,
+      responsibility_code: code,
+      project_id: clean(fd.get('project_id')) || null,
+      start_date: clean(fd.get('start_date')) || new Date().toISOString().slice(0, 10),
+      end_date: clean(fd.get('end_date')) || null,
+      description: clean(fd.get('description')) || null
+    };
+    await runBusy('resp_assign', () => invokeSuperApi(payload, resolveOrgId()), 'Responsabilité affectée.', {
+      label: 'Affectation responsabilité',
+      payload,
+      allowOffline: false
+    });
+  }
+
+  async function handleResponsibilitySetActive(assignmentId, active) {
+    if (!isOrganizationAdmin() || !isValidUuid(assignmentId)) return notify('Action non autorisée.', 'error');
+    const payload = { action: 'manage_workflow_responsibility', operation: 'set_active', assignment_id: assignmentId, active: Boolean(active) };
+    await runBusy(`resp_toggle_${assignmentId}`, () => invokeSuperApi(payload, resolveOrgId()), active ? 'Responsabilité réactivée.' : 'Responsabilité désactivée.');
+  }
+
+  function exportInboxCsv() {
+    const items = buildUnifiedInbox();
+    const header = ['id', 'titre', 'type', 'module', 'expediteur', 'responsable', 'echeance', 'priorite', 'statut'];
+    const lines = [header.join(';')];
+    items.forEach((i) => {
+      lines.push([i.id, i.title, i.typeLabel, i.moduleOrigin, i.sender, i.assignee, i.dueDate || '', i.priority, i.status]
+        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';'));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `umeal_inbox_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   /* =========================================================================
-     13. STYLES
+     RENDU DES 10 RUBRIQUES
      ========================================================================= */
 
   function renderStyles() {
     return `
       <style>
-        .um-resp {
-          --g:#356B35;
-          --b:#79502F;
-          --r:#713C45;
-          font-family:inherit;
-          color:#1f2937;
-        }
-
-        .um-resp-hdr {
-          display:flex;
-          flex-wrap:wrap;
-          justify-content:space-between;
-          gap:12px;
-          align-items:center;
-          margin-bottom:16px;
-        }
-
-        .um-resp-tabs {
-          display:flex;
-          flex-wrap:wrap;
-          gap:6px;
-          margin-bottom:16px;
-          border-bottom:1px solid #e5e7eb;
-          padding-bottom:8px;
-        }
-
-        .um-resp-tab {
-          border:1px solid #d1d5db;
-          background:#fff;
-          padding:7px 12px;
-          border-radius:6px;
-          cursor:pointer;
-          font-size:13px;
-        }
-
-        .um-resp-tab.is-active {
-          background:var(--g);
-          color:#fff;
-          border-color:var(--g);
-          font-weight:600;
-        }
-
-        .um-resp-grid {
-          display:grid;
-          grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
-          gap:12px;
-          margin-bottom:16px;
-        }
-
-        .um-resp-kpi {
-          border:1px solid #e5e7eb;
-          border-left:4px solid var(--g);
-          border-radius:8px;
-          padding:12px;
-          background:#fff;
-        }
-
-        .um-resp-kpi strong {
-          display:block;
-          font-size:23px;
-          margin-top:5px;
-        }
-
-        .um-resp-kpi.brown {
-          border-left-color:var(--b);
-        }
-
-        .um-resp-kpi.burgundy {
-          border-left-color:var(--r);
-        }
-
-        .um-resp-card {
-          border:1px solid #e5e7eb;
-          border-radius:8px;
-          padding:14px;
-          background:#fff;
-          margin-bottom:14px;
-          overflow-x:auto;
-        }
-
-        .um-resp-card h3 {
-          margin-top:0;
-          font-size:16px;
-        }
-
-        .um-resp-table {
-          width:100%;
-          border-collapse:collapse;
-          font-size:13px;
-          min-width:500px;
-        }
-
-        .um-resp-table th,
-        .um-resp-table td {
-          border-bottom:1px solid #e5e7eb;
-          padding:9px;
-          text-align:left;
-          vertical-align:middle;
-        }
-
-        .um-resp-table th {
-          background:#f9fafb;
-          font-weight:600;
-        }
-
-        .um-resp-btn {
-          background:var(--g);
-          color:#fff;
-          border:none;
-          padding:7px 12px;
-          border-radius:6px;
-          cursor:pointer;
-          font-size:13px;
-          margin:2px;
-        }
-
-        .um-resp-btn.sec {
-          background:var(--b);
-        }
-
-        .um-resp-btn.warn {
-          background:var(--r);
-        }
-
-        .um-resp-btn:disabled {
-          opacity:.55;
-          cursor:not-allowed;
-        }
-
-        .um-resp-alert {
-          padding:10px 12px;
-          border-radius:6px;
-          margin-bottom:12px;
-          font-size:13px;
-        }
-
-        .um-resp-alert.error {
-          background:#fef2f2;
-          color:#991b1b;
-          border:1px solid #fecaca;
-        }
-
-        .um-resp-alert.success {
-          background:#f0fdf4;
-          color:#166534;
-          border:1px solid #bbf7d0;
-        }
-
-        .um-resp-alert.info {
-          background:#eff6ff;
-          color:#1e40af;
-          border:1px solid #bfdbfe;
-        }
-
-        .um-resp-row {
-          display:grid;
-          grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
-          gap:10px;
-          margin-bottom:10px;
-        }
-
-        .um-resp-card input,
-        .um-resp-card select,
-        .um-resp-card textarea {
-          width:100%;
-          padding:8px 9px;
-          border:1px solid #d1d5db;
-          border-radius:6px;
-          box-sizing:border-box;
-          font:inherit;
-          font-size:13px;
-          background:#fff;
-        }
-
-        .um-resp-card textarea {
-          margin-bottom:9px;
-          resize:vertical;
-        }
-
-        .um-resp-muted {
-          color:#6b7280;
-          font-size:12px;
-        }
-
-        .um-resp-status {
-          display:inline-block;
-          padding:3px 7px;
-          border-radius:4px;
-          background:#f3f4f6;
-          font-size:11px;
-        }
-
-        @media(max-width:600px) {
-          .um-resp-table {
-            font-size:12px;
-          }
-
-          .um-resp-card {
-            padding:10px;
-          }
-
-          .um-resp-tabs {
-            gap:4px;
-          }
-
-          .um-resp-tab {
-            padding:6px 8px;
-          }
-        }
+        .um-ws{--g:#356B35;--b:#79502F;--r:#713C45;font-family:inherit;color:#1f2937}
+        .um-ws-hdr{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}
+        .um-ws-badges{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+        .um-ws-pill{font-size:12px;padding:4px 9px;border-radius:999px;background:#f3f4f6;border:1px solid #d1d5db}
+        .um-ws-pill.ok{background:#f0fdf4;color:#166534;border-color:#bbf7d0}
+        .um-ws-pill.warn{background:#fffbeb;color:#92400e;border-color:#fde68a}
+        .um-ws-pill.err{background:#fef2f2;color:#991b1b;border-color:#fecaca}
+        .um-ws-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px;border-bottom:1px solid #e5e7eb;padding-bottom:8px}
+        .um-ws-tab{border:1px solid #d1d5db;background:#fff;padding:7px 11px;border-radius:6px;cursor:pointer;font-size:12.5px}
+        .um-ws-tab.is-active{background:var(--g);color:#fff;border-color:var(--g);font-weight:600}
+        .um-ws-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:14px}
+        .um-ws-kpi{border:1px solid #e5e7eb;border-left:4px solid var(--g);border-radius:8px;padding:11px;background:#fff}
+        .um-ws-kpi strong{display:block;font-size:21px;margin-top:4px}
+        .um-ws-kpi.b{border-left-color:var(--b)}
+        .um-ws-kpi.r{border-left-color:var(--r)}
+        .um-ws-card{border:1px solid #e5e7eb;border-radius:8px;padding:14px;background:#fff;margin-bottom:14px;overflow-x:auto}
+        .um-ws-card h3{margin-top:0;font-size:15.5px;color:var(--g)}
+        .um-ws-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:600px}
+        .um-ws-table th,.um-ws-table td{border-bottom:1px solid #e5e7eb;padding:8px;text-align:left;vertical-align:middle}
+        .um-ws-table th{background:#f9fafb;font-weight:600}
+        .um-ws-btn{background:var(--g);color:#fff;border:none;padding:6px 11px;border-radius:6px;cursor:pointer;font-size:12px;margin:2px}
+        .um-ws-btn.sec{background:var(--b)}
+        .um-ws-btn.warn{background:var(--r)}
+        .um-ws-btn.ghost{background:#f3f4f6;color:#1f2937;border:1px solid #d1d5db}
+        .um-ws-btn:disabled{opacity:.5;cursor:not-allowed}
+        .um-ws-alert{padding:10px 12px;border-radius:6px;margin-bottom:12px;font-size:13px}
+        .um-ws-alert.error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
+        .um-ws-alert.success{background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
+        .um-ws-alert.info{background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe}
+        .um-ws-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:9px}
+        .um-ws-card input,.um-ws-card select,.um-ws-card textarea{width:100%;padding:7px 9px;border:1px solid #d1d5db;border-radius:6px;box-sizing:border-box;font:inherit;font-size:12.5px;background:#fff}
+        .um-ws-card textarea{margin-bottom:8px;resize:vertical}
+        .um-ws-muted{color:#6b7280;font-size:12px}
+        .um-ws-circuit{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+        .um-ws-step{padding:5px 10px;border-radius:6px;background:#f4f7f4;border:1px solid #d1d5db;font-size:11.5px;font-weight:600}
       </style>
     `;
   }
 
-  /* =========================================================================
-     14. RENDU HTML
-     ========================================================================= */
-
   function renderDashboard() {
-    const metrics = computeMetrics();
-
+    const m = computeMetrics();
     return `
-      <div class="um-resp-grid">
-        <div class="um-resp-kpi">
-          <div>Missions totales</div>
-          <strong>${metrics.totalMissions}</strong>
-        </div>
-
-        <div class="um-resp-kpi">
-          <div>Missions en cours</div>
-          <strong>${metrics.inProgress}</strong>
-        </div>
-
-        <div class="um-resp-kpi brown">
-          <div>Missions planifiées</div>
-          <strong>${metrics.planned}</strong>
-        </div>
-
-        <div class="um-resp-kpi">
-          <div>Missions terminées</div>
-          <strong>${metrics.completed}</strong>
-        </div>
-
-        <div class="um-resp-kpi brown">
-          <div>Avancement moyen des activités</div>
-          <strong>${metrics.avgProgress}%</strong>
-        </div>
-
-        <div class="um-resp-kpi burgundy">
-          <div>Actions correctives en retard</div>
-          <strong>${metrics.actionsLate}</strong>
-        </div>
-
-        <div class="um-resp-kpi">
-          <div>Rapports approuvés</div>
-          <strong>${metrics.reportsApproved}</strong>
-        </div>
-
-        <div class="um-resp-kpi brown">
-          <div>Documents</div>
-          <strong>${metrics.docs}</strong>
-        </div>
+      <div class="um-ws-kpis">
+        <div class="um-ws-kpi"><div>Tâches reçues</div><strong>${m.inboxCount}</strong></div>
+        <div class="um-ws-kpi b"><div>À traiter</div><strong>${m.toTreat}</strong></div>
+        <div class="um-ws-kpi"><div>En cours</div><strong>${m.inProgress}</strong></div>
+        <div class="um-ws-kpi r"><div>En retard</div><strong>${m.late}</strong></div>
+        <div class="um-ws-kpi b"><div>Retournées</div><strong>${m.returned}</strong></div>
+        <div class="um-ws-kpi"><div>En attente validation</div><strong>${m.pendingApproval}</strong></div>
+        <div class="um-ws-kpi"><div>Terminées</div><strong>${m.completed}</strong></div>
+        <div class="um-ws-kpi b"><div>Missions en cours</div><strong>${m.missionsOngoing}</strong></div>
+        <div class="um-ws-kpi"><div>Docs à examiner</div><strong>${m.docsToReview}</strong></div>
+        <div class="um-ws-kpi r"><div>Notifs non lues</div><strong>${m.unreadNotifs}</strong></div>
       </div>
 
-      <div class="um-resp-card">
-        <h3>Historique récent des missions</h3>
+      <div class="um-ws-card">
+        <h3>Raccourcis prioritaires</h3>
+        <button type="button" class="um-ws-btn" data-tab="inbox">Boîte de réception</button>
+        <button type="button" class="um-ws-btn sec" data-tab="tasks">Mes tâches</button>
+        <button type="button" class="um-ws-btn" data-tab="missions">Mes missions</button>
+        <button type="button" class="um-ws-btn sec" data-tab="documents">Mes documents</button>
+        <button type="button" class="um-ws-btn ghost" data-tab="notifications">Notifications</button>
+        <button type="button" class="um-ws-btn ghost" data-tab="history">Historique</button>
+      </div>
 
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Événement</th>
-              <th>Détail</th>
-              <th>Date</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              state.data.history.slice(0, 15).map((item) => `
+      <div class="um-ws-card">
+        <h3>File de synchronisation hors connexion (${state.syncQueue.length})</h3>
+        ${state.syncQueue.length ? `
+          <button type="button" class="um-ws-btn" data-flush-queue ${!isOnline() || state.syncingQueue ? 'disabled' : ''}>Réessayer la synchronisation</button>
+          <table class="um-ws-table">
+            <thead><tr><th>Opération</th><th>Statut</th><th>Tentatives</th><th>Erreur</th></tr></thead>
+            <tbody>
+              ${state.syncQueue.map((q) => `
                 <tr>
-                  <td>${escapeHtml(item.event_type || item.action || '—')}</td>
-                  <td>${escapeHtml(item.description || item.details || '')}</td>
-                  <td>${escapeHtml(formatDate(item.created_at))}</td>
+                  <td>${escapeHtml(q.label)}</td>
+                  <td>${escapeHtml(q.status === 'failed' ? 'Échec de synchronisation' : 'En attente')}</td>
+                  <td>${escapeHtml(String(q.attempts || 0))}</td>
+                  <td>${escapeHtml(q.lastError || '—')}</td>
                 </tr>
-              `).join('') ||
-              '<tr><td colspan="3">Aucun historique disponible.</td></tr>'
-            }
+              `).join('')}
+            </tbody>
+          </table>
+        ` : '<p class="um-ws-muted">Aucune opération en attente.</p>'}
+      </div>
+    `;
+  }
+
+  function renderInbox() {
+    const q = state.search.toLowerCase().trim();
+    const items = buildUnifiedInbox().filter((item) => {
+      if (state.typeFilter !== 'all' && item.kind !== state.typeFilter) return false;
+      if (state.priorityFilter !== 'all' && item.priority !== state.priorityFilter) return false;
+      if (state.statusFilter !== 'all' && item.status !== state.statusFilter) return false;
+      if (state.projectFilter !== 'all' && String(item.projectId || '') !== state.projectFilter) return false;
+      if (state.senderFilter && !String(item.sender || '').toLowerCase().includes(state.senderFilter.toLowerCase())) return false;
+      if (state.dateFilter && String(item.receivedAt || '').slice(0, 10) !== state.dateFilter) return false;
+      if (q && !`${item.title} ${item.typeLabel} ${item.moduleOrigin} ${item.id}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    return `
+      <div class="um-ws-card">
+        <h3>Filtres et recherche</h3>
+        <div class="um-ws-row">
+          <input data-filter="search" value="${escapeHtml(state.search)}" placeholder="Titre, référence, mot-clé..." />
+          <select data-filter="type">
+            <option value="all">Tous types</option>
+            <option value="workflow_task" ${state.typeFilter === 'workflow_task' ? 'selected' : ''}>Workflow</option>
+            <option value="mission_report" ${state.typeFilter === 'mission_report' ? 'selected' : ''}>Rapport mission</option>
+            <option value="kobo_submission" ${state.typeFilter === 'kobo_submission' ? 'selected' : ''}>Données Kobo/ODK</option>
+            <option value="publication" ${state.typeFilter === 'publication' ? 'selected' : ''}>Publication</option>
+          </select>
+          <select data-filter="project">
+            <option value="all">Tous projets</option>
+            ${state.data.projects.map((p) => `<option value="${escapeHtml(p.id)}" ${state.projectFilter === p.id ? 'selected' : ''}>${escapeHtml(p.name || p.title || p.id)}</option>`).join('')}
+          </select>
+          <input data-filter="sender" value="${escapeHtml(state.senderFilter)}" placeholder="Expéditeur..." />
+          <input type="date" data-filter="date" value="${escapeHtml(state.dateFilter)}" />
+        </div>
+        <button type="button" class="um-ws-btn ghost" data-export-csv>Exporter CSV</button>
+      </div>
+
+      <div class="um-ws-card">
+        <h3>Ma boîte de réception (${items.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Titre</th><th>Type / Module</th><th>Projet</th><th>Expéditeur</th><th>Réception</th><th>Statut</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${items.map((item) => {
+              const star = state.importantIds.includes(item.id);
+              return `
+                <tr>
+                  <td>${star ? '★ ' : ''}<strong>${escapeHtml(item.title)}</strong><div class="um-ws-muted">${escapeHtml(item.comment || '')}</div></td>
+                  <td>${escapeHtml(item.typeLabel)} <span class="um-ws-muted">(${escapeHtml(item.moduleOrigin)})</span></td>
+                  <td>${escapeHtml(getProjectLabel(item.projectId))}</td>
+                  <td>${escapeHtml(item.sender)}</td>
+                  <td>${escapeHtml(formatDate(item.receivedAt))}</td>
+                  <td>${escapeHtml(item.status)}</td>
+                  <td>
+                    <button type="button" class="um-ws-btn ghost" data-inspect-item="${escapeHtml(item.id)}">Consulter</button>
+                    <button type="button" class="um-ws-btn ghost" data-toggle-star="${escapeHtml(item.id)}">${star ? 'Retirer ★' : 'Important'}</button>
+                    ${item.canProcess && item.rawId ? `
+                      <button type="button" class="um-ws-btn" data-wf="${escapeHtml(item.rawId)}" data-wf-act="start">Démarrer</button>
+                      <button type="button" class="um-ws-btn sec" data-wf="${escapeHtml(item.rawId)}" data-wf-act="submit">Transmettre</button>
+                    ` : ''}
+                    <button type="button" class="um-ws-btn warn" data-dismiss-inbox="${escapeHtml(item.id)}">Retirer</button>
+                  </td>
+                </tr>
+              `;
+            }).join('') || '<tr><td colspan="7">Aucun élément dans la boîte de réception.</td></tr>'}
           </tbody>
         </table>
       </div>
+      ${state.selectedItemDetail ? `
+        <div class="um-ws-card">
+          <h3>Détail de l’élément sélectionné</h3>
+          <pre style="font-size:12px;white-space:pre-wrap;">${escapeHtml(JSON.stringify(state.selectedItemDetail, null, 2))}</pre>
+        </div>
+      ` : ''}
+    `;
+  }
+
+  function renderTasks() {
+    const uid = state.data.user?.id;
+    const tasks = state.data.workflowTasks.filter((t) => state.scopeAllMissions || !uid || t.assigned_to === uid || t.created_by === uid);
+    return `
+      <div class="um-ws-card">
+        <h3>Créer une tâche workflow</h3>
+        <form data-form="workflow_create">
+          <div class="um-ws-row">
+            <select name="template_id" required>
+              <option value="">Modèle de workflow...</option>
+              ${state.data.workflowTemplates.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name || t.code || t.id)}</option>`).join('')}
+            </select>
+            <input name="task_title" placeholder="Titre de la tâche *" required />
+            <select name="project_id">
+              <option value="">Projet (facultatif)</option>
+              ${state.data.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.title || p.id)}</option>`).join('')}
+            </select>
+          </div>
+          <textarea name="task_description" rows="2" placeholder="Description / observations"></textarea>
+          <button class="um-ws-btn" type="submit" ${state.busyKey ? 'disabled' : ''}>Créer la tâche</button>
+        </form>
+      </div>
+
+      <div class="um-ws-card">
+        <h3>Mes tâches (${tasks.length})</h3>
+        <input data-wf-comment placeholder="Commentaire obligatoire pour retour ou rejet" style="margin-bottom:9px;" />
+        <label class="um-ws-muted"><input type="checkbox" data-scope-all ${state.scopeAllMissions ? 'checked' : ''} /> Inclure tâches créées / organisation</label>
+        <table class="um-ws-table">
+          <thead><tr><th>Titre</th><th>Statut</th><th>Échéance</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${tasks.map((t) => `
+              <tr>
+                <td>${escapeHtml(t.task_title || t.title || t.id)}</td>
+                <td>${escapeHtml(t.status || '')}</td>
+                <td>${escapeHtml(formatDate(t.due_date))}</td>
+                <td>
+                  ${WORKFLOW_ACTIONS.map(([act, label]) => `
+                    <button type="button" class="um-ws-btn ${act === 'reject' ? 'warn' : act === 'return' || act === 'submit' ? 'sec' : ''}" data-wf="${escapeHtml(t.id)}" data-wf-act="${act}">${label}</button>
+                  `).join('')}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">Aucune tâche.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+
+      ${state.drafts.length ? `
+        <div class="um-ws-card">
+          <h3>Brouillons locaux (${state.drafts.length})</h3>
+          <table class="um-ws-table">
+            <thead><tr><th>Titre</th><th>État</th><th>Date</th></tr></thead>
+            <tbody>
+              ${state.drafts.map((d) => `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(d.status)}</td><td>${escapeHtml(formatDate(d.savedAt))}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      ` : ''}
     `;
   }
 
   function renderMissions() {
-    const filtered = state.data.missions.filter((mission) => {
-      const statusMatch =
-        state.statusFilter === 'all' ||
-        mission.status === state.statusFilter;
-
-      const query = state.search.toLowerCase().trim();
-      const textMatch =
-        !query ||
-        String(mission.title || '').toLowerCase().includes(query) ||
-        String(mission.mission_code || mission.code || '')
-          .toLowerCase()
-          .includes(query);
-
-      return statusMatch && textMatch;
-    });
+    const canManage = isOrganizationAdmin();
+    const mission = getSelectedMission();
+    const assignments = (state.data.assignments || []).filter((a) => !mission || a.mission_id === mission.id);
+    const activities = (state.data.activities || []).filter((a) => state.scopeAllMissions || !mission || a.mission_id === mission.id);
 
     return `
-      <div class="um-resp-card">
-        <h3>Créer une mission</h3>
-
-        <form data-form="mission_create">
-          <div class="um-resp-row">
-            <input name="mission_code" placeholder="Code de mission" />
-            <input name="title" placeholder="Titre de la mission *" required />
-
-            <select name="project_id">
-              <option value="">Projet associé (facultatif)</option>
-              ${state.data.projects.map((project) => `
-                <option value="${escapeHtml(project.id)}">
-                  ${escapeHtml(project.name || project.title || project.id)}
-                </option>
-              `).join('')}
-            </select>
-
-            <select name="mission_type">
-              <option value="field">Mission de terrain</option>
-              <option value="monitoring">Suivi</option>
-              <option value="evaluation">Évaluation</option>
-              <option value="supervision">Supervision</option>
-              <option value="training">Formation</option>
-              <option value="other">Autre</option>
-            </select>
-          </div>
-
-          <div class="um-resp-row">
-            <input name="destination" placeholder="Destination" />
-            <input name="country" placeholder="Pays" />
-            <input name="region" placeholder="Région" />
-            <input name="prefecture" placeholder="Préfecture" />
-            <input name="sub_prefecture" placeholder="Sous-préfecture" />
-            <input name="locality" placeholder="Localité" />
-          </div>
-
-          <div class="um-resp-row">
-            <label>
-              <span class="um-resp-muted">Date de début</span>
-              <input type="date" name="start_date" />
-            </label>
-
-            <label>
-              <span class="um-resp-muted">Date de fin</span>
-              <input type="date" name="end_date" />
-            </label>
-
-            <input
-              type="number"
-              name="budget_amount"
-              min="0"
-              step="0.01"
-              placeholder="Budget prévisionnel"
-            />
-
-            <select name="currency">
-              <option value="XAF">XAF</option>
-              <option value="EUR">EUR</option>
-              <option value="USD">USD</option>
-            </select>
-
-            <select name="status">
-              ${optionList(MISSION_CREATE_STATUSES, 'planned')}
-            </select>
-          </div>
-
-          <input name="transport" placeholder="Moyen de transport" />
-
-          <textarea
-            name="objective"
-            rows="3"
-            placeholder="Objectif de la mission"
-          ></textarea>
-
-          <button
-            class="um-resp-btn"
-            type="submit"
-            ${state.busyKey ? 'disabled' : ''}
-          >Créer la mission</button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Liste des missions</h3>
-
-        <div class="um-resp-row">
-          <input
-            data-filter="search"
-            value="${escapeHtml(state.search)}"
-            placeholder="Rechercher par titre ou code..."
-          />
-
-          <select data-filter="status">
-            <option value="all">Tous les statuts</option>
-            ${optionList(MISSION_STATUSES, state.statusFilter)}
-          </select>
+      ${canManage ? `
+        <div class="um-ws-card">
+          <h3>Nouvelle mission</h3>
+          <form data-form="mission_create">
+            <div class="um-ws-row">
+              <input name="mission_code" placeholder="Code mission" />
+              <input name="title" placeholder="Titre *" required />
+              <select name="project_id">
+                <option value="">Projet (facultatif)</option>
+                ${state.data.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.title || p.id)}</option>`).join('')}
+              </select>
+              <select name="status">${optionList(MISSION_CREATE_STATUSES, 'planned')}</select>
+            </div>
+            <div class="um-ws-row">
+              <input name="destination" placeholder="Destination" />
+              <label><span class="um-ws-muted">Début</span><input type="date" name="start_date" /></label>
+              <label><span class="um-ws-muted">Fin</span><input type="date" name="end_date" /></label>
+              <input type="number" name="budget_amount" min="0" step="0.01" placeholder="Budget" />
+              <select name="currency"><option value="XAF">XAF</option><option value="EUR">EUR</option><option value="USD">USD</option></select>
+            </div>
+            <textarea name="objective" rows="2" placeholder="Objectif"></textarea>
+            <button class="um-ws-btn" type="submit" ${state.busyKey ? 'disabled' : ''}>Créer la mission</button>
+          </form>
         </div>
+      ` : ''}
 
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Titre</th>
-              <th>Statut</th>
-              <th>Période</th>
-              <th>Action</th>
-            </tr>
-          </thead>
+      <div class="um-ws-card">
+        <h3>Missions actives (${state.data.missions.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Code</th><th>Titre</th><th>Statut</th><th>Période</th><th>Actions</th></tr></thead>
           <tbody>
-            ${filtered.map((mission) => `
+            ${state.data.missions.map((m) => `
               <tr>
-                <td>${escapeHtml(mission.mission_code || mission.code || '—')}</td>
-                <td>${escapeHtml(mission.title || '')}</td>
-                <td><span class="um-resp-status">${escapeHtml(mission.status || '')}</span></td>
+                <td>${escapeHtml(m.mission_code || '—')}</td>
+                <td>${escapeHtml(m.title || '')}</td>
                 <td>
-                  ${escapeHtml(formatDate(mission.start_date))}
-                  →
-                  ${escapeHtml(formatDate(mission.end_date))}
+                  ${canManage
+                    ? `<select data-mission-status="${escapeHtml(m.id)}">${optionList(MISSION_STATUSES, m.status)}</select>`
+                    : escapeHtml(m.status || '')}
                 </td>
+                <td>${escapeHtml(formatDate(m.start_date))} → ${escapeHtml(formatDate(m.end_date))}</td>
                 <td>
-                  <button
-                    type="button"
-                    class="um-resp-btn sec"
-                    data-select-mission="${escapeHtml(mission.id)}"
-                  >Sélectionner</button>
-                  ${isOrganizationAdmin() ? `
-                    <button
-                      type="button"
-                      class="um-resp-btn warn"
-                      data-archive-mission="${escapeHtml(mission.id)}"
-                      ${state.busyKey ? 'disabled' : ''}
-                    >Mettre à la corbeille</button>
-                  ` : ''}
+                  <button type="button" class="um-ws-btn sec" data-select-mission="${escapeHtml(m.id)}">${state.selectedMissionId === m.id ? 'Active' : 'Sélectionner'}</button>
+                  ${canManage ? `<button type="button" class="um-ws-btn warn" data-archive-mission="${escapeHtml(m.id)}">Archiver</button>` : ''}
                 </td>
               </tr>
-            `).join('') || '<tr><td colspan="5">Aucune mission trouvée.</td></tr>'}
+            `).join('') || '<tr><td colspan="5">Aucune mission.</td></tr>'}
           </tbody>
         </table>
       </div>
-    `;
-  }
 
-  function renderActions() {
-    const missionId = state.selectedMissionId;
-
-    const rows = state.data.actionItems.filter(
-      (item) =>
-        !missionId ||
-        item.mission_id === missionId
-    );
-
-    return `
-      <div class="um-resp-card">
-        <h3>Ajouter une action corrective</h3>
-
-        <form data-form="action_create">
-          <div class="um-resp-row">
-            <input name="action_title" placeholder="Action corrective *" required />
-            <input name="responsible_name" placeholder="Responsable" />
-            <input type="date" name="due_date" />
-          </div>
-
-          <textarea
-            name="action_description"
-            rows="2"
-            placeholder="Description de l'action corrective"
-          ></textarea>
-
-          <button class="um-resp-btn" type="submit">
-            Ajouter l'action
-          </button>
-        </form>
-      </div>
-
-      <div class="um-resp-card">
-        <h3>Plan d'actions correctives</h3>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Action</th>
-              <th>Responsable</th>
-              <th>Échéance</th>
-              <th>Statut</th>
-              <th>Modifier</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              rows.map((item) => `
+      ${mission ? `
+        <div class="um-ws-card">
+          <h3>Équipe — ${escapeHtml(mission.title || '')}</h3>
+          ${canManage ? `
+            <form data-form="mission_assign" class="um-ws-row">
+              <select name="user_id" required>
+                <option value="">Membre...</option>
+                ${state.data.orgMembers.map((m) => `<option value="${escapeHtml(m.user_id || m.id)}">${escapeHtml(getMemberLabel(m.user_id || m.id))}</option>`).join('')}
+              </select>
+              <select name="assignment_role">${optionList(MISSION_ROLES, 'member')}</select>
+              <button class="um-ws-btn" type="submit">Affecter un membre</button>
+            </form>
+          ` : ''}
+          <table class="um-ws-table">
+            <thead><tr><th>Membre</th><th>Rôle</th><th>État</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${assignments.map((a) => `
                 <tr>
-                  <td>${escapeHtml(item.action_title || '')}</td>
-                  <td>${escapeHtml(item.responsible_name || '—')}</td>
-                  <td>${escapeHtml(formatDate(item.due_date))}</td>
-                  <td>${escapeHtml(item.status || '')}</td>
-
+                  <td>${escapeHtml(getMemberLabel(a.user_id))}</td>
+                  <td>${escapeHtml(a.assignment_role || '')}</td>
+                  <td>${a.active !== false ? 'Actif' : 'Retiré'}</td>
                   <td>
-                    <select data-action-status="${escapeHtml(item.id)}">
-                      ${optionList(
-                        ACTION_ITEM_STATUSES,
-                        item.status || 'pending'
-                      )}
-                    </select>
+                    ${canManage && a.active !== false ? `<button type="button" class="um-ws-btn sec" data-unassign="${escapeHtml(a.user_id)}">Retirer</button>` : ''}
+                    ${canManage ? `<button type="button" class="um-ws-btn warn" data-delete-assignment="${escapeHtml(a.user_id)}">Supprimer</button>` : ''}
                   </td>
                 </tr>
-              `).join('') ||
-              '<tr><td colspan="5">Aucune action corrective.</td></tr>'
-            }
-          </tbody>
-        </table>
-      </div>
+              `).join('') || '<tr><td colspan="4">Aucune affectation.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="um-ws-card">
+          <h3>Activités & actions correctives</h3>
+          ${canManage ? `
+            <form data-form="activity_create">
+              <div class="um-ws-row">
+                <input name="title" placeholder="Titre activité *" required />
+                <select name="assigned_to">
+                  <option value="">Responsable...</option>
+                  ${state.data.orgMembers.map((m) => `<option value="${escapeHtml(m.user_id || m.id)}">${escapeHtml(getMemberLabel(m.user_id || m.id))}</option>`).join('')}
+                </select>
+                <select name="priority">${optionList(ACTIVITY_PRIORITIES, 'normal')}</select>
+                <input type="date" name="due_date" />
+              </div>
+              <button class="um-ws-btn" type="submit">Ajouter une activité</button>
+            </form>
+          ` : ''}
+          <table class="um-ws-table">
+            <thead><tr><th>Activité</th><th>Statut</th><th>Avancement</th><th>MAJ</th></tr></thead>
+            <tbody>
+              ${activities.map((a) => `
+                <tr>
+                  <td>${escapeHtml(a.title || '')}</td>
+                  <td>${escapeHtml(a.status || '')}</td>
+                  <td>${escapeHtml(String(a.completion_rate ?? 0))}%</td>
+                  <td><button type="button" class="um-ws-btn sec" data-edit-activity="${escapeHtml(a.id)}">Modifier</button></td>
+                </tr>
+              `).join('') || '<tr><td colspan="4">Aucune activité.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      ` : ''}
     `;
   }
 
   function renderDocuments() {
     const missionId = state.selectedMissionId;
-
-    const rows = state.data.documents.filter(
-      (item) =>
-        !missionId ||
-        item.mission_id === missionId
-    );
+    const docs = (state.data.documents || []).filter((d) => state.scopeAllMissions || !missionId || d.mission_id === missionId);
+    const reports = (state.data.reports || []).filter((r) => state.scopeAllMissions || !missionId || r.mission_id === missionId);
+    const canReview = isOrganizationAdmin();
+    const uid = state.data.user?.id;
 
     return `
-      <div class="um-resp-card">
-        <h3>Documents de mission</h3>
-
-        <p class="um-resp-muted">
-          Stockage privé : ${STORAGE_BUCKET} — Limite : 100 Mo par fichier.
-        </p>
-
+      <div class="um-ws-card">
+        <h3>Ajouter un document (bucket ${STORAGE_BUCKET})</h3>
         <form data-form="document_upload">
-          <div class="um-resp-row">
-            <select name="document_type">
-              ${optionList(DOCUMENT_TYPES, 'other')}
-            </select>
-
+          <div class="um-ws-row">
+            <select name="document_type">${optionList(DOCUMENT_TYPES, 'other')}</select>
             <input type="file" name="file" required />
           </div>
-
-          <textarea
-            name="description"
-            rows="2"
-            placeholder="Description du document"
-          ></textarea>
-
-          <button class="um-resp-btn" type="submit">
-            Téléverser le document
-          </button>
+          <textarea name="description" rows="2" placeholder="Description"></textarea>
+          <button class="um-ws-btn" type="submit" ${!missionId || state.busyKey ? 'disabled' : ''}>Téléverser</button>
         </form>
       </div>
 
-      <div class="um-resp-card">
-        <h3>Documents enregistrés</h3>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Nom du fichier</th>
-              <th>Type</th>
-              <th>Taille</th>
-              <th>Téléchargement</th>
-            </tr>
-          </thead>
-
+      <div class="um-ws-card">
+        <h3>Documents (${docs.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Fichier</th><th>Type</th><th>Taille</th><th>Action</th></tr></thead>
           <tbody>
-            ${
-              rows.map((item) => `
-                <tr>
-                  <td>${escapeHtml(item.file_name || '')}</td>
-                  <td>${escapeHtml(item.document_type || '')}</td>
-                  <td>${escapeHtml(formatBytes(item.file_size))}</td>
+            ${docs.map((d) => `
+              <tr>
+                <td>${escapeHtml(d.file_name || '')}</td>
+                <td>${escapeHtml(d.document_type || '')}</td>
+                <td>${escapeHtml(formatBytes(d.file_size))}</td>
+                <td><button type="button" class="um-ws-btn sec" data-download="${escapeHtml(d.file_path || '')}">Télécharger</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">Aucun document.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
 
+      <div class="um-ws-card">
+        <h3>Rapports de mission (${reports.length})</h3>
+        <form data-form="report_save">
+          <div class="um-ws-row">
+            <input name="title" placeholder="Titre du rapport *" required />
+            <select name="status">
+              <option value="draft">Brouillon</option>
+              <option value="submitted">Soumettre</option>
+            </select>
+          </div>
+          <textarea name="executive_summary" rows="2" placeholder="Résumé exécutif"></textarea>
+          <button class="um-ws-btn" type="submit" ${!missionId || state.busyKey ? 'disabled' : ''}>Enregistrer rapport</button>
+        </form>
+        <table class="um-ws-table">
+          <thead><tr><th>Titre</th><th>Statut</th><th>Revue</th></tr></thead>
+          <tbody>
+            ${reports.map((r) => {
+              const isSelf = uid && r.author_id === uid;
+              return `
+                <tr>
+                  <td>${escapeHtml(r.title || '')}</td>
+                  <td>${escapeHtml(r.status || '')}</td>
                   <td>
-                    <button
-                      class="um-resp-btn sec"
-                      data-download="${escapeHtml(item.file_path || '')}"
-                    >
-                      Télécharger
-                    </button>
+                    ${canReview && !isSelf && r.status === 'submitted' ? `
+                      <button type="button" class="um-ws-btn" data-review-report="${escapeHtml(r.id)}" data-decision="approve">Valider</button>
+                      <button type="button" class="um-ws-btn sec" data-review-report="${escapeHtml(r.id)}" data-decision="return">Retourner</button>
+                      <button type="button" class="um-ws-btn warn" data-review-report="${escapeHtml(r.id)}" data-decision="reject">Rejeter</button>
+                    ` : '<span class="um-ws-muted">—</span>'}
                   </td>
                 </tr>
-              `).join('') ||
-              '<tr><td colspan="4">Aucun document enregistré.</td></tr>'
-            }
+              `;
+            }).join('') || '<tr><td colspan="3">Aucun rapport.</td></tr>'}
           </tbody>
         </table>
       </div>
     `;
   }
 
-  function renderWorkflow() {
+  function renderResponsibilities() {
+    const canManage = isOrganizationAdmin();
+    const q = state.catalogFilter.toLowerCase().trim();
+    const catalog = RESPONSIBILITIES_CATALOG.filter((c) => !q || `${c.code} ${c.label} ${c.category}`.toLowerCase().includes(q));
+
     return `
-      <div class="um-resp-card">
-        <h3>Boîte de réception workflow</h3>
+      ${canManage ? `
+        <div class="um-ws-card">
+          <h3>Attribuer une responsabilité workflow</h3>
+          <form data-form="resp_assign">
+            <div class="um-ws-row">
+              <select name="user_id" required>
+                <option value="">Utilisateur...</option>
+                ${state.data.orgMembers.map((m) => `<option value="${escapeHtml(m.user_id || m.id)}">${escapeHtml(getMemberLabel(m.user_id || m.id))}</option>`).join('')}
+              </select>
+              <select name="responsibility_code" required>
+                ${RESPONSIBILITIES_CATALOG.map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.label)}</option>`).join('')}
+              </select>
+              <select name="project_id">
+                <option value="">Projet (facultatif)</option>
+                ${state.data.projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name || p.title || p.id)}</option>`).join('')}
+              </select>
+              <input type="date" name="start_date" />
+              <input type="date" name="end_date" />
+            </div>
+            <button class="um-ws-btn" type="submit">Attribuer</button>
+          </form>
+        </div>
+      ` : ''}
 
-        <p class="um-resp-muted">
-          Source : v_data_workflow_my_inbox
-        </p>
-
-        <input
-          data-wf-comment
-          placeholder="Commentaire obligatoire pour un retour ou un rejet"
-          style="margin-bottom:10px;"
-        />
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Tâche</th>
-              <th>Statut</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-
+      <div class="um-ws-card">
+        <h3>Affectations de responsabilités (${state.data.workflowAssignments.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Utilisateur</th><th>Code</th><th>Période</th><th>État</th><th>Action</th></tr></thead>
           <tbody>
-            ${
-              state.data.inbox.map((task) => {
-                const taskId = task.task_id || task.id || '';
-
-                return `
-                  <tr>
-                    <td>
-                      ${escapeHtml(
-                        task.title ||
-                        task.task_title ||
-                        task.entity_type ||
-                        taskId
-                      )}
-                    </td>
-
-                    <td>${escapeHtml(task.status || '')}</td>
-
-                    <td>
-                      <button
-                        class="um-resp-btn"
-                        data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="approve"
-                      >Valider</button>
-
-                      <button
-                        class="um-resp-btn sec"
-                        data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="return"
-                      >Retourner</button>
-
-                      <button
-                        class="um-resp-btn warn"
-                        data-wf="${escapeHtml(taskId)}"
-                        data-wf-act="reject"
-                      >Rejeter</button>
-                    </td>
-                  </tr>
-                `;
-              }).join('') ||
-              '<tr><td colspan="3">Aucune tâche disponible.</td></tr>'
-            }
+            ${state.data.workflowAssignments.map((a) => `
+              <tr>
+                <td>${escapeHtml(getMemberLabel(a.user_id))}</td>
+                <td>${escapeHtml(a.responsibility_code || '')}</td>
+                <td>${escapeHtml(formatDate(a.start_date))} → ${escapeHtml(formatDate(a.end_date))}</td>
+                <td>${a.active !== false ? 'Actif' : 'Inactif'}</td>
+                <td>
+                  ${canManage ? `<button type="button" class="um-ws-btn ${a.active !== false ? 'warn' : ''}" data-resp-toggle="${escapeHtml(a.id)}" data-resp-active="${a.active !== false ? '0' : '1'}">${a.active !== false ? 'Désactiver' : 'Réactiver'}</button>` : '—'}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">Aucune affectation enregistrée.</td></tr>'}
           </tbody>
         </table>
       </div>
 
-      <div class="um-resp-card">
-        <h3>Historique du workflow</h3>
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Événement</th>
-              <th>Statut</th>
-              <th>Date</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            ${
-              state.data.workflowHistory.slice(0, 30).map((item) => `
-                <tr>
-                  <td>${escapeHtml(item.action || item.event_type || item.task_id || '')}</td>
-                  <td>${escapeHtml(item.status || '')}</td>
-                  <td>${escapeHtml(formatDate(item.created_at))}</td>
-                </tr>
-              `).join('') ||
-              '<tr><td colspan="3">Aucun historique disponible.</td></tr>'
-            }
-          </tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  function renderCatalog() {
-    const query = state.catalogFilter.toLowerCase().trim();
-
-    const catalog = RESPONSIBILITIES_CATALOG.filter((item) =>
-      !query ||
-      item.label.toLowerCase().includes(query) ||
-      item.code.toLowerCase().includes(query) ||
-      item.category.toLowerCase().includes(query)
-    );
-
-    const organization = state.data.organization;
-
-    return `
-      <div class="um-resp-card">
-        <h3>Profil professionnel</h3>
-
-        <p>
-          <strong>Utilisateur :</strong>
-          ${escapeHtml(state.data.user?.name || 'Non résolu')}
-        </p>
-
-        <p>
-          <strong>Adresse :</strong>
-          ${escapeHtml(state.data.user?.email || '—')}
-        </p>
-
-        <p>
-          <strong>Organisation :</strong>
-          ${escapeHtml(
-            organization?.name ||
-            organization?.display_name ||
-            state.data.orgId ||
-            '—'
-          )}
-        </p>
-
-        <p>
-          <strong>Identifiant organisation :</strong>
-          ${escapeHtml(state.data.orgId || '—')}
-        </p>
-
-        <p>
-          <strong>Connexion :</strong>
-          ${isOnline() ? 'En ligne' : 'Hors connexion'}
-        </p>
-
-        <p>
-          <strong>Source des données :</strong>
-          ${state.cacheMeta.fromCache ? 'Cache local' : 'Supabase'}
-        </p>
-
-        <p>
-          <strong>Dernière synchronisation :</strong>
-          ${escapeHtml(
-            state.cacheMeta.syncedAt
-              ? formatDate(state.cacheMeta.syncedAt)
-              : '—'
-          )}
-        </p>
-      </div>
-
-      <div class="um-resp-card">
+      <div class="um-ws-card">
         <h3>Catalogue des responsabilités</h3>
-
-        <input
-          data-catalog-search
-          value="${escapeHtml(state.catalogFilter)}"
-          placeholder="Rechercher une responsabilité..."
-        />
-
-        <table class="um-resp-table">
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Intitulé</th>
-              <th>Catégorie</th>
-              <th>Description</th>
-            </tr>
-          </thead>
-
+        <input data-catalog-search value="${escapeHtml(state.catalogFilter)}" placeholder="Filtrer..." style="margin-bottom:9px;" />
+        <table class="um-ws-table">
+          <thead><tr><th>Code</th><th>Rôle</th><th>Catégorie</th><th>Description</th></tr></thead>
           <tbody>
-            ${
-              catalog.map((item) => `
+            ${catalog.map((c) => `<tr><td>${escapeHtml(c.code)}</td><td>${escapeHtml(c.label)}</td><td>${escapeHtml(c.category)}</td><td>${escapeHtml(c.desc)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderNotifications() {
+    const uid = state.data.user?.id;
+    const rows = state.data.notifications.filter((n) => !uid || !n.recipient_user_id || n.recipient_user_id === uid);
+    return `
+      <div class="um-ws-card">
+        <h3>Mes notifications (${rows.length})</h3>
+        <button type="button" class="um-ws-btn ghost" data-mark-all-read>Tout marquer comme lu</button>
+        <table class="um-ws-table">
+          <thead><tr><th>Titre</th><th>Message</th><th>Date</th><th>État</th><th>Action</th></tr></thead>
+          <tbody>
+            ${rows.map((n) => {
+              const isRead = Boolean(n.read_at) || state.readNotificationIds.includes(n.id);
+              return `
                 <tr>
-                  <td>${escapeHtml(item.code)}</td>
-                  <td>${escapeHtml(item.label)}</td>
-                  <td>${escapeHtml(item.category)}</td>
-                  <td>${escapeHtml(item.desc)}</td>
+                  <td>${escapeHtml(n.title || 'Notification')}</td>
+                  <td>${escapeHtml(n.message || '')}</td>
+                  <td>${escapeHtml(formatDate(n.created_at))}</td>
+                  <td>${isRead ? 'Lu' : 'Non lu'}</td>
+                  <td>
+                    ${!isRead ? `<button type="button" class="um-ws-btn ghost" data-mark-read="${escapeHtml(n.id)}">Marquer lu</button>` : ''}
+                    ${n.mission_id ? `<button type="button" class="um-ws-btn sec" data-open-mission="${escapeHtml(n.mission_id)}">Mission</button>` : ''}
+                  </td>
                 </tr>
-              `).join('') ||
-              '<tr><td colspan="4">Aucun résultat.</td></tr>'
-            }
+              `;
+            }).join('') || '<tr><td colspan="5">Aucune notification.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderHistory() {
+    const rows = [
+      ...state.data.workflowHistory.map((h) => ({ src: 'Workflow', act: h.action || h.event_type || '', comment: h.comment || '', date: h.created_at })),
+      ...state.data.history.map((h) => ({ src: 'Mission', act: h.action || '', comment: h.comment || '', date: h.created_at }))
+    ].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+    return `
+      <div class="um-ws-card">
+        <h3>Mon historique & traçabilité (lecture seule)</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Source</th><th>Action</th><th>Commentaire</th><th>Date</th></tr></thead>
+          <tbody>
+            ${rows.slice(0, 100).map((r) => `<tr><td>${escapeHtml(r.src)}</td><td>${escapeHtml(r.act)}</td><td>${escapeHtml(r.comment)}</td><td>${escapeHtml(formatDate(r.date))}</td></tr>`).join('') || '<tr><td colspan="4">Aucun historique.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderWorkflowCircuit() {
+    return `
+      <div class="um-ws-card">
+        <h3>Circuit de référence UMEAL_UNIVERSAL_V1</h3>
+        <div class="um-ws-circuit">
+          ${UNIVERSAL_WORKFLOW_STEPS.map(([, label], idx) => `<span class="um-ws-step">${idx + 1}. ${escapeHtml(label)}</span>`).join('')}
+        </div>
+        <p class="um-ws-muted">Modèles chargés : ${state.data.workflowTemplates.length} — Étapes : ${state.data.workflowSteps.length} — Rôles : ${state.data.workflowResponsibilityRoles.length}</p>
+      </div>
+      <div class="um-ws-card">
+        <h3>Historique des affectations workflow (${state.data.workflowAssignmentHistory.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Action</th><th>Utilisateur</th><th>Rôle</th><th>Date</th></tr></thead>
+          <tbody>
+            ${state.data.workflowAssignmentHistory.slice(0, 50).map((h) => `
+              <tr>
+                <td>${escapeHtml(h.action || '')}</td>
+                <td>${escapeHtml(getMemberLabel(h.user_id))}</td>
+                <td>${escapeHtml(h.responsibility_code || '')}</td>
+                <td>${escapeHtml(formatDate(h.created_at))}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">Aucune entrée.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderTrash() {
+    const canRestore = isOrganizationAdmin();
+    return `
+      <div class="um-ws-card">
+        <h3>Éléments archivés — Missions (${state.data.archivedMissions.length})</h3>
+        <table class="um-ws-table">
+          <thead><tr><th>Code</th><th>Titre</th><th>Archivée le</th><th>Action</th></tr></thead>
+          <tbody>
+            ${state.data.archivedMissions.map((m) => `
+              <tr>
+                <td>${escapeHtml(m.mission_code || '—')}</td>
+                <td>${escapeHtml(m.title || '')}</td>
+                <td>${escapeHtml(formatDate(m.deleted_at))}</td>
+                <td>${canRestore ? `<button type="button" class="um-ws-btn" data-restore-mission="${escapeHtml(m.id)}">Restaurer</button>` : '<span class="um-ws-muted">Admin requis</span>'}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">Aucune mission archivée.</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -2730,493 +1788,257 @@
   }
 
   function renderHtml() {
-    const metrics = computeMetrics();
-    const activeMission = getSelectedMission();
-
+    const m = computeMetrics();
     const tabs = [
-      ['dashboard', 'Tableau de bord'],
-      ['missions', `Missions actives (${state.data.missions.length})`],
-      ['trash', `Corbeille (${state.data.archivedMissions.length})`],
-      ['mission_history', 'Historique'],
-      ['team', 'Équipes'],
-      ['activities', 'Activités'],
-      ['reports', 'Rapports'],
-      ['actions', 'Actions correctives'],
-      ['documents', 'Documents'],
-      ['workflow', `Workflow (${metrics.inboxCount})`],
-      ['catalog', 'Catalogue & profil']
+      ['dashboard', '1. Mon tableau de bord'],
+      ['inbox', `2. Ma boîte de réception (${m.inboxCount})`],
+      ['tasks', '3. Mes tâches'],
+      ['missions', `4. Mes missions (${m.totalMissions})`],
+      ['documents', '5. Mes documents'],
+      ['responsibilities', '6. Mes responsabilités'],
+      ['notifications', `7. Mes notifications (${m.unreadNotifs})`],
+      ['history', '8. Mon historique'],
+      ['workflow', '9. Circuit de validation'],
+      ['trash', `10. Éléments archivés (${state.data.archivedMissions.length})`]
     ];
 
-    let bodyHtml = '';
-
+    let body = '';
     if (!state.data.orgId) {
-      bodyHtml = `
-        <div class="um-resp-card">
-          <h3>Aucune organisation active</h3>
-          <p>Le module attend une organisation sélectionnée dans U-MEAL PRO.</p>
-          <p class="um-resp-muted">Vérifiez le sélecteur d'organisation puis cliquez sur Actualiser.</p>
-        </div>
-      `;
+      body = '<div class="um-ws-card"><h3>Aucune organisation active</h3><p class="um-ws-muted">Sélectionnez une organisation puis cliquez sur Actualiser.</p></div>';
     } else {
       switch (state.tab) {
-        case 'dashboard': bodyHtml = renderDashboard(); break;
-        case 'missions': bodyHtml = renderMissions(); break;
-        case 'trash': bodyHtml = renderTrash(); break;
-        case 'mission_history': bodyHtml = renderMissionHistory(); break;
-        case 'team': bodyHtml = renderTeam(); break;
-        case 'activities': bodyHtml = renderActivities(); break;
-        case 'reports': bodyHtml = renderReports(); break;
-        case 'actions': bodyHtml = renderActions(); break;
-        case 'documents': bodyHtml = renderDocuments(); break;
-        case 'workflow': bodyHtml = renderWorkflow(); break;
-        case 'catalog': bodyHtml = renderCatalog(); break;
-        default: bodyHtml = renderDashboard();
+        case 'dashboard': body = renderDashboard(); break;
+        case 'inbox': body = renderInbox(); break;
+        case 'tasks': body = renderTasks(); break;
+        case 'missions': body = renderMissions(); break;
+        case 'documents': body = renderDocuments(); break;
+        case 'responsibilities': body = renderResponsibilities(); break;
+        case 'notifications': body = renderNotifications(); break;
+        case 'history': body = renderHistory(); break;
+        case 'workflow': body = renderWorkflowCircuit(); break;
+        case 'trash': body = renderTrash(); break;
+        default: body = renderDashboard();
       }
     }
 
-    const noticeHtml = state.notice
-      ? `<div class="um-resp-alert ${escapeHtml(state.notice.type || 'info')}">
-          ${escapeHtml(state.notice.message)}
-        </div>`
-      : '';
-
-    const errorHtml = state.error
-      ? `<div class="um-resp-alert error">${escapeHtml(state.error)}</div>`
-      : '';
-
-    const tabsHtml = tabs.map(([id, label]) => `
-      <button
-        type="button"
-        class="um-resp-tab ${state.tab === id ? 'is-active' : ''}"
-        data-tab="${escapeHtml(id)}"
-      >${escapeHtml(label)}</button>
-    `).join('');
+    const syncPill = !isOnline()
+      ? '<span class="um-ws-pill err">Hors connexion</span>'
+      : state.syncQueue.length
+        ? `<span class="um-ws-pill warn">En attente (${state.syncQueue.length})</span>`
+        : '<span class="um-ws-pill ok">Synchronisé</span>';
 
     return `
       ${renderStyles()}
-      <div class="um-resp">
-        <div class="um-resp-hdr">
+      <div class="um-ws">
+        <div class="um-ws-hdr">
           <div>
-            <h2 style="margin:0;">
-              Responsabilités et missions
-              <small>v${MODULE_VERSION}</small>
-            </h2>
-            <small>Mission active : ${escapeHtml(activeMission?.title || 'Aucune')}</small>
-            <br>
-            <small class="um-resp-muted">
-              ${state.cacheMeta.fromCache ? 'Consultation du cache local' : 'Données Supabase'}
-            </small>
+            <h2 style="margin:0;">Espace personnel U-MEAL PRO <small>v${MODULE_VERSION}</small></h2>
+            <div class="um-ws-muted">${escapeHtml(state.data.organization?.name || '—')} — ${escapeHtml(state.data.user?.name || '')}</div>
           </div>
-          <button
-            type="button"
-            class="um-resp-btn sec"
-            data-refresh
-            ${state.loading || state.busyKey ? 'disabled' : ''}
-          >${state.loading ? 'Chargement...' : 'Actualiser'}</button>
+          <div class="um-ws-badges">
+            ${syncPill}
+            <button type="button" class="um-ws-btn sec" data-refresh ${state.loading || state.busyKey ? 'disabled' : ''}>Actualiser</button>
+          </div>
         </div>
-
-        ${noticeHtml}
-        ${errorHtml}
-
-        <div class="um-resp-tabs">${tabsHtml}</div>
-
-        ${state.loading
-          ? '<div class="um-resp-card"><p>Chargement des données...</p></div>'
-          : bodyHtml}
+        ${state.notice ? `<div class="um-ws-alert ${escapeHtml(state.notice.type)}">${escapeHtml(state.notice.message)}</div>` : ''}
+        ${state.error ? `<div class="um-ws-alert error">${escapeHtml(state.error)}</div>` : ''}
+        <div class="um-ws-tabs">
+          ${tabs.map(([id, label]) => `<button type="button" class="um-ws-tab ${state.tab === id ? 'is-active' : ''}" data-tab="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('')}
+        </div>
+        ${state.loading ? '<div class="um-ws-card"><p>Chargement...</p></div>' : body}
       </div>
     `;
   }
 
-  /* =========================================================================
-     15. ÉVÉNEMENTS
-     ========================================================================= */
-
   function bindEvents(container) {
-    if (!container) return;
-
-    if (container.dataset.umRespBound === '1') {
-      return;
-    }
-
-    container.dataset.umRespBound = '1';
+    if (!container || container.dataset.umWsBound === '1') return;
+    container.dataset.umWsBound = '1';
 
     container.addEventListener('click', (event) => {
       const target = event.target;
-
       if (!target || !target.closest) return;
 
-      const tabButton = target.closest('[data-tab]');
+      const tabBtn = target.closest('[data-tab]');
+      if (tabBtn) { state.tab = tabBtn.dataset.tab; rerender(); return; }
+      if (target.closest('[data-refresh]')) { loadAllData(false); return; }
+      if (target.closest('[data-flush-queue]')) { flushSyncQueue(); return; }
+      if (target.closest('[data-export-csv]')) { exportInboxCsv(); return; }
 
-      if (tabButton) {
-        state.tab = tabButton.dataset.tab;
+      const inspectBtn = target.closest('[data-inspect-item]');
+      if (inspectBtn) {
+        const found = buildUnifiedInbox().find((i) => i.id === inspectBtn.dataset.inspectItem);
+        state.selectedItemDetail = found || null;
         rerender();
         return;
       }
 
-      if (target.closest('[data-refresh]')) {
-        loadAllData(false);
+      const starBtn = target.closest('[data-toggle-star]');
+      if (starBtn) {
+        const id = starBtn.dataset.toggleStar;
+        state.importantIds = state.importantIds.includes(id) ? state.importantIds.filter((x) => x !== id) : [...state.importantIds, id];
+        saveWorkspacePrefs(resolveOrgId());
+        rerender();
         return;
       }
 
-      const archiveButton = target.closest('[data-archive-mission]');
-
-      if (archiveButton) {
-        handleMissionArchive(archiveButton.dataset.archiveMission);
+      const dismissBtn = target.closest('[data-dismiss-inbox]');
+      if (dismissBtn) {
+        const id = dismissBtn.dataset.dismissInbox;
+        if (!state.dismissedInboxIds.includes(id)) state.dismissedInboxIds.push(id);
+        saveWorkspacePrefs(resolveOrgId());
+        rerender();
         return;
       }
 
-      const restoreButton = target.closest('[data-restore-mission]');
-
-      if (restoreButton) {
-        handleMissionRestore(restoreButton.dataset.restoreMission);
+      const readBtn = target.closest('[data-mark-read]');
+      if (readBtn) {
+        const id = readBtn.dataset.markRead;
+        if (!state.readNotificationIds.includes(id)) state.readNotificationIds.push(id);
+        saveWorkspacePrefs(resolveOrgId());
+        rerender();
         return;
       }
 
-      const selectButton = target.closest('[data-select-mission]');
-
-      if (selectButton) {
-        state.selectedMissionId =
-          selectButton.dataset.selectMission;
-
-        notify('Mission sélectionnée.', 'info');
+      if (target.closest('[data-mark-all-read]')) {
+        state.readNotificationIds = state.data.notifications.map((n) => n.id);
+        saveWorkspacePrefs(resolveOrgId());
+        rerender();
         return;
       }
 
-      const downloadButton = target.closest('[data-download]');
+      const openMissionBtn = target.closest('[data-open-mission]');
+      if (openMissionBtn) { state.selectedMissionId = openMissionBtn.dataset.openMission; state.tab = 'missions'; rerender(); return; }
 
-      if (downloadButton) {
-        handleSignedDownload(downloadButton.dataset.download);
+      const selBtn = target.closest('[data-select-mission]');
+      if (selBtn) { state.selectedMissionId = selBtn.dataset.selectMission; notify('Mission sélectionnée.', 'info'); return; }
+
+      const archBtn = target.closest('[data-archive-mission]');
+      if (archBtn) { handleMissionArchive(archBtn.dataset.archiveMission); return; }
+
+      const restBtn = target.closest('[data-restore-mission]');
+      if (restBtn) { handleMissionRestore(restBtn.dataset.restoreMission); return; }
+
+      const unassignBtn = target.closest('[data-unassign]');
+      if (unassignBtn) { handleUnassignMember(unassignBtn.dataset.unassign); return; }
+
+      const delAssignBtn = target.closest('[data-delete-assignment]');
+      if (delAssignBtn) { handleDeleteAssignment(delAssignBtn.dataset.deleteAssignment); return; }
+
+      const dlBtn = target.closest('[data-download]');
+      if (dlBtn) { handleSignedDownload(dlBtn.dataset.download); return; }
+
+      const revBtn = target.closest('[data-review-report]');
+      if (revBtn) { handleReportReview(revBtn.dataset.reviewReport, revBtn.dataset.decision); return; }
+
+      const respToggle = target.closest('[data-resp-toggle]');
+      if (respToggle) { handleResponsibilitySetActive(respToggle.dataset.respToggle, respToggle.dataset.respActive === '1'); return; }
+
+      const wfBtn = target.closest('[data-wf]');
+      if (wfBtn) {
+        const commentInput = container.querySelector('[data-wf-comment]');
+        handleWorkflowProcess(wfBtn.dataset.wf, wfBtn.dataset.wfAct, commentInput ? commentInput.value : '');
         return;
       }
 
-      const deleteAssignmentButton =
-        target.closest('[data-delete-assignment]');
-
-      if (deleteAssignmentButton) {
-        handleDeleteAssignment(
-          deleteAssignmentButton.dataset.deleteAssignment
-        );
-
-        return;
-      }
-
-      const unassignButton = target.closest('[data-unassign]');
-
-      if (unassignButton) {
-        handleUnassignMember(
-          unassignButton.dataset.unassign
-        );
-
-        return;
-      }
-
-      const workflowButton = target.closest('[data-wf]');
-
-      if (workflowButton) {
-        const commentInput =
-          container.querySelector('[data-wf-comment]');
-
-        handleWorkflowProcess(
-          workflowButton.dataset.wf,
-          workflowButton.dataset.wfAct,
-          commentInput ? commentInput.value : ''
-        );
-
-        return;
-      }
-
-      const reviewButton = target.closest('[data-review-report]');
-
-      if (reviewButton) {
-        handleReportReview(
-          reviewButton.dataset.reviewReport,
-          reviewButton.dataset.decision
-        );
-
-        return;
-      }
-
-      const editActivityButton =
-        target.closest('[data-edit-activity]');
-
-      if (editActivityButton) {
-        const activity = state.data.activities.find(
-          (item) =>
-            item.id === editActivityButton.dataset.editActivity
-        );
-
-        if (!activity) return;
-
-        const completion = window.prompt(
-          'Nouveau taux d’avancement (0 à 100) :',
-          String(activity.completion_rate ?? 0)
-        );
-
-        if (completion === null) return;
-
-        const value = Number(completion);
-
-        if (
-          !Number.isFinite(value) ||
-          value < 0 ||
-          value > 100
-        ) {
-          notify(
-            'Le taux doit être compris entre 0 et 100.',
-            'error'
-          );
-
-          return;
-        }
-
-        const status = window.prompt(
-          'Statut : pending, assigned, in_progress, completed, cancelled ou on_hold',
-          activity.status || 'in_progress'
-        );
-
+      const editActBtn = target.closest('[data-edit-activity]');
+      if (editActBtn) {
+        const act = state.data.activities.find((i) => i.id === editActBtn.dataset.editActivity);
+        if (!act) return;
+        const rate = window.prompt('Avancement (0-100) :', String(act.completion_rate ?? 0));
+        if (rate === null) return;
+        const status = window.prompt('Statut (pending, assigned, in_progress, completed, cancelled, on_hold) :', act.status || 'in_progress');
         if (status === null) return;
-
-        const form = document.createElement('form');
-
-        form.innerHTML = `
-          <input name="activity_id" value="${escapeHtml(activity.id)}">
-          <input name="completion_rate" value="${value}">
-          <input name="status" value="${escapeHtml(status)}">
-          <input name="difficulties" value="">
-          <input name="recommendations" value="">
-        `;
-
-        handleActivityUpdate(form);
+        const f = document.createElement('form');
+        f.innerHTML = `<input name="activity_id" value="${escapeHtml(act.id)}"><input name="completion_rate" value="${escapeHtml(rate)}"><input name="status" value="${escapeHtml(status)}">`;
+        handleActivityUpdate(f);
       }
     });
 
     container.addEventListener('input', (event) => {
       const target = event.target;
-
       if (!target || !target.matches) return;
-
-      if (target.matches('[data-filter="search"]')) {
-        const position = target.selectionStart;
-
-        state.search = target.value;
-
-        rerender();
-
-        const newInput = container.querySelector(
-          '[data-filter="search"]'
-        );
-
-        if (newInput) {
-          newInput.focus();
-
-          try {
-            newInput.setSelectionRange(position, position);
-          } catch (_) {}
-        }
-
-        return;
-      }
-
-      if (target.matches('[data-catalog-search]')) {
-        const position = target.selectionStart;
-
-        state.catalogFilter = target.value;
-
-        rerender();
-
-        const newInput = container.querySelector(
-          '[data-catalog-search]'
-        );
-
-        if (newInput) {
-          newInput.focus();
-
-          try {
-            newInput.setSelectionRange(position, position);
-          } catch (_) {}
-        }
-      }
+      const pos = target.selectionStart;
+      if (target.matches('[data-filter="search"]')) { state.search = target.value; rerender(); }
+      else if (target.matches('[data-filter="sender"]')) { state.senderFilter = target.value; rerender(); }
+      else if (target.matches('[data-catalog-search]')) { state.catalogFilter = target.value; rerender(); }
+      else return;
+      const el = container.querySelector(`[data-filter="${target.dataset.filter}"]`) || container.querySelector('[data-catalog-search]');
+      if (el && typeof pos === 'number') { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
     });
 
     container.addEventListener('change', (event) => {
       const target = event.target;
-
       if (!target || !target.matches) return;
-
-      if (target.matches('[data-filter="status"]')) {
-        state.statusFilter = target.value;
-        rerender();
-        return;
-      }
-
-      if (target.matches('[data-mission-status]')) {
-        handleMissionStatus(
-          target.dataset.missionStatus,
-          target.value
-        );
-        return;
-      }
-
-      if (target.matches('[data-action-status]')) {
-        const form = document.createElement('form');
-
-        form.innerHTML = `
-          <input
-            name="action_item_id"
-            value="${escapeHtml(target.dataset.actionStatus)}"
-          >
-          <input
-            name="status"
-            value="${escapeHtml(target.value)}"
-          >
-        `;
-
-        handleActionItemUpdate(form);
-      }
+      if (target.matches('[data-scope-all]')) { state.scopeAllMissions = target.checked; rerender(); return; }
+      if (target.matches('[data-filter="type"]')) { state.typeFilter = target.value; rerender(); return; }
+      if (target.matches('[data-filter="project"]')) { state.projectFilter = target.value; rerender(); return; }
+      if (target.matches('[data-filter="date"]')) { state.dateFilter = target.value; rerender(); return; }
+      if (target.matches('[data-mission-status]')) { handleMissionStatus(target.dataset.missionStatus, target.value); return; }
+      if (target.matches('[data-action-status]')) { handleActionItemUpdate(target.dataset.actionStatus, target.value); }
     });
 
     container.addEventListener('submit', (event) => {
       const form = event.target.closest('form[data-form]');
-
       if (!form) return;
-
       event.preventDefault();
-
-      if (state.busyKey) {
-        notify(
-          'Une opération est déjà en cours.',
-          'info'
-        );
-
-        return;
-      }
-
-      const type = form.dataset.form;
-
-      switch (type) {
-        case 'mission_create':
-          handleMissionCreate(form);
-          break;
-
-        case 'mission_assign':
-          handleAssignMember(form);
-          break;
-
-        case 'activity_create':
-          handleActivityCreate(form);
-          break;
-
-        case 'report_save':
-          handleReportSave(form);
-          break;
-
-        case 'action_create':
-          handleActionItemCreate(form);
-          break;
-
-        case 'document_upload':
-          handleDocumentUpload(form);
-          break;
-
-        default:
-          console.warn(
-            '[responsabilites] Formulaire non reconnu :',
-            type
-          );
+      if (state.busyKey) return notify('Une opération est déjà en cours.', 'info');
+      switch (form.dataset.form) {
+        case 'mission_create': handleMissionCreate(form); break;
+        case 'mission_assign': handleAssignMember(form); break;
+        case 'activity_create': handleActivityCreate(form); break;
+        case 'report_save': handleReportSave(form); break;
+        case 'document_upload': handleDocumentUpload(form); break;
+        case 'workflow_create': handleWorkflowCreate(form); break;
+        case 'resp_assign': handleResponsibilityAssign(form); break;
       }
     });
   }
 
-  /* =========================================================================
-     16. CHANGEMENT D'ORGANISATION
-     ========================================================================= */
-
-  function bindOrganizationListener() {
-    if (organizationListenerBound) return;
-
-    organizationListenerBound = true;
-
-    window.addEventListener(
-      'um:organizationChanged',
-      () => {
+  function bindGlobalListeners() {
+    if (!organizationListenerBound) {
+      organizationListenerBound = true;
+      window.addEventListener('um:organizationChanged', () => {
         orgEpoch++;
         currentRenderToken++;
-
         clearOrganizationData();
-
         state.busyKey = null;
         state.error = null;
-
-        state.notice = {
-          message:
-            'Organisation modifiée. Chargement des données...',
-          type: 'info'
-        };
-
         state.loading = true;
-
         rerender();
-
         loadAllData(false);
-      }
-    );
+      });
+    }
+    if (!onlineListenerBound) {
+      onlineListenerBound = true;
+      window.addEventListener('online', () => {
+        flushSyncQueue();
+        loadAllData(true);
+      });
+    }
   }
-
-  /* =========================================================================
-     17. INITIALISATION ET ENREGISTREMENT DU MODULE
-     ========================================================================= */
 
   function rerender() {
     if (!rootContainer) return;
-
     rootContainer.innerHTML = renderHtml();
   }
 
   async function render(container) {
     rootContainer = container;
-
     if (!rootContainer) return;
-
     bindEvents(rootContainer);
-    bindOrganizationListener();
-
-    const context = getOrganizationContext();
-    const organization = resolveOrganization();
-    const resolvedOrgId = resolveOrgId();
-
+    bindGlobalListeners();
+    const org = resolveOrganization();
+    const orgId = resolveOrgId();
     state.data.user = resolveUser();
-
-    state.data.organization =
-      organization ||
-      context.organization ||
-      null;
-
-    state.data.orgId =
-      isValidUuid(resolvedOrgId)
-        ? resolvedOrgId
-        : null;
-
+    state.data.organization = org || null;
+    state.data.orgId = isValidUuid(orgId) ? orgId : null;
+    if (state.data.orgId) loadWorkspacePrefs(state.data.orgId);
     rootContainer.innerHTML = renderHtml();
-
     await loadAllData(false);
   }
 
   window.UM = window.UM || {};
   window.UM.pages = window.UM.pages || {};
-
-  window.UM.pages.responsabilites = {
-    title: 'Responsabilités et missions',
-    version: MODULE_VERSION,
-    render
-  };
-
-  window.UM.responsibilityCatalog =
-    RESPONSIBILITIES_CATALOG.map((item) => ({
-      ...item
-    }));
-
-  console.info(
-    `U-MEAL PRO : module Responsabilités v${MODULE_VERSION} chargé.`
-  );
-
+  window.UM.pages.responsabilites = { title: 'Responsabilités et missions', version: MODULE_VERSION, render };
+  window.UM.responsibilityCatalog = RESPONSIBILITIES_CATALOG.map((item) => ({ ...item }));
 })();
