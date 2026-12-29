@@ -1,20 +1,22 @@
 
-
 /* ============================================================
    U-MEAL PRO
    MODULE COMPLET DE GESTION DES PROJETS
-   Version 2.2.1
+   Version 2.2.2
 
-   EVOLUTIONS
-   - Gestion multi-bailleurs par projet
-   - Référentiel des bailleurs par organisation
-   - Plusieurs financements par projet
-   - Montant, devise, référence et période par financement
+   CORRECTIONS V2.2.2
+   - Isolation organisationnelle renforcée
+   - Protection contre les chargements asynchrones obsolètes
+   - Vérification de l'organisation après chaque opération sensible
+   - Vérification de l'appartenance des données au cache
+   - Protection contre les suppressions accidentelles de financements
+   - Confirmation avant suppression de bailleurs associés
+   - Vérification des résultats des modifications et archivages
+   - Protection contre les doubles soumissions
    - Conservation des anciens champs donor et funding_reference
-   - Protection contre les suppressions accidentelles
-   - Isolation des données par organisation
+   - Conservation du référentiel multi-bailleurs
    - Export CSV enrichi
-   - Cache local pour consultation hors connexion
+   - Consultation hors connexion
 
    TABLES
    public.projects
@@ -39,7 +41,7 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '2.2.1';
+  const VERSION = '2.2.2';
   const TABLE = 'projects';
   const DONORS_TABLE = 'donors';
   const FUNDINGS_TABLE = 'project_donors';
@@ -126,6 +128,7 @@
   };
 
   let currentContainer = null;
+  let renderSequence = 0;
 
   /* ============================================================
      1. OUTILS GENERAUX
@@ -144,7 +147,10 @@
           Object.assign(node.dataset, value);
         } else if (key === 'style' && typeof value === 'object') {
           Object.assign(node.style, value);
-        } else if (key.startsWith('on') && typeof value === 'function') {
+        } else if (
+          key.startsWith('on') &&
+          typeof value === 'function'
+        ) {
           node.addEventListener(key.slice(2), value);
         } else if (key in node && key !== 'list') {
           try {
@@ -159,12 +165,20 @@
     }
 
     children.flat(Infinity).forEach(child => {
-      if (child === null || child === undefined || child === false) return;
+      if (
+        child === null ||
+        child === undefined ||
+        child === false
+      ) {
+        return;
+      }
 
       if (child instanceof Node) {
         node.appendChild(child);
       } else {
-        node.appendChild(document.createTextNode(String(child)));
+        node.appendChild(
+          document.createTextNode(String(child))
+        );
       }
     });
 
@@ -201,9 +215,22 @@
 
   function getOrganizationId() {
     const organization = getOrganization();
+
     return organization && organization.id
-      ? organization.id
+      ? String(organization.id)
       : null;
+  }
+
+  function assertOrganization(expectedId) {
+    const currentId = getOrganizationId();
+
+    if (!expectedId || !currentId || currentId !== String(expectedId)) {
+      throw new Error(
+        'L’organisation active a changé. Opération interrompue pour protéger les données.'
+      );
+    }
+
+    return currentId;
   }
 
   function escapeCSV(value) {
@@ -225,7 +252,11 @@
   }
 
   function formatMoney(amount, currency = 'XAF') {
-    if (amount === null || amount === undefined || amount === '') {
+    if (
+      amount === null ||
+      amount === undefined ||
+      amount === ''
+    ) {
       return 'Non renseigné';
     }
 
@@ -244,6 +275,7 @@
 
   function statusLabel(status) {
     const item = STATUSES.find(item => item.value === status);
+
     return item ? item.label : status || 'Non défini';
   }
 
@@ -260,13 +292,19 @@
   }
 
   function safeText(value) {
-    return value === null || value === undefined || value === ''
+    return value === null ||
+      value === undefined ||
+      value === ''
       ? 'Non renseigné'
       : String(value);
   }
 
-  function cacheKey() {
-    return CACHE_PREFIX + getOrganizationId();
+  function cacheKey(orgId = getOrganizationId()) {
+    if (!orgId) {
+      throw new Error('Organisation introuvable pour le cache.');
+    }
+
+    return CACHE_PREFIX + orgId;
   }
 
   function getProjectFundings(projectId) {
@@ -293,6 +331,29 @@
     }
 
     return project.donor || '—';
+  }
+
+  function resetOrganizationData(orgId) {
+    state.projects = [];
+    state.donors = [];
+    state.fundings = [];
+    state.donorsLoaded = false;
+    state.fundingsLoaded = false;
+    state.loadedOrganizationId = orgId;
+    state.organization = getOrganization();
+    state.canManage = false;
+  }
+
+  function ensureOrganizationState(orgId) {
+    assertOrganization(orgId);
+
+    if (state.loadedOrganizationId !== orgId) {
+      resetOrganizationData(orgId);
+    }
+  }
+
+  function isValidDateRange(start, end) {
+    return !start || !end || end >= start;
   }
 
   /* ============================================================
@@ -565,20 +626,31 @@
      3. PERMISSIONS
      ============================================================ */
 
-  async function checkPermissions() {
-    if (typeof UM.isSuper === 'function' && UM.isSuper()) {
+  async function checkPermissions(expectedOrgId) {
+    const orgId = expectedOrgId || getOrganizationId();
+
+    assertOrganization(orgId);
+
+    if (
+      typeof UM.isSuper === 'function' &&
+      UM.isSuper()
+    ) {
+      assertOrganization(orgId);
       return true;
     }
 
     const client = getSupabase();
-    const orgId = getOrganizationId();
-
-    if (!orgId) return false;
 
     const { data: authData, error: authError } =
       await client.auth.getUser();
 
-    if (authError || !authData || !authData.user) {
+    assertOrganization(orgId);
+
+    if (
+      authError ||
+      !authData ||
+      !authData.user
+    ) {
       return false;
     }
 
@@ -589,8 +661,14 @@
       .eq('user_id', authData.user.id)
       .maybeSingle();
 
+    assertOrganization(orgId);
+
     if (error) {
-      console.warn('[U-MEAL PRO] Vérification des droits :', error.message);
+      console.warn(
+        '[U-MEAL PRO] Vérification des droits :',
+        error.message
+      );
+
       return false;
     }
 
@@ -615,34 +693,70 @@
     return normalized;
   }
 
+  function filterOrganizationRows(rows, orgId) {
+    return (rows || []).filter(
+      row => String(row.organization_id) === String(orgId)
+    );
+  }
+
   /* ============================================================
      5. CACHE LOCAL
      ============================================================ */
 
-  function saveCache(projects) {
+  function saveCache(projects, orgId = getOrganizationId()) {
+    assertOrganization(orgId);
+
+    const safeProjects = filterOrganizationRows(
+      projects,
+      orgId
+    );
+
     try {
       localStorage.setItem(
-        cacheKey(),
+        cacheKey(orgId),
         JSON.stringify({
+          organization_id: orgId,
           saved_at: new Date().toISOString(),
-          projects
+          projects: safeProjects
         })
       );
     } catch (error) {
-      console.warn('[U-MEAL PRO] Cache local indisponible.', error);
+      console.warn(
+        '[U-MEAL PRO] Cache local indisponible.',
+        error
+      );
     }
   }
 
-  function readCache() {
+  function readCache(orgId = getOrganizationId()) {
+    if (!orgId) return null;
+
     try {
-      const raw = localStorage.getItem(cacheKey());
+      const raw = localStorage.getItem(cacheKey(orgId));
+
       if (!raw) return null;
 
       const parsed = JSON.parse(raw);
 
-      return Array.isArray(parsed.projects)
-        ? parsed.projects
-        : null;
+      if (
+        !parsed ||
+        String(parsed.organization_id) !== String(orgId) ||
+        !Array.isArray(parsed.projects)
+      ) {
+        return null;
+      }
+
+      const projects = filterOrganizationRows(
+        parsed.projects,
+        orgId
+      );
+
+      if (projects.length !== parsed.projects.length) {
+        return null;
+      }
+
+      return projects.map(normalizeProject);
+
     } catch (_) {
       return null;
     }
@@ -661,33 +775,26 @@
       );
     }
 
-    // Ne jamais conserver les bailleurs d'une autre organisation.
-    if (state.loadedOrganizationId !== orgId) {
-      state.projects = [];
-      state.donors = [];
-      state.fundings = [];
-      state.donorsLoaded = false;
-      state.fundingsLoaded = false;
-      state.loadedOrganizationId = orgId;
-    }
-
-    state.organization = getOrganization();
+    ensureOrganizationState(orgId);
 
     if (!navigator.onLine) {
-      const cached = readCache();
+      const cached = readCache(orgId);
+
+      assertOrganization(orgId);
 
       if (cached) {
-        state.projects = cached.map(normalizeProject);
+        state.projects = cached;
         state.donors = [];
         state.fundings = [];
         state.donorsLoaded = false;
         state.fundingsLoaded = false;
         state.online = false;
+
         return state.projects;
       }
 
       throw new Error(
-        'Aucune connexion Internet et aucun cache de projets disponible.'
+        'Aucune connexion Internet et aucun cache de projets disponible pour cette organisation.'
       );
     }
 
@@ -699,50 +806,80 @@
       .eq('organization_id', orgId)
       .order('created_at', { ascending: false });
 
+    assertOrganization(orgId);
+
     if (error) {
-      const cached = readCache();
+      const cached = readCache(orgId);
+
+      assertOrganization(orgId);
 
       if (cached) {
-        state.projects = cached.map(normalizeProject);
+        state.projects = cached;
         state.donors = [];
         state.fundings = [];
         state.donorsLoaded = false;
         state.fundingsLoaded = false;
         state.online = false;
+
         return state.projects;
       }
 
       throw error;
     }
 
-    state.projects = (data || []).map(normalizeProject);
+    const safeProjects = filterOrganizationRows(
+      data,
+      orgId
+    );
+
+    if (safeProjects.length !== (data || []).length) {
+      throw new Error(
+        'Certaines données reçues ne correspondent pas à l’organisation active.'
+      );
+    }
+
+    state.projects = safeProjects.map(normalizeProject);
     state.online = true;
 
-    saveCache(state.projects);
+    saveCache(state.projects, orgId);
 
-    // Les données complémentaires ne bloquent pas la consultation.
-    try {
-      await loadDonors();
-    } catch (error) {
-      console.warn('[U-MEAL PRO] Bailleurs indisponibles :', error.message);
-    }
+    assertOrganization(orgId);
 
     try {
-      await loadFundings();
+      await loadDonors(orgId);
     } catch (error) {
-      console.warn('[U-MEAL PRO] Financements indisponibles :', error.message);
+      assertOrganization(orgId);
+
+      console.warn(
+        '[U-MEAL PRO] Bailleurs indisponibles :',
+        error.message
+      );
     }
+
+    assertOrganization(orgId);
+
+    try {
+      await loadFundings(orgId);
+    } catch (error) {
+      assertOrganization(orgId);
+
+      console.warn(
+        '[U-MEAL PRO] Financements indisponibles :',
+        error.message
+      );
+    }
+
+    assertOrganization(orgId);
 
     return state.projects;
   }
 
-  async function loadDonors() {
-    const client = getSupabase();
-    const orgId = getOrganizationId();
+  async function loadDonors(expectedOrgId) {
+    const orgId = expectedOrgId || getOrganizationId();
 
-    if (!orgId) {
-      throw new Error('Organisation introuvable.');
-    }
+    assertOrganization(orgId);
+
+    const client = getSupabase();
 
     const { data, error } = await client
       .from(DONORS_TABLE)
@@ -750,36 +887,61 @@
       .eq('organization_id', orgId)
       .order('name', { ascending: true });
 
+    assertOrganization(orgId);
+
     if (error) {
       state.donorsLoaded = false;
       throw error;
     }
 
-    state.donors = data || [];
+    const safeDonors = filterOrganizationRows(
+      data,
+      orgId
+    );
+
+    if (safeDonors.length !== (data || []).length) {
+      throw new Error(
+        'Données de bailleurs provenant d’une organisation incorrecte.'
+      );
+    }
+
+    state.donors = safeDonors;
     state.donorsLoaded = true;
 
     return state.donors;
   }
 
-  async function loadFundings() {
-    const client = getSupabase();
-    const orgId = getOrganizationId();
+  async function loadFundings(expectedOrgId) {
+    const orgId = expectedOrgId || getOrganizationId();
 
-    if (!orgId) {
-      throw new Error('Organisation introuvable.');
-    }
+    assertOrganization(orgId);
+
+    const client = getSupabase();
 
     const { data, error } = await client
       .from(FUNDINGS_TABLE)
       .select('*')
       .eq('organization_id', orgId);
 
+    assertOrganization(orgId);
+
     if (error) {
       state.fundingsLoaded = false;
       throw error;
     }
 
-    state.fundings = data || [];
+    const safeFundings = filterOrganizationRows(
+      data,
+      orgId
+    );
+
+    if (safeFundings.length !== (data || []).length) {
+      throw new Error(
+        'Données de financement provenant d’une organisation incorrecte.'
+      );
+    }
+
+    state.fundings = safeFundings;
     state.fundingsLoaded = true;
 
     return state.fundings;
@@ -815,6 +977,7 @@
         required: Boolean(options.required),
         rows: options.rows || 3
       });
+
     } else if (options.type === 'select') {
       input = h('select', {
         id: 'up-' + name,
@@ -828,11 +991,19 @@
       );
 
       (options.options || []).forEach(option => {
-        const value = typeof option === 'string' ? option : option.value;
-        const text = typeof option === 'string' ? option : option.label;
+        const value = typeof option === 'string'
+          ? option
+          : option.value;
 
-        input.appendChild(h('option', { value }, text));
+        const text = typeof option === 'string'
+          ? option
+          : option.label;
+
+        input.appendChild(
+          h('option', { value }, text)
+        );
       });
+
     } else {
       input = h('input', {
         id: 'up-' + name,
@@ -841,12 +1012,15 @@
         className: 'up-input',
         required: Boolean(options.required),
         step: options.step || undefined,
-        min: options.min || undefined,
+        min: options.min !== undefined
+          ? options.min
+          : undefined,
         placeholder: options.placeholder || ''
       });
     }
 
     wrapper.appendChild(input);
+
     return wrapper;
   }
 
@@ -861,12 +1035,26 @@
       throw new Error('Le nom du bailleur est obligatoire.');
     }
 
-    if (!state.donorsLoaded) {
-      await loadDonors();
+    const orgId = getOrganizationId();
+
+    assertOrganization(orgId);
+
+    if (!navigator.onLine) {
+      throw new Error(
+        'Une connexion Internet est nécessaire pour créer un bailleur.'
+      );
     }
 
+    if (!state.donorsLoaded) {
+      await loadDonors(orgId);
+    }
+
+    assertOrganization(orgId);
+
     const existing = state.donors.find(
-      donor => donor.name.trim().toLowerCase() === cleanName.toLowerCase()
+      donor =>
+        donor.name.trim().toLowerCase() ===
+        cleanName.toLowerCase()
     );
 
     if (existing) return existing;
@@ -876,6 +1064,8 @@
     const { data: authData, error: authError } =
       await client.auth.getUser();
 
+    assertOrganization(orgId);
+
     if (authError) throw authError;
 
     if (!authData || !authData.user) {
@@ -883,7 +1073,7 @@
     }
 
     const payload = {
-      organization_id: getOrganizationId(),
+      organization_id: orgId,
       name: cleanName,
       created_by: authData.user.id,
       status: 'active'
@@ -895,10 +1085,24 @@
       .select('*')
       .single();
 
+    assertOrganization(orgId);
+
     if (error) throw error;
 
+    if (
+      !data ||
+      String(data.organization_id) !== String(orgId)
+    ) {
+      throw new Error(
+        'Le bailleur créé ne correspond pas à l’organisation active.'
+      );
+    }
+
     state.donors.push(data);
-    state.donors.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+
+    state.donors.sort(
+      (a, b) => a.name.localeCompare(b.name, 'fr')
+    );
 
     return data;
   }
@@ -917,7 +1121,11 @@
     });
 
     header.appendChild(
-      h('span', { className: 'up-funding-title' }, 'Bailleur et financement')
+      h(
+        'span',
+        { className: 'up-funding-title' },
+        'Bailleur et financement'
+      )
     );
 
     const remove = h('button', {
@@ -932,8 +1140,13 @@
       className: 'up-funding-grid'
     });
 
-    const donorField = h('div', { className: 'up-field' });
-    donorField.appendChild(h('label', null, 'Bailleur de fonds'));
+    const donorField = h('div', {
+      className: 'up-field'
+    });
+
+    donorField.appendChild(
+      h('label', null, 'Bailleur de fonds')
+    );
 
     const donorSelect = h('select', {
       className: 'up-select',
@@ -954,8 +1167,13 @@
     donorField.appendChild(donorSelect);
     grid.appendChild(donorField);
 
-    const amountField = h('div', { className: 'up-field' });
-    amountField.appendChild(h('label', null, 'Montant du financement'));
+    const amountField = h('div', {
+      className: 'up-field'
+    });
+
+    amountField.appendChild(
+      h('label', null, 'Montant du financement')
+    );
 
     const amount = h('input', {
       type: 'number',
@@ -969,8 +1187,13 @@
     amountField.appendChild(amount);
     grid.appendChild(amountField);
 
-    const currencyField = h('div', { className: 'up-field' });
-    currencyField.appendChild(h('label', null, 'Devise'));
+    const currencyField = h('div', {
+      className: 'up-field'
+    });
+
+    currencyField.appendChild(
+      h('label', null, 'Devise')
+    );
 
     const currency = h('select', {
       className: 'up-select',
@@ -978,14 +1201,21 @@
     });
 
     CURRENCIES.forEach(code => {
-      currency.appendChild(h('option', { value: code }, code));
+      currency.appendChild(
+        h('option', { value: code }, code)
+      );
     });
 
     currencyField.appendChild(currency);
     grid.appendChild(currencyField);
 
-    const referenceField = h('div', { className: 'up-field' });
-    referenceField.appendChild(h('label', null, 'Référence de financement'));
+    const referenceField = h('div', {
+      className: 'up-field'
+    });
+
+    referenceField.appendChild(
+      h('label', null, 'Référence de financement')
+    );
 
     const reference = h('input', {
       type: 'text',
@@ -997,8 +1227,13 @@
     referenceField.appendChild(reference);
     grid.appendChild(referenceField);
 
-    const startField = h('div', { className: 'up-field' });
-    startField.appendChild(h('label', null, 'Début du financement'));
+    const startField = h('div', {
+      className: 'up-field'
+    });
+
+    startField.appendChild(
+      h('label', null, 'Début du financement')
+    );
 
     const start = h('input', {
       type: 'date',
@@ -1009,8 +1244,13 @@
     startField.appendChild(start);
     grid.appendChild(startField);
 
-    const endField = h('div', { className: 'up-field' });
-    endField.appendChild(h('label', null, 'Fin du financement'));
+    const endField = h('div', {
+      className: 'up-field'
+    });
+
+    endField.appendChild(
+      h('label', null, 'Fin du financement')
+    );
 
     const end = h('input', {
       type: 'date',
@@ -1021,8 +1261,13 @@
     endField.appendChild(end);
     grid.appendChild(endField);
 
-    const notesField = h('div', { className: 'up-field' });
-    notesField.appendChild(h('label', null, 'Notes sur le financement'));
+    const notesField = h('div', {
+      className: 'up-field'
+    });
+
+    notesField.appendChild(
+      h('label', null, 'Notes sur le financement')
+    );
 
     const notes = h('textarea', {
       className: 'up-textarea',
@@ -1051,7 +1296,20 @@
       currency.value = 'XAF';
     }
 
-    remove.addEventListener('click', () => box.remove());
+    remove.addEventListener('click', () => {
+      const fundingId = box.dataset.fundingId;
+
+      if (fundingId) {
+        const confirmed = confirm(
+          'Retirer ce financement de la liste ?\n\n' +
+          'La suppression sera appliquée dans la base de données uniquement après confirmation de l’enregistrement du projet.'
+        );
+
+        if (!confirmed) return;
+      }
+
+      box.remove();
+    });
 
     return box;
   }
@@ -1061,7 +1319,10 @@
       container.querySelectorAll('.up-funding-box')
     ).map(box => {
       const value = role => {
-        const input = box.querySelector('[data-role="' + role + '"]');
+        const input = box.querySelector(
+          '[data-role="' + role + '"]'
+        );
+
         return input ? input.value.trim() : '';
       };
 
@@ -1092,6 +1353,24 @@
         );
       }
 
+      if (
+        row.funding_amount !== null &&
+        (
+          !Number.isFinite(row.funding_amount) ||
+          row.funding_amount < 0
+        )
+      ) {
+        throw new Error(
+          'Un montant de financement est invalide.'
+        );
+      }
+
+      if (!isValidDateRange(row.start_date, row.end_date)) {
+        throw new Error(
+          'La fin d’un financement ne peut pas précéder son début.'
+        );
+      }
+
       return row;
     });
   }
@@ -1100,17 +1379,27 @@
      10. SYNCHRONISATION DES FINANCEMENTS
      ============================================================ */
 
-  async function saveProjectFundings(projectId, rows) {
-    const client = getSupabase();
-    const orgId = getOrganizationId();
+  async function saveProjectFundings(
+    projectId,
+    rows,
+    expectedOrgId
+  ) {
+    const orgId = expectedOrgId || getOrganizationId();
+
+    assertOrganization(orgId);
 
     if (!projectId || !orgId) {
-      throw new Error('Projet ou organisation introuvable.');
+      throw new Error(
+        'Projet ou organisation introuvable.'
+      );
     }
 
-    // Sécurité : aucune suppression si la lecture des financements
-    // existants n'a pas abouti.
-    await loadFundings();
+    const client = getSupabase();
+
+    // Lecture obligatoire avant toute opération de suppression.
+    await loadFundings(orgId);
+
+    assertOrganization(orgId);
 
     const validRows = rows.filter(row => row.donor_id);
 
@@ -1125,29 +1414,39 @@
 
       seenDonors.add(row.donor_id);
 
-      if (
-        row.funding_amount !== null &&
-        (!Number.isFinite(row.funding_amount) || row.funding_amount < 0)
-      ) {
-        throw new Error('Un montant de financement est invalide.');
-      }
+      const donorExists = state.donors.some(
+        donor =>
+          donor.id === row.donor_id &&
+          String(donor.organization_id) === String(orgId)
+      );
 
-      if (
-        row.start_date &&
-        row.end_date &&
-        row.end_date < row.start_date
-      ) {
+      if (!donorExists) {
         throw new Error(
-          'La fin d’un financement ne peut pas précéder son début.'
+          'Un bailleur sélectionné est introuvable dans cette organisation.'
         );
       }
     }
 
     const previous = getProjectFundings(projectId);
+
+    // Contrôle de toutes les associations existantes.
+    if (
+      previous.some(item =>
+        item.project_id !== projectId ||
+        String(item.organization_id) !== String(orgId)
+      )
+    ) {
+      throw new Error(
+        'Une association de financement ne correspond pas au projet actif.'
+      );
+    }
+
     const retainedIds = [];
 
     const { data: authData, error: authError } =
       await client.auth.getUser();
+
+    assertOrganization(orgId);
 
     if (authError) throw authError;
 
@@ -1156,6 +1455,8 @@
       : null;
 
     for (const row of validRows) {
+      assertOrganization(orgId);
+
       const payload = {
         organization_id: orgId,
         project_id: projectId,
@@ -1169,28 +1470,41 @@
       };
 
       if (row.id) {
-        const old = previous.find(item => item.id === row.id);
+        const old = previous.find(
+          item => item.id === row.id
+        );
 
         if (
           !old ||
           old.project_id !== projectId ||
-          old.organization_id !== orgId
+          String(old.organization_id) !== String(orgId)
         ) {
           throw new Error(
             'Un financement existant est introuvable. Rechargez le module.'
           );
         }
 
-        const { error } = await client
+        const { data, error } = await client
           .from(FUNDINGS_TABLE)
           .update(payload)
           .eq('id', row.id)
           .eq('organization_id', orgId)
-          .eq('project_id', projectId);
+          .eq('project_id', projectId)
+          .select('id')
+          .maybeSingle();
+
+        assertOrganization(orgId);
 
         if (error) throw error;
 
+        if (!data || data.id !== row.id) {
+          throw new Error(
+            'La modification du financement n’a pas été confirmée.'
+          );
+        }
+
         retainedIds.push(row.id);
+
       } else {
         payload.created_by = userId;
 
@@ -1200,28 +1514,73 @@
           .select('id')
           .single();
 
+        assertOrganization(orgId);
+
         if (error) throw error;
+
+        if (!data || !data.id) {
+          throw new Error(
+            'La création du financement n’a pas été confirmée.'
+          );
+        }
 
         retainedIds.push(data.id);
       }
     }
 
-    const removedIds = previous
-      .filter(item => !retainedIds.includes(item.id))
-      .map(item => item.id);
+    assertOrganization(orgId);
 
-    if (removedIds.length) {
-      const { error } = await client
+    const removed = previous.filter(
+      item => !retainedIds.includes(item.id)
+    );
+
+    if (removed.length) {
+      const confirmed = confirm(
+        'Vous allez supprimer ' + removed.length +
+        ' association(s) de financement de ce projet.\n\n' +
+        'Cette opération est définitive dans la base de données.\n\n' +
+        'Confirmez-vous la suppression ?'
+      );
+
+      if (!confirmed) {
+        throw new Error(
+          'Suppression des financements annulée. Aucun financement existant n’a été supprimé.'
+        );
+      }
+
+      assertOrganization(orgId);
+
+      const removedIds = removed.map(item => item.id);
+
+      const { data, error } = await client
         .from(FUNDINGS_TABLE)
         .delete()
         .eq('organization_id', orgId)
         .eq('project_id', projectId)
-        .in('id', removedIds);
+        .in('id', removedIds)
+        .select('id');
+
+      assertOrganization(orgId);
 
       if (error) throw error;
+
+      const deletedIds = (data || []).map(item => item.id);
+
+      if (
+        deletedIds.length !== removedIds.length ||
+        removedIds.some(id => !deletedIds.includes(id))
+      ) {
+        throw new Error(
+          'La suppression des financements n’a pas été entièrement confirmée.'
+        );
+      }
     }
 
-    await loadFundings();
+    await loadFundings(orgId);
+
+    assertOrganization(orgId);
+
+    return true;
   }
 
   /* ============================================================
@@ -1230,7 +1589,10 @@
 
   async function openProjectForm(project = null) {
     if (!state.canManage) {
-      notify('Vous ne disposez pas des droits nécessaires.', 'warning');
+      notify(
+        'Vous ne disposez pas des droits nécessaires.',
+        'warning'
+      );
       return;
     }
 
@@ -1242,31 +1604,66 @@
       return;
     }
 
+    const orgId = getOrganizationId();
+
+    assertOrganization(orgId);
+
     const editing = Boolean(project);
 
     try {
-      await loadDonors();
+      await loadDonors(orgId);
+
+      assertOrganization(orgId);
 
       if (editing) {
-        // Obligatoire avant toute modification des financements.
-        await loadFundings();
+        await loadFundings(orgId);
+
+        assertOrganization(orgId);
+
+        const currentProject = state.projects.find(
+          item =>
+            item.id === project.id &&
+            String(item.organization_id) === String(orgId)
+        );
+
+        if (!currentProject) {
+          throw new Error(
+            'Ce projet n’appartient plus à l’organisation active.'
+          );
+        }
       }
+
     } catch (error) {
       notify(
-        error.message || 'Impossible de charger les bailleurs et financements.',
+        error.message ||
+          'Impossible de charger les bailleurs et financements.',
         'error'
       );
+
       return;
     }
 
-    const overlay = h('div', { className: 'up-overlay' });
-    const modal = h('div', { className: 'up-modal' });
+    const overlay = h('div', {
+      className: 'up-overlay'
+    });
+
+    const modal = h('div', {
+      className: 'up-modal'
+    });
 
     modal.appendChild(
-      h('h3', null, editing ? 'Modifier le projet' : 'Créer un nouveau projet')
+      h(
+        'h3',
+        null,
+        editing
+          ? 'Modifier le projet'
+          : 'Créer un nouveau projet'
+      )
     );
 
-    const form = h('form', { className: 'up-form-grid' });
+    const form = h('form', {
+      className: 'up-form-grid'
+    });
 
     const section = title => h(
       'div',
@@ -1289,9 +1686,13 @@
         options: SECTORS
       }),
 
-      field('Date de début', 'start_date', { type: 'date' }),
+      field('Date de début', 'start_date', {
+        type: 'date'
+      }),
 
-      field('Date de fin', 'end_date', { type: 'date' }),
+      field('Date de fin', 'end_date', {
+        type: 'date'
+      }),
 
       field('Statut', 'status', {
         type: 'select',
@@ -1349,9 +1750,13 @@
       })
     ];
 
-    controls.forEach(control => form.appendChild(control));
+    controls.forEach(control => {
+      form.appendChild(control);
+    });
 
-    form.appendChild(section('Bailleurs et financements'));
+    form.appendChild(
+      section('Bailleurs et financements')
+    );
 
     const fundingContainer = h('div', {
       className: 'up-field full'
@@ -1373,22 +1778,26 @@
 
     if (existingFundings.length) {
       existingFundings.forEach(item => {
-        fundingRows.appendChild(createFundingRow(item));
+        fundingRows.appendChild(
+          createFundingRow(item)
+        );
       });
+
     } else if (editing && project.donor) {
-      // Compatibilité historique : ne pas convertir automatiquement
-      // un ancien texte en association sans bailleur vérifié.
       const legacyDonor = state.donors.find(
-        item => item.name.trim().toLowerCase() ===
+        item =>
+          item.name.trim().toLowerCase() ===
           project.donor.trim().toLowerCase()
       );
 
       if (legacyDonor) {
-        fundingRows.appendChild(createFundingRow({
-          donor_id: legacyDonor.id,
-          funding_reference: project.funding_reference,
-          currency: project.currency || 'XAF'
-        }));
+        fundingRows.appendChild(
+          createFundingRow({
+            donor_id: legacyDonor.id,
+            funding_reference: project.funding_reference,
+            currency: project.currency || 'XAF'
+          })
+        );
       }
     }
 
@@ -1413,34 +1822,47 @@
       className: 'up-btn up-brown'
     }, '+ Créer un bailleur');
 
-    fundingActions.append(addFunding, addNewDonor);
-    fundingContainer.appendChild(fundingActions);
+    fundingActions.append(
+      addFunding,
+      addNewDonor
+    );
 
+    fundingContainer.appendChild(fundingActions);
     form.appendChild(fundingContainer);
 
     addFunding.addEventListener('click', () => {
-      fundingRows.appendChild(createFundingRow());
+      fundingRows.appendChild(
+        createFundingRow()
+      );
     });
 
     addNewDonor.addEventListener('click', async () => {
-      const name = prompt('Nom du nouveau bailleur de fonds :');
+      const name = prompt(
+        'Nom du nouveau bailleur de fonds :'
+      );
 
       if (!name || !name.trim()) return;
 
       try {
+        assertOrganization(orgId);
+
         const donor = await createDonor(name);
 
-        const row = createFundingRow({
-          donor_id: donor.id,
-          currency: 'XAF'
-        });
+        assertOrganization(orgId);
 
-        fundingRows.appendChild(row);
+        fundingRows.appendChild(
+          createFundingRow({
+            donor_id: donor.id,
+            currency: 'XAF'
+          })
+        );
 
         notify('Bailleur ajouté au référentiel.');
+
       } catch (error) {
         notify(
-          error.message || 'Impossible de créer le bailleur.',
+          error.message ||
+            'Impossible de créer le bailleur.',
           'error'
         );
       }
@@ -1458,7 +1880,11 @@
     const save = h('button', {
       type: 'submit',
       className: 'up-btn up-primary'
-    }, editing ? 'Enregistrer les modifications' : 'Créer le projet');
+    },
+      editing
+        ? 'Enregistrer les modifications'
+        : 'Créer le projet'
+    );
 
     actions.append(cancel, save);
     form.appendChild(actions);
@@ -1479,10 +1905,13 @@
           input.value = project[name];
         }
       });
+
     } else {
       form.elements.namedItem('status').value = 'draft';
       form.elements.namedItem('currency').value = 'XAF';
     }
+
+    let submitting = false;
 
     function close() {
       overlay.remove();
@@ -1491,16 +1920,35 @@
     cancel.addEventListener('click', close);
 
     overlay.addEventListener('click', event => {
-      if (event.target === overlay) close();
+      if (event.target === overlay) {
+        close();
+      }
     });
 
     form.addEventListener('submit', async event => {
       event.preventDefault();
 
+      if (submitting) return;
+
+      submitting = true;
       save.disabled = true;
       save.textContent = 'Enregistrement...';
 
       try {
+        assertOrganization(orgId);
+
+        if (!navigator.onLine) {
+          throw new Error(
+            'Connexion Internet perdue. Enregistrement interrompu.'
+          );
+        }
+
+        if (!state.canManage) {
+          throw new Error(
+            'Vos droits de gestion ne sont plus valides.'
+          );
+        }
+
         const formData = new FormData(form);
         const payload = {};
 
@@ -1520,9 +1968,16 @@
           const value = formData.get(name);
 
           if (
-            ['budget_amount', 'latitude', 'longitude'].includes(name)
+            [
+              'budget_amount',
+              'latitude',
+              'longitude'
+            ].includes(name)
           ) {
-            payload[name] = value === '' ? null : Number(value);
+            payload[name] = value === ''
+              ? null
+              : Number(value);
+
           } else {
             payload[name] = value === ''
               ? null
@@ -1530,17 +1985,20 @@
           }
         });
 
-        payload.name = String(payload.name || '').trim();
+        payload.name = String(
+          payload.name || ''
+        ).trim();
 
         if (!payload.name) {
-          throw new Error('Le nom du projet est obligatoire.');
+          throw new Error(
+            'Le nom du projet est obligatoire.'
+          );
         }
 
-        if (
-          payload.start_date &&
-          payload.end_date &&
-          payload.end_date < payload.start_date
-        ) {
+        if (!isValidDateRange(
+          payload.start_date,
+          payload.end_date
+        )) {
           throw new Error(
             'La date de fin ne peut pas précéder la date de début.'
           );
@@ -1548,70 +2006,121 @@
 
         if (
           payload.budget_amount !== null &&
-          (!Number.isFinite(payload.budget_amount) ||
-            payload.budget_amount < 0)
+          (
+            !Number.isFinite(payload.budget_amount) ||
+            payload.budget_amount < 0
+          )
         ) {
-          throw new Error('Le budget prévisionnel est invalide.');
+          throw new Error(
+            'Le budget prévisionnel est invalide.'
+          );
         }
 
         if (
           payload.latitude !== null &&
-          (!Number.isFinite(payload.latitude) ||
+          (
+            !Number.isFinite(payload.latitude) ||
             payload.latitude < -90 ||
-            payload.latitude > 90)
+            payload.latitude > 90
+          )
         ) {
           throw new Error('Latitude GPS invalide.');
         }
 
         if (
           payload.longitude !== null &&
-          (!Number.isFinite(payload.longitude) ||
+          (
+            !Number.isFinite(payload.longitude) ||
             payload.longitude < -180 ||
-            payload.longitude > 180)
+            payload.longitude > 180
+          )
         ) {
           throw new Error('Longitude GPS invalide.');
         }
 
-        const fundingRowsData = readFundingRows(fundingRows);
+        const fundingRowsData = readFundingRows(
+          fundingRows
+        );
+
+        const donorIds = new Set(
+          fundingRowsData
+            .filter(row => row.donor_id)
+            .map(row => row.donor_id)
+        );
+
+        if (donorIds.size !== fundingRowsData.filter(
+          row => row.donor_id
+        ).length) {
+          throw new Error(
+            'Un même bailleur ne peut pas être associé deux fois au même projet.'
+          );
+        }
 
         const client = getSupabase();
 
-        let projectId = editing ? project.id : null;
+        let projectId = editing
+          ? project.id
+          : null;
 
         const firstFunding = fundingRowsData.find(
           row => row.donor_id
         );
 
         if (firstFunding) {
-          // Maintien des anciens champs pour les autres modules.
-          payload.donor = getDonorName(firstFunding.donor_id);
-          payload.funding_reference = firstFunding.funding_reference;
+          payload.donor = getDonorName(
+            firstFunding.donor_id
+          );
+
+          payload.funding_reference =
+            firstFunding.funding_reference;
+
         } else if (
           editing &&
           !existingFundings.length &&
           project.donor
         ) {
-          // Ne pas effacer les anciennes données non migrées.
           payload.donor = project.donor;
-          payload.funding_reference = project.funding_reference;
+
+          payload.funding_reference =
+            project.funding_reference;
+
         } else {
           payload.donor = null;
           payload.funding_reference = null;
         }
 
+        assertOrganization(orgId);
+
         if (editing) {
           payload.updated_at = new Date().toISOString();
 
-          const { error } = await client
+          const { data, error } = await client
             .from(TABLE)
             .update(payload)
             .eq('id', project.id)
-            .eq('organization_id', getOrganizationId());
+            .eq('organization_id', orgId)
+            .select('id, organization_id')
+            .maybeSingle();
+
+          assertOrganization(orgId);
 
           if (error) throw error;
+
+          if (
+            !data ||
+            data.id !== project.id ||
+            String(data.organization_id) !== String(orgId)
+          ) {
+            throw new Error(
+              'La modification du projet n’a pas été confirmée. Vérifiez les droits et l’existence du projet.'
+            );
+          }
+
         } else {
           const { data: authData, error: authError } =
             await client.auth.getUser();
+
+          assertOrganization(orgId);
 
           if (authError) throw authError;
 
@@ -1621,22 +2130,41 @@
             );
           }
 
-          payload.organization_id = getOrganizationId();
+          payload.organization_id = orgId;
           payload.created_by = authData.user.id;
 
           const { data, error } = await client
             .from(TABLE)
             .insert(payload)
-            .select('id')
+            .select('id, organization_id')
             .single();
 
+          assertOrganization(orgId);
+
           if (error) throw error;
+
+          if (
+            !data ||
+            !data.id ||
+            String(data.organization_id) !== String(orgId)
+          ) {
+            throw new Error(
+              'La création du projet n’a pas été confirmée.'
+            );
+          }
 
           projectId = data.id;
         }
 
-        // Synchronisation séparée des financements.
-        await saveProjectFundings(projectId, fundingRowsData);
+        assertOrganization(orgId);
+
+        await saveProjectFundings(
+          projectId,
+          fundingRowsData,
+          orgId
+        );
+
+        assertOrganization(orgId);
 
         notify(
           editing
@@ -1660,6 +2188,7 @@
           'error'
         );
 
+        submitting = false;
         save.disabled = false;
 
         save.textContent = editing
@@ -1677,21 +2206,53 @@
     return h(
       'div',
       { className: 'up-detail-item' },
-      h('span', { className: 'up-detail-label' }, label),
-      h('span', { className: 'up-detail-value' }, safeText(value))
+      h(
+        'span',
+        { className: 'up-detail-label' },
+        label
+      ),
+      h(
+        'span',
+        { className: 'up-detail-value' },
+        safeText(value)
+      )
     );
   }
 
   function showProjectDetails(project) {
-    const overlay = h('div', { className: 'up-overlay' });
-    const modal = h('div', { className: 'up-modal' });
+    const orgId = getOrganizationId();
 
-    modal.appendChild(h('h3', null, project.name));
+    if (
+      !orgId ||
+      String(project.organization_id) !== String(orgId)
+    ) {
+      notify(
+        'Ce projet ne correspond pas à l’organisation active.',
+        'warning'
+      );
+
+      return;
+    }
+
+    const overlay = h('div', {
+      className: 'up-overlay'
+    });
+
+    const modal = h('div', {
+      className: 'up-modal'
+    });
+
+    modal.appendChild(
+      h('h3', null, project.name)
+    );
 
     modal.appendChild(
       h(
         'span',
-        { className: 'up-badge ' + statusClass(project.status) },
+        {
+          className: 'up-badge ' +
+            statusClass(project.status)
+        },
         statusLabel(project.status)
       )
     );
@@ -1707,7 +2268,13 @@
       ['Date de début', formatDate(project.start_date)],
       ['Date de fin', formatDate(project.end_date)],
       ['Statut', statusLabel(project.status)],
-      ['Budget global', formatMoney(project.budget_amount, project.currency)],
+      [
+        'Budget global',
+        formatMoney(
+          project.budget_amount,
+          project.currency
+        )
+      ],
       ['Pays', project.country],
       ['Région', project.region],
       ['Préfecture', project.prefecture],
@@ -1718,13 +2285,17 @@
       [
         'Créé le',
         project.created_at
-          ? new Date(project.created_at).toLocaleDateString('fr-FR')
+          ? new Date(
+              project.created_at
+            ).toLocaleDateString('fr-FR')
           : null
       ]
     ];
 
     details.forEach(([label, value]) => {
-      grid.appendChild(detailItem(label, value));
+      grid.appendChild(
+        detailItem(label, value)
+      );
     });
 
     modal.appendChild(grid);
@@ -1734,7 +2305,11 @@
     });
 
     fundingSection.appendChild(
-      h('h4', { style: { color: '#356B35' } }, 'Bailleurs et financements')
+      h(
+        'h4',
+        { style: { color: '#356B35' } },
+        'Bailleurs et financements'
+      )
     );
 
     const fundings = getProjectFundings(project.id);
@@ -1746,7 +2321,9 @@
         });
 
         fundingCard.appendChild(
-          h('div', { className: 'up-funding-title' },
+          h(
+            'div',
+            { className: 'up-funding-title' },
             getDonorName(item.donor_id)
           )
         );
@@ -1757,28 +2334,46 @@
         });
 
         [
-          ['Montant', formatMoney(item.funding_amount, item.currency)],
+          [
+            'Montant',
+            formatMoney(
+              item.funding_amount,
+              item.currency
+            )
+          ],
           ['Référence', item.funding_reference],
           ['Début', formatDate(item.start_date)],
           ['Fin', formatDate(item.end_date)],
           ['Notes', item.notes]
         ].forEach(([label, value]) => {
-          fundingGrid.appendChild(detailItem(label, value));
+          fundingGrid.appendChild(
+            detailItem(label, value)
+          );
         });
 
         fundingCard.appendChild(fundingGrid);
         fundingSection.appendChild(fundingCard);
       });
+
     } else {
       fundingSection.appendChild(
-        h('p', null, project.donor
-          ? 'Bailleur historique : ' + project.donor
-          : 'Aucun bailleur enregistré pour ce projet.')
+        h(
+          'p',
+          null,
+          project.donor
+            ? 'Bailleur historique : ' + project.donor
+            : 'Aucun bailleur enregistré pour ce projet.'
+        )
       );
 
       if (project.funding_reference) {
         fundingSection.appendChild(
-          h('p', null, 'Référence historique : ' + project.funding_reference)
+          h(
+            'p',
+            null,
+            'Référence historique : ' +
+              project.funding_reference
+          )
         );
       }
     }
@@ -1786,7 +2381,9 @@
     modal.appendChild(fundingSection);
 
     modal.appendChild(
-      h('div', { style: { marginTop: '18px' } },
+      h(
+        'div',
+        { style: { marginTop: '18px' } },
         h('h4', null, 'Objectif général'),
         h('p', null, safeText(project.objective)),
         h('h4', null, 'Description'),
@@ -1796,34 +2393,49 @@
       )
     );
 
-    const actions = h('div', { className: 'up-modal-actions' });
+    const actions = h('div', {
+      className: 'up-modal-actions'
+    });
 
-    if (state.canManage && project.status !== 'archived') {
+    if (
+      state.canManage &&
+      project.status !== 'archived'
+    ) {
       actions.appendChild(
-        h('button', {
-          type: 'button',
-          className: 'up-btn up-primary',
-          onclick: () => {
-            overlay.remove();
-            openProjectForm(project);
-          }
-        }, 'Modifier')
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'up-btn up-primary',
+            onclick: () => {
+              overlay.remove();
+              openProjectForm(project);
+            }
+          },
+          'Modifier'
+        )
       );
     }
 
     actions.appendChild(
-      h('button', {
-        type: 'button',
-        className: 'up-btn up-secondary',
-        onclick: () => overlay.remove()
-      }, 'Fermer')
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'up-btn up-secondary',
+          onclick: () => overlay.remove()
+        },
+        'Fermer'
+      )
     );
 
     modal.appendChild(actions);
     overlay.appendChild(modal);
 
     overlay.addEventListener('click', event => {
-      if (event.target === overlay) overlay.remove();
+      if (event.target === overlay) {
+        overlay.remove();
+      }
     });
 
     document.body.appendChild(overlay);
@@ -1835,12 +2447,35 @@
 
   async function archiveProject(project) {
     if (!state.canManage) {
-      notify('Permission insuffisante.', 'warning');
+      notify(
+        'Permission insuffisante.',
+        'warning'
+      );
+
       return;
     }
 
     if (!navigator.onLine) {
-      notify('Connexion Internet nécessaire.', 'warning');
+      notify(
+        'Connexion Internet nécessaire.',
+        'warning'
+      );
+
+      return;
+    }
+
+    const orgId = getOrganizationId();
+
+    assertOrganization(orgId);
+
+    if (
+      String(project.organization_id) !== String(orgId)
+    ) {
+      notify(
+        'Ce projet ne correspond pas à l’organisation active.',
+        'warning'
+      );
+
       return;
     }
 
@@ -1852,27 +2487,49 @@
     if (!confirmed) return;
 
     try {
+      assertOrganization(orgId);
+
       const client = getSupabase();
 
-      const { error } = await client
+      const { data, error } = await client
         .from(TABLE)
         .update({
           status: 'archived',
           updated_at: new Date().toISOString()
         })
         .eq('id', project.id)
-        .eq('organization_id', getOrganizationId());
+        .eq('organization_id', orgId)
+        .select('id, organization_id, status')
+        .maybeSingle();
+
+      assertOrganization(orgId);
 
       if (error) throw error;
 
+      if (
+        !data ||
+        data.id !== project.id ||
+        String(data.organization_id) !== String(orgId) ||
+        data.status !== 'archived'
+      ) {
+        throw new Error(
+          'L’archivage n’a pas été confirmé par la base de données.'
+        );
+      }
+
       notify('Projet archivé.');
+
       await renderProjects(currentContainer);
 
     } catch (error) {
-      console.error('[U-MEAL PRO] Archivage :', error);
+      console.error(
+        '[U-MEAL PRO] Archivage :',
+        error
+      );
 
       notify(
-        error.message || 'Impossible d’archiver le projet.',
+        error.message ||
+          'Impossible d’archiver le projet.',
         'error'
       );
     }
@@ -1883,6 +2540,32 @@
      ============================================================ */
 
   function exportProjects() {
+    const orgId = getOrganizationId();
+
+    if (!orgId) {
+      notify(
+        'Organisation introuvable.',
+        'warning'
+      );
+
+      return;
+    }
+
+    if (
+      state.loadedOrganizationId !== orgId ||
+      state.projects.some(
+        project =>
+          String(project.organization_id) !== String(orgId)
+      )
+    ) {
+      notify(
+        'Export interrompu : les données ne correspondent pas à l’organisation active.',
+        'error'
+      );
+
+      return;
+    }
+
     const columns = [
       ['name', 'Nom du projet'],
       ['code', 'Code'],
@@ -1904,7 +2587,9 @@
     ];
 
     const lines = [
-      columns.map(column => escapeCSV(column[1])).join(';')
+      columns
+        .map(column => escapeCSV(column[1]))
+        .join(';')
     ];
 
     filteredProjects().forEach(project => {
@@ -1912,18 +2597,27 @@
 
       const values = {
         donors: fundings.length
-          ? fundings.map(item => getDonorName(item.donor_id)).join(' | ')
+          ? fundings
+              .map(item => getDonorName(item.donor_id))
+              .join(' | ')
           : project.donor || '',
 
         funding_details: fundings.length
           ? fundings.map(item => {
               return [
                 getDonorName(item.donor_id),
-                formatMoney(item.funding_amount, item.currency),
-                'Référence : ' + (item.funding_reference || '—'),
-                'Période : ' + formatDate(item.start_date) +
-                  ' au ' + formatDate(item.end_date),
-                'Notes : ' + (item.notes || '—')
+                formatMoney(
+                  item.funding_amount,
+                  item.currency
+                ),
+                'Référence : ' +
+                  (item.funding_reference || '—'),
+                'Période : ' +
+                  formatDate(item.start_date) +
+                  ' au ' +
+                  formatDate(item.end_date),
+                'Notes : ' +
+                  (item.notes || '—')
               ].join(' / ');
             }).join(' || ')
           : project.funding_reference || ''
@@ -1935,11 +2629,13 @@
 
           if (key === 'status') {
             value = statusLabel(project.status);
+
           } else if (
             key === 'donors' ||
             key === 'funding_details'
           ) {
             value = values[key];
+
           } else {
             value = project[key];
           }
@@ -1955,6 +2651,7 @@
     );
 
     const url = URL.createObjectURL(blob);
+
     const link = h('a', {
       href: url,
       download:
@@ -1966,7 +2663,10 @@
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
 
     notify('Exportation CSV terminée.');
   }
@@ -2014,7 +2714,11 @@
           project.locality
         ].join(' ').toLowerCase();
 
-        if (!searchable.includes(state.search.toLowerCase())) {
+        if (
+          !searchable.includes(
+            state.search.toLowerCase()
+          )
+        ) {
           return false;
         }
       }
@@ -2031,18 +2735,38 @@
     return h(
       'div',
       { className: 'up-stat' },
-      h('div', { className: 'up-stat-label' }, label),
-      h('div', { className: 'up-stat-value' }, value),
-      h('div', { className: 'up-stat-small' }, description || '')
+      h(
+        'div',
+        { className: 'up-stat-label' },
+        label
+      ),
+      h(
+        'div',
+        { className: 'up-stat-value' },
+        value
+      ),
+      h(
+        'div',
+        { className: 'up-stat-small' },
+        description || ''
+      )
     );
   }
 
   function renderStats() {
     const projects = state.projects;
 
-    const active = projects.filter(p => p.status === 'ongoing').length;
-    const completed = projects.filter(p => p.status === 'completed').length;
-    const planned = projects.filter(p => p.status === 'planned').length;
+    const active = projects.filter(
+      p => p.status === 'ongoing'
+    ).length;
+
+    const completed = projects.filter(
+      p => p.status === 'completed'
+    ).length;
+
+    const planned = projects.filter(
+      p => p.status === 'planned'
+    ).length;
 
     const donorIds = new Set(
       state.fundings.map(item => item.donor_id)
@@ -2053,22 +2777,50 @@
         project.donor &&
         !getProjectFundings(project.id).length
       )
-      .map(project => project.donor.trim().toLowerCase());
+      .map(project =>
+        project.donor.trim().toLowerCase()
+      );
 
-    legacyDonors.forEach(name => donorIds.add(name));
+    legacyDonors.forEach(name => {
+      donorIds.add(name);
+    });
 
     const totalBudget = projects
       .filter(p => p.budget_amount !== null)
-      .reduce((sum, p) => sum + Number(p.budget_amount || 0), 0);
+      .reduce(
+        (sum, p) =>
+          sum + Number(p.budget_amount || 0),
+        0
+      );
 
     return h(
       'div',
       { className: 'up-stats' },
-      createStat('Total des projets', projects.length, 'Projets enregistrés'),
-      createStat('Projets en cours', active, 'Interventions actives'),
-      createStat('Projets terminés', completed, 'Projets clôturés'),
-      createStat('Projets planifiés', planned, 'Interventions à venir'),
-      createStat('Bailleurs de fonds', donorIds.size, 'Bailleurs distincts associés'),
+      createStat(
+        'Total des projets',
+        projects.length,
+        'Projets enregistrés'
+      ),
+      createStat(
+        'Projets en cours',
+        active,
+        'Interventions actives'
+      ),
+      createStat(
+        'Projets terminés',
+        completed,
+        'Projets clôturés'
+      ),
+      createStat(
+        'Projets planifiés',
+        planned,
+        'Interventions à venir'
+      ),
+      createStat(
+        'Bailleurs de fonds',
+        donorIds.size,
+        'Bailleurs distincts associés'
+      ),
       createStat(
         'Budget cumulé',
         formatNumber(totalBudget),
@@ -2082,7 +2834,10 @@
      ============================================================ */
 
   function renderTable() {
-    const wrapper = h('div', { className: 'up-table-wrap' });
+    const wrapper = h('div', {
+      className: 'up-table-wrap'
+    });
+
     const projects = filteredProjects();
 
     if (!projects.length) {
@@ -2099,7 +2854,10 @@
       return wrapper;
     }
 
-    const table = h('table', { className: 'up-table' });
+    const table = h('table', {
+      className: 'up-table'
+    });
+
     const head = h('thead');
     const header = h('tr');
 
@@ -2112,7 +2870,11 @@
       'Budget',
       'Statut',
       'Actions'
-    ].forEach(label => header.appendChild(h('th', null, label)));
+    ].forEach(label => {
+      header.appendChild(
+        h('th', null, label)
+      );
+    });
 
     head.appendChild(header);
 
@@ -2120,28 +2882,56 @@
 
     projects.forEach(project => {
       const row = h('tr');
+
       const nameCell = h('td');
 
       nameCell.appendChild(
-        h('div', { className: 'up-project-name' }, project.name)
+        h(
+          'div',
+          { className: 'up-project-name' },
+          project.name
+        )
       );
 
       nameCell.appendChild(
-        h('div', { className: 'up-project-code' }, project.code || 'Sans code')
+        h(
+          'div',
+          { className: 'up-project-code' },
+          project.code || 'Sans code'
+        )
       );
 
       row.appendChild(nameCell);
 
       row.appendChild(
-        h('td', null, getProjectDonorNames(project))
+        h(
+          'td',
+          null,
+          getProjectDonorNames(project)
+        )
       );
 
-      row.appendChild(h('td', null, project.sector || '—'));
-      row.appendChild(h('td', null, formatDate(project.start_date)));
-      row.appendChild(h('td', null, formatDate(project.end_date)));
+      row.appendChild(
+        h('td', null, project.sector || '—')
+      );
 
       row.appendChild(
-        h('td', null, formatMoney(project.budget_amount, project.currency))
+        h('td', null, formatDate(project.start_date))
+      );
+
+      row.appendChild(
+        h('td', null, formatDate(project.end_date))
+      );
+
+      row.appendChild(
+        h(
+          'td',
+          null,
+          formatMoney(
+            project.budget_amount,
+            project.currency
+          )
+        )
       );
 
       row.appendChild(
@@ -2150,41 +2940,65 @@
           null,
           h(
             'span',
-            { className: 'up-badge ' + statusClass(project.status) },
+            {
+              className:
+                'up-badge ' +
+                statusClass(project.status)
+            },
             statusLabel(project.status)
           )
         )
       );
 
-      const actions = h('div', { className: 'up-row-actions' });
+      const actions = h('div', {
+        className: 'up-row-actions'
+      });
 
       actions.appendChild(
-        h('button', {
-          type: 'button',
-          className: 'up-mini-btn',
-          onclick: () => showProjectDetails(project)
-        }, 'Voir')
-      );
-
-      if (state.canManage && project.status !== 'archived') {
-        actions.appendChild(
-          h('button', {
+        h(
+          'button',
+          {
             type: 'button',
             className: 'up-mini-btn',
-            onclick: () => openProjectForm(project)
-          }, 'Modifier')
+            onclick: () => showProjectDetails(project)
+          },
+          'Voir'
+        )
+      );
+
+      if (
+        state.canManage &&
+        project.status !== 'archived'
+      ) {
+        actions.appendChild(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'up-mini-btn',
+              onclick: () => openProjectForm(project)
+            },
+            'Modifier'
+          )
         );
 
         actions.appendChild(
-          h('button', {
-            type: 'button',
-            className: 'up-mini-btn',
-            onclick: () => archiveProject(project)
-          }, 'Archiver')
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'up-mini-btn',
+              onclick: () => archiveProject(project)
+            },
+            'Archiver'
+          )
         );
       }
 
-      row.appendChild(h('td', null, actions));
+      row.appendChild(
+        h('td', null, actions)
+      );
+
       body.appendChild(row);
     });
 
@@ -2199,100 +3013,183 @@
      ============================================================ */
 
   async function renderProjects(container) {
-    currentContainer = container;
-
     if (!container) return;
 
+    const sequence = ++renderSequence;
+    const orgId = getOrganizationId();
+
+    currentContainer = container;
+
     container.replaceChildren();
+
     installStyles();
 
-    const page = h('div', { className: 'umeal-projects' });
+    const page = h('div', {
+      className: 'umeal-projects'
+    });
+
     const organization = getOrganization();
 
     if (!organization || !organization.id) {
       page.appendChild(
-        h('div', { className: 'up-card' },
-          h('h3', null, 'Organisation requise'),
-          h('p', null,
+        h(
+          'div',
+          { className: 'up-card' },
+          h(
+            'h3',
+            null,
+            'Organisation requise'
+          ),
+          h(
+            'p',
+            null,
             'Sélectionnez une organisation pour accéder à ses projets.'
           )
         )
       );
 
       container.appendChild(page);
+
       return;
     }
+
+    const isCurrentRender = () => {
+      return (
+        sequence === renderSequence &&
+        currentContainer === container &&
+        getOrganizationId() === orgId
+      );
+    };
 
     state.loading = true;
 
     page.appendChild(
-      h('div', { className: 'up-card' }, 'Chargement du module Projets...')
+      h(
+        'div',
+        { className: 'up-card' },
+        'Chargement du module Projets...'
+      )
     );
 
     container.appendChild(page);
 
     try {
+      ensureOrganizationState(orgId);
+
       await loadProjects();
-      state.canManage = await checkPermissions();
+
+      if (!isCurrentRender()) return;
+
+      state.canManage = await checkPermissions(orgId);
+
+      if (!isCurrentRender()) return;
+
     } catch (error) {
-      console.error('[U-MEAL PRO] Chargement des projets :', error);
+      if (!isCurrentRender()) return;
+
+      console.error(
+        '[U-MEAL PRO] Chargement des projets :',
+        error
+      );
 
       state.error = error.message;
+
       page.replaceChildren();
 
       page.appendChild(
-        h('div', { className: 'up-card' },
-          h('h3', null, 'Chargement impossible'),
-          h('p', null, error.message),
-          h('button', {
-            type: 'button',
-            className: 'up-btn up-primary',
-            onclick: () => renderProjects(container)
-          }, 'Réessayer')
+        h(
+          'div',
+          { className: 'up-card' },
+          h(
+            'h3',
+            null,
+            'Chargement impossible'
+          ),
+          h(
+            'p',
+            null,
+            error.message
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'up-btn up-primary',
+              onclick: () => renderProjects(container)
+            },
+            'Réessayer'
+          )
         )
       );
 
       state.loading = false;
+
       return;
     }
+
+    if (!isCurrentRender()) return;
 
     state.loading = false;
     page.replaceChildren();
 
-    const header = h('div', { className: 'up-header' });
+    const header = h('div', {
+      className: 'up-header'
+    });
 
-    const title = h('div', null,
-      h('h2', { className: 'up-title' }, 'Gestion des projets'),
-      h('p', { className: 'up-description' },
+    const title = h(
+      'div',
+      null,
+      h(
+        'h2',
+        { className: 'up-title' },
+        'Gestion des projets'
+      ),
+      h(
+        'p',
+        { className: 'up-description' },
         organization.name || 'Organisation active'
       )
     );
 
-    const actions = h('div', { className: 'up-actions' });
+    const actions = h('div', {
+      className: 'up-actions'
+    });
 
     actions.appendChild(
-      h('button', {
-        type: 'button',
-        className: 'up-btn up-secondary',
-        onclick: () => renderProjects(container)
-      }, '↻ Actualiser')
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'up-btn up-secondary',
+          onclick: () => renderProjects(container)
+        },
+        '↻ Actualiser'
+      )
     );
 
     actions.appendChild(
-      h('button', {
-        type: 'button',
-        className: 'up-btn up-brown',
-        onclick: exportProjects
-      }, '↓ Exporter CSV')
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'up-btn up-brown',
+          onclick: exportProjects
+        },
+        '↓ Exporter CSV'
+      )
     );
 
     if (state.canManage) {
       actions.appendChild(
-        h('button', {
-          type: 'button',
-          className: 'up-btn up-primary',
-          onclick: () => openProjectForm()
-        }, '+ Nouveau projet')
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'up-btn up-primary',
+            onclick: () => openProjectForm()
+          },
+          '+ Nouveau projet'
+        )
       );
     }
 
@@ -2300,9 +3197,13 @@
     page.appendChild(header);
 
     page.appendChild(
-      h('div', {
-        className: 'up-online ' + (state.online ? 'online' : 'offline')
-      },
+      h(
+        'div',
+        {
+          className:
+            'up-online ' +
+            (state.online ? 'online' : 'offline')
+        },
         state.online
           ? '● Connecté — données synchronisées depuis Supabase.'
           : '● Hors connexion — consultation du dernier cache local disponible.'
@@ -2311,10 +3212,17 @@
 
     page.appendChild(renderStats());
 
-    const card = h('div', { className: 'up-card' });
-    card.appendChild(h('h3', null, 'Répertoire des projets'));
+    const card = h('div', {
+      className: 'up-card'
+    });
 
-    const filters = h('div', { className: 'up-filters' });
+    card.appendChild(
+      h('h3', null, 'Répertoire des projets')
+    );
+
+    const filters = h('div', {
+      className: 'up-filters'
+    });
 
     const search = h('input', {
       type: 'search',
@@ -2325,26 +3233,46 @@
 
     search.value = state.search;
 
-    const status = h('select', { className: 'up-select' });
+    const status = h('select', {
+      className: 'up-select'
+    });
+
     status.appendChild(
-      h('option', { value: 'all' }, 'Tous les statuts')
+      h(
+        'option',
+        { value: 'all' },
+        'Tous les statuts'
+      )
     );
 
     STATUSES.forEach(item => {
       status.appendChild(
-        h('option', { value: item.value }, item.label)
+        h(
+          'option',
+          { value: item.value },
+          item.label
+        )
       );
     });
 
     status.value = state.statusFilter;
 
-    const sector = h('select', { className: 'up-select' });
+    const sector = h('select', {
+      className: 'up-select'
+    });
+
     sector.appendChild(
-      h('option', { value: 'all' }, 'Tous les secteurs')
+      h(
+        'option',
+        { value: 'all' },
+        'Tous les secteurs'
+      )
     );
 
     SECTORS.forEach(item => {
-      sector.appendChild(h('option', { value: item }, item));
+      sector.appendChild(
+        h('option', { value: item }, item)
+      );
     });
 
     sector.value = state.sectorFilter;
@@ -2363,43 +3291,63 @@
     const tableContainer = h('div');
 
     function refreshResults() {
+      if (!isCurrentRender()) return;
+
       count.textContent =
         filteredProjects().length +
         ' projet(s) affiché(s) sur ' +
         state.projects.length;
 
-      tableContainer.replaceChildren(renderTable());
+      tableContainer.replaceChildren(
+        renderTable()
+      );
     }
 
     search.addEventListener('input', () => {
+      if (!isCurrentRender()) return;
+
       state.search = search.value.trim();
+
       refreshResults();
     });
 
     status.addEventListener('change', () => {
+      if (!isCurrentRender()) return;
+
       state.statusFilter = status.value;
+
       refreshResults();
     });
 
     sector.addEventListener('change', () => {
+      if (!isCurrentRender()) return;
+
       state.sectorFilter = sector.value;
+
       refreshResults();
     });
 
     card.append(count, tableContainer);
+
     refreshResults();
 
     page.appendChild(card);
 
     if (!state.canManage) {
       page.appendChild(
-        h('div', { className: 'up-card' },
-          h('small', null,
+        h(
+          'div',
+          { className: 'up-card' },
+          h(
+            'small',
+            null,
             'Mode consultation : les opérations de création, modification et archivage sont réservées aux administrateurs de l’organisation.'
           )
         )
       );
     }
+
+    if (!isCurrentRender()) return;
 
     container.replaceChildren(page);
   }
@@ -2430,8 +3378,9 @@
   };
 
   console.info(
-    '[U-MEAL PRO] Module Projets v' + VERSION + ' enregistré.'
+    '[U-MEAL PRO] Module Projets v' +
+    VERSION +
+    ' enregistré.'
   );
 
 })();
-
