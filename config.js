@@ -1,16 +1,29 @@
 
 
 /* =========================================
-   U-MEAL PRO - CONFIGURATION SUPABASE
-   Version 2.1
-   Compatible avec index.html
+   U-MEAL PRO V1
+   CONFIGURATION SUPABASE
+   Version 2.2.0
    ========================================= */
 
-window.UM_CONFIG = Object.freeze({
-  supabaseUrl: 'https://zuaalgnjwdimftdeudws.supabase.co',
-  supabaseAnonKey: 'sb_publishable_meaaEyj1xrffChoJJzfArw_Mc6hyyG1'
-});
+(() => {
+  'use strict';
 
-// Compatibilité avec les anciens modules
-window.UMEAL_CONFIG = window.UM_CONFIG;
+  const SUPABASE_URL =
+    'https://zuaalgnjwdimftdeudws.supabase.co';
 
+  const SUPABASE_ANON_KEY =
+    'sb_publishable_meaaEyj1xrffChoJJzfArw_Mc6hyyG1';
+
+  window.UM_CONFIG = Object.freeze({
+    supabaseUrl: SUPABASE_URL,
+    supabaseAnonKey: SUPABASE_ANON_KEY,
+    SUPABASE_URL,
+    SUPABASE_ANON_KEY,
+    SUPABASE_PUBLISHABLE_KEY: SUPABASE_ANON_KEY
+  });
+
+  // Compatibilité avec les anciens modules
+  window.UMEAL_CONFIG = window.UM_CONFIG;
+
+})();
