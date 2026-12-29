@@ -1,18 +1,18 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
- * ORCHESTRATION APPLICATIVE, ROUTAGE & CYCLE DE VIE
+ * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.2.0
- * Compatible : core.js v7.3.2 / sauvegarde.js v2.1.0
- *              responsabilites.js v1.9.6
- * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * VERSION : 3.3.0
+ * Compatible : core.js v7.3.6+
+ *              pages.js et responsabilites.js v1.9.7
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.2.0';
+  const APP_VERSION = '3.3.0';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
 
   const state = {
@@ -20,7 +20,7 @@
     initializing: false,
     mounting: false,
     mountToken: 0,
-    activeRoute: 'responsabilites',
+    activeRoute: 'accueil',
     containerId: 'app-root',
     lastError: null
   };
@@ -40,7 +40,7 @@
       return um.escapeHtml(value);
     }
 
-    return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    return String(value ?? '').replace(/[&<>"']/g, char => ({
       '&': '&amp;',
       '<': '&lt;',
       '>': '&gt;',
@@ -49,10 +49,18 @@
     })[char]);
   }
 
-  function applyThemeTokens() {
-    if (!document.documentElement) return;
+  function notify(message, type) {
+    const um = getUM();
 
+    if (typeof um?.toast === 'function') {
+      um.toast(message, type || 'info');
+    }
+  }
+
+  function applyThemeTokens() {
     const root = document.documentElement;
+
+    if (!root) return;
 
     root.style.setProperty('--umeal-green', '#356B35');
     root.style.setProperty('--umeal-brown', '#79502F');
@@ -87,26 +95,35 @@
 
   function restoreRoute() {
     try {
-      return clean(localStorage.getItem(ROUTE_STORAGE_KEY)) || null;
+      return clean(localStorage.getItem(ROUTE_STORAGE_KEY));
     } catch (_) {
-      return null;
+      return '';
     }
   }
 
   function getAvailableRoutes() {
-    const um = getUM();
-    const pages = um?.pages;
+    const pages = getUM()?.pages || {};
 
-    if (!pages || typeof pages !== 'object') return [];
-
-    return Object.keys(pages).filter((key) =>
+    return Object.keys(pages).filter(key =>
       typeof pages[key]?.render === 'function'
     );
   }
 
+  function resolveHomeRoute() {
+    const routes = getAvailableRoutes();
+
+    if (routes.includes('accueil')) return 'accueil';
+    if (routes.includes('home')) return 'home';
+
+    if (routes.includes('responsabilites')) {
+      return 'responsabilites';
+    }
+
+    return routes[0] || null;
+  }
+
   function resolvePage(route) {
-    const um = getUM();
-    const pages = um?.pages || {};
+    const pages = getUM()?.pages || {};
 
     if (
       pages[route] &&
@@ -118,26 +135,16 @@
       };
     }
 
-    if (
-      pages.responsabilites &&
-      typeof pages.responsabilites.render === 'function'
-    ) {
+    const home = resolveHomeRoute();
+
+    if (home && pages[home]) {
       return {
-        key: 'responsabilites',
-        page: pages.responsabilites
+        key: home,
+        page: pages[home]
       };
     }
 
-    const fallbackKey = Object.keys(pages).find((key) =>
-      typeof pages[key]?.render === 'function'
-    );
-
-    if (!fallbackKey) return null;
-
-    return {
-      key: fallbackKey,
-      page: pages[fallbackKey]
-    };
+    return null;
   }
 
   function renderFallback(container, title, message) {
@@ -145,32 +152,276 @@
 
     container.innerHTML = `
       <div style="
+        max-width:650px;
+        margin:30px auto;
+        padding:22px;
+        background:#fff;
         border:1px solid #e5e7eb;
         border-left:4px solid #713C45;
-        border-radius:8px;
-        padding:16px;
-        background:#fff;
+        border-radius:10px;
         font-family:inherit;
       ">
-        <h3 style="margin:0 0 8px;color:#713C45;">
+        <h3 style="margin:0 0 10px;color:#713C45;">
           ${escapeHtml(title)}
         </h3>
-        <p style="margin:0;color:#4b5563;font-size:13px;">
+        <p style="margin:0;color:#4b5563;font-size:14px;">
           ${escapeHtml(message)}
         </p>
       </div>
     `;
   }
 
-  function notify(message, type) {
+  // ============================================================
+  // ÉCRAN DE CONNEXION
+  // ============================================================
+
+  function renderLogin(container, errorMessage) {
+    if (!container) return;
+
+    container.innerHTML = `
+      <section style="
+        min-height:75vh;
+        display:flex;
+        align-items:center;
+        justify-content:center;
+        padding:24px 14px;
+        font-family:inherit;
+      ">
+        <div style="
+          width:100%;
+          max-width:420px;
+          background:#fff;
+          border:1px solid #e5e7eb;
+          border-radius:14px;
+          padding:28px;
+          box-shadow:0 8px 30px rgba(0,0,0,.07);
+        ">
+          <div style="text-align:center;margin-bottom:25px;">
+            <div style="
+              width:58px;
+              height:58px;
+              margin:0 auto 14px;
+              border-radius:14px;
+              background:#356B35;
+              color:white;
+              display:flex;
+              align-items:center;
+              justify-content:center;
+              font-size:25px;
+              font-weight:800;
+            ">U</div>
+
+            <h2 style="
+              color:#356B35;
+              margin:0 0 7px;
+              font-size:23px;
+            ">U-MEAL PRO V1</h2>
+
+            <p style="
+              color:#6b7280;
+              margin:0;
+              font-size:13px;
+            ">Connectez-vous à votre espace de travail</p>
+          </div>
+
+          <form id="um-login-form">
+            <label style="
+              display:block;
+              margin-bottom:7px;
+              font-size:13px;
+              font-weight:600;
+            ">Adresse e-mail</label>
+
+            <input
+              id="um-login-email"
+              type="email"
+              autocomplete="username"
+              required
+              placeholder="Votre adresse e-mail"
+              style="
+                width:100%;
+                box-sizing:border-box;
+                padding:12px;
+                border:1px solid #d1d5db;
+                border-radius:7px;
+                margin-bottom:17px;
+                font-size:14px;
+              "
+            >
+
+            <label style="
+              display:block;
+              margin-bottom:7px;
+              font-size:13px;
+              font-weight:600;
+            ">Mot de passe</label>
+
+            <input
+              id="um-login-password"
+              type="password"
+              autocomplete="current-password"
+              required
+              placeholder="Votre mot de passe"
+              style="
+                width:100%;
+                box-sizing:border-box;
+                padding:12px;
+                border:1px solid #d1d5db;
+                border-radius:7px;
+                margin-bottom:18px;
+                font-size:14px;
+              "
+            >
+
+            <div id="um-login-error" style="
+              display:${errorMessage ? 'block' : 'none'};
+              color:#991b1b;
+              background:#fef2f2;
+              border:1px solid #fecaca;
+              border-radius:7px;
+              padding:10px;
+              margin-bottom:15px;
+              font-size:13px;
+            ">${escapeHtml(errorMessage || '')}</div>
+
+            <button
+              id="um-login-submit"
+              type="submit"
+              style="
+                width:100%;
+                border:0;
+                border-radius:7px;
+                background:#356B35;
+                color:#fff;
+                padding:13px;
+                font-weight:700;
+                font-size:14px;
+                cursor:pointer;
+              "
+            >Se connecter</button>
+          </form>
+
+          <p style="
+            text-align:center;
+            color:#9ca3af;
+            font-size:11px;
+            margin:22px 0 0;
+          ">U-MEAL PRO — Suivi, Évaluation, Redevabilité et Apprentissage</p>
+        </div>
+      </section>
+    `;
+
+    const form = container.querySelector('#um-login-form');
+
+    form?.addEventListener('submit', async event => {
+      event.preventDefault();
+
+      const email = clean(
+        container.querySelector('#um-login-email')?.value
+      );
+
+      const password =
+        container.querySelector('#um-login-password')?.value || '';
+
+      const button = container.querySelector('#um-login-submit');
+      const errorBox = container.querySelector('#um-login-error');
+
+      if (!email || !password) return;
+
+      button.disabled = true;
+      button.textContent = 'Connexion en cours...';
+
+      errorBox.style.display = 'none';
+
+      try {
+        const um = getUM();
+
+        if (typeof um?.login !== 'function') {
+          throw new Error(
+            'La fonction de connexion du noyau est indisponible.'
+          );
+        }
+
+        await um.login(email, password);
+
+        if (!um.user()) {
+          throw new Error(
+            'La session utilisateur n’a pas été établie.'
+          );
+        }
+
+        await renderAuthenticatedApplication();
+
+      } catch (error) {
+        const message =
+          error?.message || 'Échec de la connexion.';
+
+        const currentContainer = resolveContainer();
+
+        renderLogin(currentContainer, message);
+
+      } finally {
+        const currentButton =
+          resolveContainer()?.querySelector('#um-login-submit');
+
+        if (currentButton) {
+          currentButton.disabled = false;
+          currentButton.textContent = 'Se connecter';
+        }
+      }
+    });
+  }
+
+  // ============================================================
+  // ÉTAT D'ORGANISATION
+  // ============================================================
+
+  function renderOrganizationState(container) {
     const um = getUM();
 
-    if (typeof um?.toast === 'function') {
-      try {
-        um.toast(message, type || 'error');
-      } catch (_) {}
+    if (!container || !um) return;
+
+    const loading = um.state?.organizationLoading;
+    const error = um.state?.organizationLoadError;
+    const organizations = um.organizations?.() || [];
+
+    if (loading) {
+      renderFallback(
+        container,
+        'Chargement de votre espace',
+        'Récupération de vos organisations et de vos autorisations...'
+      );
+      return;
     }
+
+    if (error) {
+      renderFallback(
+        container,
+        'Chargement des organisations impossible',
+        error + ' Vérifiez vos appartenances et les permissions Supabase.'
+      );
+      return;
+    }
+
+    if (!organizations.length) {
+      renderFallback(
+        container,
+        'Aucune organisation accessible',
+        'Votre compte est connecté, mais aucune organisation accessible n’a été trouvée. Vérifiez votre profil et vos appartenances.'
+      );
+      return;
+    }
+
+    renderFallback(
+      container,
+      'Aucune organisation active',
+      'Sélectionnez une organisation accessible, puis actualisez votre espace.'
+    );
   }
+
+  // ============================================================
+  // RENDU DES PAGES
+  // ============================================================
 
   async function navigate(route, targetContainer) {
     const container = resolveContainer(targetContainer);
@@ -180,10 +431,35 @@
       return false;
     }
 
+    const um = getUM();
+
+    if (!um?.user()) {
+      renderLogin(container);
+      return true;
+    }
+
+    if (um.state?.organizationLoading) {
+      renderOrganizationState(container);
+      return true;
+    }
+
+    if (um.state?.organizationLoadError) {
+      renderOrganizationState(container);
+      return true;
+    }
+
+    if (
+      typeof um.organization === 'function' &&
+      !um.organization()
+    ) {
+      renderOrganizationState(container);
+      return true;
+    }
+
     const desired =
       clean(route) ||
       state.activeRoute ||
-      'responsabilites';
+      resolveHomeRoute();
 
     const resolved = resolvePage(desired);
 
@@ -244,54 +520,131 @@
     }
   }
 
+  async function renderAuthenticatedApplication() {
+    const um = getUM();
+
+    if (!um?.user()) {
+      return renderLogin(resolveContainer());
+    }
+
+    if (typeof um.loadUserOrganizations === 'function') {
+      await um.loadUserOrganizations();
+    }
+
+    const container = resolveContainer();
+
+    if (!container) return false;
+
+    if (!um.organization?.()) {
+      renderOrganizationState(container);
+      return false;
+    }
+
+    const home = resolveHomeRoute();
+
+    return navigate(home || 'responsabilites', container);
+  }
+
+  // ============================================================
+  // ÉVÉNEMENTS
+  // ============================================================
+
   function bindEvents() {
-    if (window.__umAppBound) return;
+    if (window.__umAppBound330) return;
 
-    window.__umAppBound = true;
+    window.__umAppBound330 = true;
 
-    window.addEventListener('um:organizationChanged', () => {
-      const container = resolveContainer();
+    window.addEventListener(
+      'um:authChanged',
+      event => {
+        const um = getUM();
 
-      if (container) {
-        navigate(state.activeRoute, container).catch(() => {});
-      }
-    });
+        if (event.detail?.event === 'SIGNED_OUT' || !um?.user()) {
+          state.mountToken++;
+          renderLogin(resolveContainer());
+          return;
+        }
 
-    window.addEventListener('um:connectivityChanged', (event) => {
-      const um = getUM();
-      const online = Boolean(event?.detail?.online);
-
-      notify(
-        online
-          ? 'Connexion rétablie — synchronisation en cours.'
-          : 'Mode hors connexion activé — brouillons locaux conservés.',
-        online ? 'info' : 'warn'
-      );
-
-      if (online) {
-        const saveModule = um?.modules?.sauvegarde;
-
-        if (typeof saveModule?.flushQueue === 'function') {
-          saveModule.flushQueue().catch(() => {});
+        if (
+          event.detail?.event === 'SIGNED_IN' ||
+          event.detail?.event === 'USER_UPDATED'
+        ) {
+          renderAuthenticatedApplication().catch(error => {
+            notify(error.message, 'error');
+          });
         }
       }
-    });
+    );
 
-    window.addEventListener('um:syncFlushed', (event) => {
-      const flushed = Number(event?.detail?.flushed || 0);
+    window.addEventListener(
+      'um:organizationsLoaded',
+      () => {
+        const um = getUM();
 
-      if (flushed > 0) {
-        notify(
-          `${flushed} opération(s) synchronisée(s) avec Supabase.`,
-          'success'
-        );
+        if (!um?.user()) return;
+
+        const container = resolveContainer();
+
+        if (!container) return;
+
+        if (um.organization?.()) {
+          navigate(state.activeRoute, container).catch(() => {});
+        } else {
+          renderOrganizationState(container);
+        }
       }
-    });
+    );
 
-    document.addEventListener('click', (event) => {
-      const target = event.target;
+    window.addEventListener(
+      'um:organizationChanged',
+      () => {
+        const um = getUM();
 
-      const link = target?.closest?.('[data-um-route]');
+        if (!um?.user()) return;
+
+        navigate(state.activeRoute).catch(() => {});
+      }
+    );
+
+    window.addEventListener(
+      'um:connectivityChanged',
+      event => {
+        const um = getUM();
+        const online = Boolean(event?.detail?.online);
+
+        notify(
+          online
+            ? 'Connexion rétablie — synchronisation en cours.'
+            : 'Mode hors connexion activé — brouillons locaux conservés.',
+          online ? 'info' : 'warn'
+        );
+
+        if (online) {
+          const saveModule = um?.modules?.sauvegarde;
+
+          if (typeof saveModule?.flushQueue === 'function') {
+            saveModule.flushQueue().catch(() => {});
+          }
+        }
+      }
+    );
+
+    window.addEventListener(
+      'um:syncFlushed',
+      event => {
+        const flushed = Number(event?.detail?.flushed || 0);
+
+        if (flushed > 0) {
+          notify(
+            `${flushed} opération(s) synchronisée(s) avec Supabase.`,
+            'success'
+          );
+        }
+      }
+    );
+
+    document.addEventListener('click', event => {
+      const link = event.target?.closest?.('[data-um-route]');
 
       if (!link) return;
 
@@ -306,6 +659,10 @@
       }
     });
   }
+
+  // ============================================================
+  // INITIALISATION
+  // ============================================================
 
   async function init(options) {
     const opts = options || {};
@@ -337,23 +694,6 @@
         );
       }
 
-      if (typeof um.init === 'function') {
-        await um.init(opts.supabaseClient || null);
-      }
-
-      const routes = getAvailableRoutes();
-
-      if (routes.length === 0) {
-        throw new Error(
-          'Aucun module n’est enregistré. Vérifiez le chargement des fichiers JavaScript.'
-        );
-      }
-
-      const requestedRoute =
-        clean(opts.route) ||
-        restoreRoute() ||
-        'responsabilites';
-
       const container = resolveContainer(
         opts.container || opts.containerId
       );
@@ -364,14 +704,60 @@
         );
       }
 
+      // Initialisation du noyau et restauration de la session.
+      if (typeof um.init === 'function') {
+        await um.init(opts.supabaseClient || null);
+      }
+
+      // Pas de session : afficher directement la connexion.
+      if (!um.user()) {
+        renderLogin(container);
+
+        state.initialized = true;
+
+        return {
+          version: APP_VERSION,
+          initialized: true,
+          authenticated: false,
+          screen: 'login'
+        };
+      }
+
+      // Attendre que les organisations soient chargées.
+      if (typeof um.loadUserOrganizations === 'function') {
+        await um.loadUserOrganizations();
+      }
+
+      // Compte connecté, mais aucune organisation utilisable.
+      if (!um.organization?.()) {
+        renderOrganizationState(container);
+
+        state.initialized = true;
+
+        return {
+          version: APP_VERSION,
+          initialized: true,
+          authenticated: true,
+          organization: null
+        };
+      }
+
+      const home = resolveHomeRoute();
+
+      const requestedRoute =
+        clean(opts.route) ||
+        restoreRoute() ||
+        home;
+
       const rendered = await navigate(
-        requestedRoute,
+        requestedRoute || home,
         container
       );
 
       if (!rendered) {
         throw new Error(
-          state.lastError || 'Impossible de charger la page initiale.'
+          state.lastError ||
+          'Impossible de charger la page initiale.'
         );
       }
 
@@ -380,6 +766,7 @@
       return {
         version: APP_VERSION,
         initialized: true,
+        authenticated: true,
         activeRoute: state.activeRoute,
         routes: getAvailableRoutes()
       };
@@ -410,6 +797,10 @@
     }
   }
 
+  // ============================================================
+  // ENREGISTREMENT
+  // ============================================================
+
   function registerApp() {
     const um = getUM();
 
@@ -421,6 +812,7 @@
       init,
       navigate,
       getAvailableRoutes,
+      renderAuthenticatedApplication,
       applyThemeTokens
     };
 
@@ -437,9 +829,15 @@
   registerApp();
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', registerApp, {
-      once: true
-    });
+    document.addEventListener(
+      'DOMContentLoaded',
+      registerApp,
+      { once: true }
+    );
   }
+
+  console.info(
+    `[U-MEAL PRO] App v${APP_VERSION} chargé.`
+  );
 
 })();
