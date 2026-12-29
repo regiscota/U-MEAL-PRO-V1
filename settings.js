@@ -2,23 +2,27 @@
 /* =========================================================
    U-MEAL PRO
    MODULE PARAMÈTRES
-   Version 1.0.0
+   Version 1.0.1
 
    Compatible avec :
-   - core.js 7.3.0
-   - ui.js 3.0
-   - app.js 5.9
+   - core.js 7.3.0+
+   - ui.js 3.0+
+   - app.js 5.9+
 
    Stockage :
    - IndexedDB : settings
-   - Isolation par organisation
+   - Isolation stricte par organisation
    - Sauvegarde via UM.save()
    - Lecture via UM.all()
 
-   IMPORTANT :
-   - Ne modifie aucun autre module.
-   - Ne supprime aucune donnée existante.
-   - Enregistre les préférences de chaque organisation.
+   CORRECTIONS V1.0.1 :
+   - Vérification stricte de l'organisation active
+   - Protection contre les chargements asynchrones obsolètes
+   - Protection contre les changements d'organisation
+   - Recherche des paramètres avec plusieurs clés d'organisation
+   - Validation des préférences avant sauvegarde
+   - Prévention des doubles soumissions
+   - Conservation des autres paramètres du module
    ========================================================= */
 
 (function () {
@@ -33,40 +37,60 @@
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const STORE = 'settings';
   const SETTING_KEY = 'application_preferences';
 
-  const DEFAULT_SETTINGS = {
+  const DEFAULT_SETTINGS = Object.freeze({
     language: 'fr',
     currency: 'XAF',
     date_format: 'DD/MM/YYYY',
     rows_per_page: 10,
     notifications_enabled: true,
     confirm_before_delete: true
-  };
+  });
 
-  let currentSettings = { ...DEFAULT_SETTINGS };
-  let currentRecord = null;
-  let currentOrganizationId = null;
+  let renderSequence = 0;
 
   /* =====================================================
-     OUTILS
+     1. OUTILS GÉNÉRAUX
      ===================================================== */
+
+  function normalizeId(value) {
+    if (
+      value === null ||
+      value === undefined ||
+      String(value).trim() === ''
+    ) {
+      return null;
+    }
+
+    return String(value).trim();
+  }
 
   function element(tag, attributes, content) {
     const node = document.createElement(tag);
 
     Object.entries(attributes || {}).forEach(([key, value]) => {
+      if (value === null || value === undefined) {
+        return;
+      }
+
       if (key === 'className') {
         node.className = value;
       } else if (key === 'text') {
         node.textContent = value;
       } else if (key === 'html') {
-        node.innerHTML = value;
-      } else if (key.startsWith('on') && typeof value === 'function') {
-        node.addEventListener(key.substring(2).toLowerCase(), value);
-      } else if (value !== null && value !== undefined) {
+        node.textContent = value;
+      } else if (
+        key.startsWith('on') &&
+        typeof value === 'function'
+      ) {
+        node.addEventListener(
+          key.substring(2).toLowerCase(),
+          value
+        );
+      } else {
         node.setAttribute(key, value);
       }
     });
@@ -80,7 +104,9 @@
 
   function getOrganization() {
     if (typeof UM.organization !== 'function') {
-      throw new Error('La fonction UM.organization() est indisponible.');
+      throw new Error(
+        'La fonction UM.organization() est indisponible.'
+      );
     }
 
     const organization = UM.organization();
@@ -89,22 +115,66 @@
       throw new Error('Aucune organisation active.');
     }
 
-    const id = organization.id || organization.organization_id;
+    const id = normalizeId(
+      organization.id ||
+      organization.organization_id
+    );
 
     if (!id) {
-      throw new Error('Identifiant de l’organisation active introuvable.');
+      throw new Error(
+        'Identifiant de l’organisation active introuvable.'
+      );
     }
 
     return {
-      id,
-      name: organization.name || organization.organization_name || 'Organisation active'
+      id: id,
+      name:
+        organization.name ||
+        organization.organization_name ||
+        'Organisation active'
     };
+  }
+
+  function isSameOrganization(organizationId) {
+    try {
+      const active = getOrganization();
+
+      return active.id === normalizeId(organizationId);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function getRecordOrganizationId(record) {
+    if (!record || typeof record !== 'object') {
+      return null;
+    }
+
+    return normalizeId(
+      record.organization_id ||
+      record.organizationId ||
+      record.orgId ||
+      record.org_id
+    );
+  }
+
+  function belongsToOrganization(record, organizationId) {
+    const recordOrgId = getRecordOrganizationId(record);
+    const expectedOrgId = normalizeId(organizationId);
+
+    return Boolean(
+      recordOrgId &&
+      expectedOrgId &&
+      recordOrgId === expectedOrgId
+    );
   }
 
   function showMessage(container, message, type) {
     const status = container.querySelector('#settings-status');
 
-    if (!status) return;
+    if (!status) {
+      return;
+    }
 
     status.textContent = message;
     status.style.display = 'block';
@@ -125,7 +195,78 @@
     }
   }
 
-  function createField(labelText, name, type, value, options) {
+  function isCurrentRender(token, container) {
+    return (
+      token === renderSequence &&
+      Boolean(container && container.isConnected)
+    );
+  }
+
+  /* =====================================================
+     2. NORMALISATION DES PARAMÈTRES
+     ===================================================== */
+
+  function normalizeSettings(value) {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      ...(value && typeof value === 'object' ? value : {})
+    };
+
+    const allowedLanguages = ['fr', 'en'];
+
+    const allowedCurrencies = [
+      'XAF',
+      'XOF',
+      'USD',
+      'EUR',
+      'GBP'
+    ];
+
+    const allowedDateFormats = [
+      'DD/MM/YYYY',
+      'YYYY-MM-DD',
+      'MM/DD/YYYY'
+    ];
+
+    if (!allowedLanguages.includes(settings.language)) {
+      settings.language = DEFAULT_SETTINGS.language;
+    }
+
+    if (!allowedCurrencies.includes(settings.currency)) {
+      settings.currency = DEFAULT_SETTINGS.currency;
+    }
+
+    if (!allowedDateFormats.includes(settings.date_format)) {
+      settings.date_format = DEFAULT_SETTINGS.date_format;
+    }
+
+    const rows = Number(settings.rows_per_page);
+
+    settings.rows_per_page =
+      Number.isInteger(rows) && rows >= 5 && rows <= 100
+        ? rows
+        : DEFAULT_SETTINGS.rows_per_page;
+
+    settings.notifications_enabled =
+      settings.notifications_enabled !== false;
+
+    settings.confirm_before_delete =
+      settings.confirm_before_delete !== false;
+
+    return settings;
+  }
+
+  /* =====================================================
+     3. CONSTRUCTION DES CHAMPS
+     ===================================================== */
+
+  function createField(
+    labelText,
+    name,
+    type,
+    value,
+    options
+  ) {
     const wrapper = element('div', {
       className: 'um-setting-field'
     });
@@ -146,7 +287,7 @@
     if (type === 'select') {
       input = element('select', {
         id: 'setting-' + name,
-        name
+        name: name
       });
 
       (options || []).forEach(option => {
@@ -155,9 +296,8 @@
           text: option.label
         });
 
-        if (String(option.value) === String(value)) {
-          opt.selected = true;
-        }
+        opt.selected =
+          String(option.value) === String(value);
 
         input.appendChild(opt);
       });
@@ -165,17 +305,17 @@
     } else if (type === 'checkbox') {
       input = element('input', {
         id: 'setting-' + name,
-        name,
+        name: name,
         type: 'checkbox'
       });
 
-      input.checked = Boolean(value);
+      input.checked = value === true;
 
     } else {
       input = element('input', {
         id: 'setting-' + name,
-        name,
-        type
+        name: name,
+        type: type
       });
 
       input.value = value;
@@ -193,8 +333,9 @@
       input.style.height = '20px';
     }
 
-    wrapper.appendChild(label);
-    wrapper.appendChild(input);
+    label.htmlFor = input.id;
+
+    wrapper.append(label, input);
 
     return wrapper;
   }
@@ -232,78 +373,140 @@
   }
 
   /* =====================================================
-     CHARGEMENT DES PARAMÈTRES
+     4. CHARGEMENT DES PARAMÈTRES
      ===================================================== */
 
-  async function loadSettings() {
-    const organization = getOrganization();
-
-    currentOrganizationId = organization.id;
-
+  async function loadSettings(organizationId) {
     if (typeof UM.all !== 'function') {
-      throw new Error('La fonction UM.all() est indisponible.');
+      throw new Error(
+        'La fonction UM.all() est indisponible.'
+      );
+    }
+
+    const expectedOrgId = normalizeId(organizationId);
+
+    if (!expectedOrgId) {
+      throw new Error(
+        'Identifiant de l’organisation invalide.'
+      );
+    }
+
+    if (!isSameOrganization(expectedOrgId)) {
+      throw new Error(
+        'L’organisation active a changé. Rechargez le module.'
+      );
     }
 
     const records = await UM.all(STORE);
 
+    if (!isSameOrganization(expectedOrgId)) {
+      throw new Error(
+        'L’organisation active a changé pendant le chargement.'
+      );
+    }
+
     const list = Array.isArray(records) ? records : [];
 
-    currentRecord = list.find(record => {
-      const recordOrg =
-        record.organization_id ||
-        record.orgId;
-
+    const currentRecord = list.find(record => {
       return (
+        record &&
         record.key === SETTING_KEY &&
-        recordOrg === currentOrganizationId
+        belongsToOrganization(record, expectedOrgId)
       );
     }) || null;
 
-    currentSettings = {
-      ...DEFAULT_SETTINGS,
-      ...(currentRecord && currentRecord.value
-        ? currentRecord.value
-        : {})
-    };
+    const settings = normalizeSettings(
+      currentRecord ? currentRecord.value : null
+    );
 
-    return organization;
+    return {
+      organizationId: expectedOrgId,
+      record: currentRecord,
+      settings: settings
+    };
   }
 
   /* =====================================================
-     COLLECTE DU FORMULAIRE
+     5. COLLECTE ET VALIDATION DU FORMULAIRE
      ===================================================== */
 
   function collectSettings(container) {
-    const form = container.querySelector('#umeal-settings-form');
+    const form = container.querySelector(
+      '#umeal-settings-form'
+    );
 
     if (!form) {
-      throw new Error('Formulaire des paramètres introuvable.');
+      throw new Error(
+        'Formulaire des paramètres introuvable.'
+      );
     }
 
     const data = new FormData(form);
 
-    return {
+    const settings = {
       language: data.get('language') || 'fr',
       currency: data.get('currency') || 'XAF',
-      date_format: data.get('date_format') || 'DD/MM/YYYY',
-      rows_per_page: Number(data.get('rows_per_page') || 10),
-      notifications_enabled: data.get('notifications_enabled') === 'on',
-      confirm_before_delete: data.get('confirm_before_delete') === 'on'
+      date_format:
+        data.get('date_format') || 'DD/MM/YYYY',
+
+      rows_per_page: Number(
+        data.get('rows_per_page') || 10
+      ),
+
+      notifications_enabled:
+        data.get('notifications_enabled') === 'on',
+
+      confirm_before_delete:
+        data.get('confirm_before_delete') === 'on'
     };
+
+    if (
+      !Number.isInteger(settings.rows_per_page) ||
+      settings.rows_per_page < 5 ||
+      settings.rows_per_page > 100
+    ) {
+      throw new Error(
+        'Le nombre de lignes doit être compris entre 5 et 100.'
+      );
+    }
+
+    const normalized = normalizeSettings(settings);
+
+    if (
+      normalized.language !== settings.language ||
+      normalized.currency !== settings.currency ||
+      normalized.date_format !== settings.date_format
+    ) {
+      throw new Error(
+        'Une préférence sélectionnée est invalide.'
+      );
+    }
+
+    return normalized;
   }
 
   /* =====================================================
-     ENREGISTREMENT
+     6. ENREGISTREMENT
      ===================================================== */
 
-  async function saveSettings(container, button) {
+  async function saveSettings(
+    container,
+    button,
+    context
+  ) {
+    if (context.saving) {
+      return;
+    }
+
+    context.saving = true;
+
+    const originalText = 'Enregistrer les paramètres';
+
     try {
       button.disabled = true;
       button.textContent = 'Enregistrement...';
 
-      const organization = getOrganization();
-
-      if (organization.id !== currentOrganizationId) {
+      if (!isSameOrganization(context.organizationId)) {
         throw new Error(
           'L’organisation active a changé. Rechargez les paramètres avant de continuer.'
         );
@@ -311,36 +514,65 @@
 
       const settings = collectSettings(container);
 
-      if (!Number.isInteger(settings.rows_per_page) ||
-          settings.rows_per_page < 5 ||
-          settings.rows_per_page > 100) {
+      if (!isSameOrganization(context.organizationId)) {
         throw new Error(
-          'Le nombre de lignes doit être compris entre 5 et 100.'
+          'L’organisation active a changé. Sauvegarde annulée.'
         );
       }
 
       if (typeof UM.save !== 'function') {
-        throw new Error('La fonction UM.save() est indisponible.');
+        throw new Error(
+          'La fonction UM.save() est indisponible.'
+        );
+      }
+
+      const currentRecord = context.record;
+
+      if (
+        currentRecord &&
+        !belongsToOrganization(
+          currentRecord,
+          context.organizationId
+        )
+      ) {
+        throw new Error(
+          'Le paramètre existant ne correspond pas à l’organisation active.'
+        );
       }
 
       const record = {
         ...(currentRecord || {}),
-        id: currentRecord
+
+        id: currentRecord && currentRecord.id
           ? currentRecord.id
-          : 'umeal-settings-' + currentOrganizationId,
+          : 'umeal-settings-' + context.organizationId,
+
         key: SETTING_KEY,
         category: 'application',
         name: 'Préférences générales',
         value: settings,
-        organization_id: currentOrganizationId,
-        orgId: currentOrganizationId,
+
+        organization_id: context.organizationId,
+        orgId: context.organizationId,
+
         updated_at: new Date().toISOString()
       };
 
       await UM.save(STORE, record);
 
-      currentRecord = record;
-      currentSettings = { ...settings };
+      /*
+       * Vérification après sauvegarde :
+       * évite d'afficher un succès dans un espace
+       * qui n'est plus celui de la sauvegarde.
+       */
+      if (!isSameOrganization(context.organizationId)) {
+        throw new Error(
+          'L’organisation active a changé après la sauvegarde. Vérifiez les paramètres dans leur organisation d’origine.'
+        );
+      }
+
+      context.record = record;
+      context.settings = { ...settings };
 
       showMessage(
         container,
@@ -349,7 +581,10 @@
       );
 
     } catch (error) {
-      console.error('[U-MEAL PRO] Erreur paramètres :', error);
+      console.error(
+        '[U-MEAL PRO] Erreur paramètres :',
+        error
+      );
 
       showMessage(
         container,
@@ -360,19 +595,27 @@
       );
 
     } finally {
-      button.disabled = false;
-      button.textContent = 'Enregistrer les paramètres';
+      context.saving = false;
+
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = originalText;
+      }
     }
   }
 
   /* =====================================================
-     AFFICHAGE DU MODULE
+     7. AFFICHAGE DU MODULE
      ===================================================== */
 
   async function render(container) {
     if (!container) {
-      throw new Error('Conteneur du module Paramètres introuvable.');
+      throw new Error(
+        'Conteneur du module Paramètres introuvable.'
+      );
     }
+
+    const renderToken = ++renderSequence;
 
     container.innerHTML = '';
 
@@ -389,14 +632,13 @@
     title.style.color = '#356B35';
 
     const subtitle = element('p', {
-      text: 'Configuration et préférences de votre espace U-MEAL PRO.'
+      text:
+        'Configuration et préférences de votre espace U-MEAL PRO.'
     });
 
     subtitle.style.color = '#666';
 
-    header.appendChild(title);
-    header.appendChild(subtitle);
-
+    header.append(title, subtitle);
     page.appendChild(header);
 
     const status = element('div', {
@@ -409,7 +651,28 @@
     container.appendChild(page);
 
     try {
-      const organization = await loadSettings();
+      const organization = getOrganization();
+
+      const loaded = await loadSettings(organization.id);
+
+      if (!isCurrentRender(renderToken, container)) {
+        return;
+      }
+
+      if (!isSameOrganization(organization.id)) {
+        throw new Error(
+          'L’organisation active a changé pendant le chargement.'
+        );
+      }
+
+      const context = {
+        organizationId: organization.id,
+        record: loaded.record,
+        settings: loaded.settings,
+        saving: false
+      };
+
+      /* ORGANISATION ACTIVE */
 
       const organizationInfo = createSection(
         'Organisation active',
@@ -426,6 +689,8 @@
       organizationInfo.appendChild(organizationName);
       page.appendChild(organizationInfo);
 
+      /* FORMULAIRE */
+
       const form = element('form', {
         id: 'umeal-settings-form'
       });
@@ -433,12 +698,20 @@
       form.addEventListener('submit', event => {
         event.preventDefault();
 
-        const button = form.querySelector('[type="submit"]');
+        if (!isCurrentRender(renderToken, container)) {
+          return;
+        }
 
-        saveSettings(container, button);
+        const button = form.querySelector(
+          '[type="submit"]'
+        );
+
+        if (button) {
+          saveSettings(container, button, context);
+        }
       });
 
-      /* PRÉFÉRENCES GÉNÉRALES */
+      /* 1. PRÉFÉRENCES GÉNÉRALES */
 
       const general = createSection(
         '1. Préférences générales',
@@ -449,7 +722,7 @@
         'Langue de l’application',
         'language',
         'select',
-        currentSettings.language,
+        context.settings.language,
         [
           { value: 'fr', label: 'Français' },
           { value: 'en', label: 'English' }
@@ -460,13 +733,28 @@
         'Devise principale',
         'currency',
         'select',
-        currentSettings.currency,
+        context.settings.currency,
         [
-          { value: 'XAF', label: 'Franc CFA - BEAC (XAF)' },
-          { value: 'XOF', label: 'Franc CFA - BCEAO (XOF)' },
-          { value: 'USD', label: 'Dollar américain (USD)' },
-          { value: 'EUR', label: 'Euro (EUR)' },
-          { value: 'GBP', label: 'Livre sterling (GBP)' }
+          {
+            value: 'XAF',
+            label: 'Franc CFA - BEAC (XAF)'
+          },
+          {
+            value: 'XOF',
+            label: 'Franc CFA - BCEAO (XOF)'
+          },
+          {
+            value: 'USD',
+            label: 'Dollar américain (USD)'
+          },
+          {
+            value: 'EUR',
+            label: 'Euro (EUR)'
+          },
+          {
+            value: 'GBP',
+            label: 'Livre sterling (GBP)'
+          }
         ]
       ));
 
@@ -474,17 +762,26 @@
         'Format des dates',
         'date_format',
         'select',
-        currentSettings.date_format,
+        context.settings.date_format,
         [
-          { value: 'DD/MM/YYYY', label: 'JJ/MM/AAAA' },
-          { value: 'YYYY-MM-DD', label: 'AAAA-MM-JJ' },
-          { value: 'MM/DD/YYYY', label: 'MM/JJ/AAAA' }
+          {
+            value: 'DD/MM/YYYY',
+            label: 'JJ/MM/AAAA'
+          },
+          {
+            value: 'YYYY-MM-DD',
+            label: 'AAAA-MM-JJ'
+          },
+          {
+            value: 'MM/DD/YYYY',
+            label: 'MM/JJ/AAAA'
+          }
         ]
       ));
 
       form.appendChild(general);
 
-      /* AFFICHAGE */
+      /* 2. AFFICHAGE */
 
       const display = createSection(
         '2. Préférences d’affichage',
@@ -495,7 +792,7 @@
         'Nombre de lignes par page',
         'rows_per_page',
         'select',
-        currentSettings.rows_per_page,
+        context.settings.rows_per_page,
         [
           { value: 5, label: '5 lignes' },
           { value: 10, label: '10 lignes' },
@@ -508,7 +805,7 @@
 
       form.appendChild(display);
 
-      /* CONFIDENTIALITÉ ET NOTIFICATIONS */
+      /* 3. NOTIFICATIONS ET CONFIRMATIONS */
 
       const preferences = createSection(
         '3. Notifications et confirmations',
@@ -519,19 +816,19 @@
         'Activer les notifications',
         'notifications_enabled',
         'checkbox',
-        currentSettings.notifications_enabled
+        context.settings.notifications_enabled
       ));
 
       preferences.appendChild(createField(
         'Demander confirmation avant une suppression',
         'confirm_before_delete',
         'checkbox',
-        currentSettings.confirm_before_delete
+        context.settings.confirm_before_delete
       ));
 
       form.appendChild(preferences);
 
-      /* BOUTON */
+      /* BOUTON DE SAUVEGARDE */
 
       const actions = element('div');
 
@@ -557,6 +854,8 @@
 
       page.appendChild(form);
 
+      /* PIED DE PAGE */
+
       const footer = element('p', {
         text: 'U-MEAL PRO — Module Paramètres v' + VERSION
       });
@@ -568,7 +867,14 @@
       page.appendChild(footer);
 
     } catch (error) {
-      console.error('[U-MEAL PRO] Chargement paramètres :', error);
+      console.error(
+        '[U-MEAL PRO] Chargement paramètres :',
+        error
+      );
+
+      if (!isCurrentRender(renderToken, container)) {
+        return;
+      }
 
       showMessage(
         container,
@@ -581,7 +887,7 @@
   }
 
   /* =====================================================
-     ENREGISTREMENT DANS LE REGISTRE DES MODULES
+     8. ENREGISTREMENT DANS LE REGISTRE DES MODULES
      ===================================================== */
 
   UM.pages.parametres = {
@@ -591,7 +897,9 @@
   };
 
   console.info(
-    '[U-MEAL PRO] Module Paramètres v' + VERSION + ' chargé.'
+    '[U-MEAL PRO] Module Paramètres v' +
+    VERSION +
+    ' chargé.'
   );
 
 })();
