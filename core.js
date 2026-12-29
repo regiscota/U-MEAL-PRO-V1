@@ -3,7 +3,7 @@
  * U-MEAL PRO V1
  * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & CONTRATS
  * Fichier : core.js
- * VERSION : 7.3.3
+ * VERSION : 7.3.4
  * Compatible : responsabilites.js v1.9.6 / super-api v1.9.4
  * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  const CORE_VERSION = '7.3.3';
+  const CORE_VERSION = '7.3.4';
   const STORAGE_BUCKET = 'umeal-media';
   const ORG_STORAGE_KEY = 'umeal_v1_active_org';
 
@@ -54,6 +54,10 @@
     UM.state || {}
   );
 
+  // ============================================================
+  // OUTILS
+  // ============================================================
+
   function isValidUuid(value) {
     return typeof value === 'string' && UUID_RE.test(value.trim());
   }
@@ -89,6 +93,10 @@
     }
   }
 
+  // ============================================================
+  // CLIENT SUPABASE
+  // ============================================================
+
   function getClient() {
     if (UM.state.supabase) return UM.state.supabase;
 
@@ -104,6 +112,10 @@
     UM.state.supabase = client || null;
     return UM.state.supabase;
   }
+
+  // ============================================================
+  // ORGANISATIONS
+  // ============================================================
 
   function normalizeOrganization(org) {
     if (!org) return null;
@@ -218,6 +230,82 @@
     }
   }
 
+  // ============================================================
+  // NOTIFICATIONS
+  // ============================================================
+
+  function ensureToastContainer() {
+    let element = document.getElementById('um-toast-container');
+
+    if (element) return element;
+
+    element = document.createElement('div');
+    element.id = 'um-toast-container';
+
+    element.style.cssText =
+      'position:fixed;right:16px;bottom:16px;z-index:9999;' +
+      'display:flex;flex-direction:column;gap:8px;max-width:360px;';
+
+    document.body.appendChild(element);
+
+    return element;
+  }
+
+  function toast(message, type) {
+    const text = clean(message);
+
+    if (!text) return;
+
+    if (typeof document === 'undefined' || !document.body) return;
+
+    const colors = {
+      success: {
+        bg: '#f0fdf4',
+        border: '#86efac',
+        fg: '#166534'
+      },
+      error: {
+        bg: '#fef2f2',
+        border: '#fca5a5',
+        fg: '#991b1b'
+      },
+      warn: {
+        bg: '#fffbeb',
+        border: '#fcd34d',
+        fg: '#92400e'
+      },
+      info: {
+        bg: '#eff6ff',
+        border: '#93c5fd',
+        fg: '#1e40af'
+      }
+    };
+
+    const color = colors[type || 'info'] || colors.info;
+    const container = ensureToastContainer();
+    const item = document.createElement('div');
+
+    item.style.cssText =
+      `background:${color.bg};border:1px solid ${color.border};` +
+      `color:${color.fg};padding:10px 14px;border-radius:8px;` +
+      'font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);';
+
+    item.textContent = text;
+    container.appendChild(item);
+
+    setTimeout(() => item.remove(), 4200);
+  }
+
+  async function confirmDialog(message) {
+    return window.confirm(
+      String(message || 'Confirmer cette opération ?')
+    );
+  }
+
+  // ============================================================
+  // AUTHENTIFICATION : SESSION
+  // ============================================================
+
   async function refreshSession() {
     const client = getClient();
 
@@ -266,6 +354,149 @@
     }
   }
 
+  // ============================================================
+  // AUTHENTIFICATION : CONNEXION
+  // ============================================================
+
+  async function login(email, password) {
+    const client = getClient();
+
+    if (!client || !client.auth) {
+      throw new Error('Client Supabase Auth indisponible.');
+    }
+
+    const cleanEmail = clean(email);
+
+    if (!cleanEmail || !password) {
+      throw new Error(
+        'Veuillez saisir votre adresse e-mail et votre mot de passe.'
+      );
+    }
+
+    if (typeof client.auth.signInWithPassword !== 'function') {
+      throw new Error('La fonction de connexion Supabase est indisponible.');
+    }
+
+    try {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: cleanEmail,
+        password
+      });
+
+      if (error) throw error;
+
+      if (!data?.session || !data?.user) {
+        throw new Error('Supabase n’a retourné aucune session utilisateur.');
+      }
+
+      UM.state.session = data.session;
+
+      UM.state.user = {
+        id: data.user.id,
+        email: data.user.email || '',
+        name:
+          data.user.user_metadata?.full_name ||
+          data.user.user_metadata?.name ||
+          data.user.email ||
+          'Utilisateur',
+        global_role: ''
+      };
+
+      UM.state.profile = null;
+      UM.state.organizations = [];
+      UM.state.organizationLoadError = null;
+
+      setOrganization(null, { silent: true });
+
+      // Chargement du profil et des organisations
+      await loadUserOrganizations();
+
+      window.dispatchEvent(
+        new CustomEvent('um:authChanged', {
+          detail: {
+            user: UM.state.user,
+            session: UM.state.session
+          }
+        })
+      );
+
+      if (UM.state.organizationLoadError) {
+        toast(
+          'Connexion réussie, mais le chargement des organisations a échoué : ' +
+          UM.state.organizationLoadError,
+          'warn'
+        );
+      } else {
+        toast('Connexion réussie.', 'success');
+      }
+
+      return UM.state.user;
+
+    } catch (error) {
+      UM.state.session = null;
+      UM.state.user = null;
+      UM.state.profile = null;
+      UM.state.organizations = [];
+
+      setOrganization(null, { silent: true });
+
+      const message =
+        error?.message || 'Échec de la connexion.';
+
+      toast(message, 'error');
+
+      throw error;
+    }
+  }
+
+  // ============================================================
+  // AUTHENTIFICATION : DÉCONNEXION
+  // ============================================================
+
+  async function logout() {
+    const client = getClient();
+
+    if (!client || !client.auth) {
+      throw new Error('Client Supabase Auth indisponible.');
+    }
+
+    if (typeof client.auth.signOut !== 'function') {
+      throw new Error('La fonction de déconnexion est indisponible.');
+    }
+
+    const { error } = await client.auth.signOut();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    UM.state.session = null;
+    UM.state.user = null;
+    UM.state.profile = null;
+    UM.state.organizations = [];
+    UM.state.organizationLoadError = null;
+    UM.state.sessionError = null;
+
+    setOrganization(null, { silent: true });
+
+    window.dispatchEvent(
+      new CustomEvent('um:authChanged', {
+        detail: {
+          user: null,
+          session: null
+        }
+      })
+    );
+
+    toast('Déconnexion réussie.', 'success');
+
+    return true;
+  }
+
+  // ============================================================
+  // CHARGEMENT DU PROFIL ET DES ORGANISATIONS
+  // ============================================================
+
   async function loadUserOrganizations() {
     const client = getClient();
     const currentUser = user();
@@ -302,6 +533,10 @@
         throw new Error(
           'Profil utilisateur introuvable dans la table profiles.'
         );
+      }
+
+      if (profile.active === false) {
+        throw new Error('Ce compte utilisateur est désactivé.');
       }
 
       UM.state.profile = profile;
@@ -378,7 +613,6 @@
 
       if (!currentIsAccessible) {
         const next = UM.state.organizations[0] || null;
-
         setOrganization(next);
       }
 
@@ -407,73 +641,9 @@
     }
   }
 
-  function ensureToastContainer() {
-    let element = document.getElementById('um-toast-container');
-
-    if (element) return element;
-
-    element = document.createElement('div');
-    element.id = 'um-toast-container';
-
-    element.style.cssText =
-      'position:fixed;right:16px;bottom:16px;z-index:9999;' +
-      'display:flex;flex-direction:column;gap:8px;max-width:360px;';
-
-    document.body.appendChild(element);
-
-    return element;
-  }
-
-  function toast(message, type) {
-    const text = clean(message);
-
-    if (!text) return;
-
-    if (typeof document === 'undefined' || !document.body) return;
-
-    const colors = {
-      success: {
-        bg: '#f0fdf4',
-        border: '#86efac',
-        fg: '#166534'
-      },
-      error: {
-        bg: '#fef2f2',
-        border: '#fca5a5',
-        fg: '#991b1b'
-      },
-      warn: {
-        bg: '#fffbeb',
-        border: '#fcd34d',
-        fg: '#92400e'
-      },
-      info: {
-        bg: '#eff6ff',
-        border: '#93c5fd',
-        fg: '#1e40af'
-      }
-    };
-
-    const color = colors[type || 'info'] || colors.info;
-    const container = ensureToastContainer();
-    const item = document.createElement('div');
-
-    item.style.cssText =
-      `background:${color.bg};border:1px solid ${color.border};` +
-      `color:${color.fg};padding:10px 14px;border-radius:8px;` +
-      'font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);';
-
-    item.textContent = text;
-    container.appendChild(item);
-
-    setTimeout(() => item.remove(), 4200);
-  }
-
-  async function confirmDialog(message) {
-    return window.confirm(
-      String(message || 'Confirmer cette opération ?')
-    );
-  }
+  // ============================================================
+  // SUPER API
+  // ============================================================
 
   async function callSuperApi(payload, options) {
     const opts = options || {};
@@ -532,6 +702,10 @@
     return result.data;
   }
 
+  // ============================================================
+  // CONNEXION INTERNET
+  // ============================================================
+
   function bindNetworkListeners() {
     if (UM.state._networkBound || typeof window === 'undefined') {
       return;
@@ -553,6 +727,10 @@
     window.addEventListener('offline', updateOnline);
   }
 
+  // ============================================================
+  // INITIALISATION
+  // ============================================================
+
   async function init(client) {
     bindNetworkListeners();
 
@@ -569,6 +747,7 @@
     } else {
       UM.state.organizations = [];
       UM.state.profile = null;
+      UM.state.organizationLoadError = null;
 
       if (organization()) {
         setOrganization(null);
@@ -580,22 +759,41 @@
     return UM.state;
   }
 
+  // ============================================================
+  // ENREGISTREMENT DES FONCTIONS PUBLIQUES
+  // ============================================================
+
   Object.assign(UM, {
     version: CORE_VERSION,
+
     isValidUuid,
     escapeHtml,
+
     getClient,
     setClient,
+
     user,
     organization,
     requireOrganization,
     setOrganization,
+
     refreshSession,
     loadUserOrganizations,
+
+    login,
+    logout,
+
     callSuperApi,
+
     toast,
     confirm: confirmDialog,
+
     init
   });
 
+  console.info(
+    `[U-MEAL PRO] Core v${CORE_VERSION} chargé.`
+  );
+
 })();
+
