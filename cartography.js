@@ -2,7 +2,7 @@
 /* =====================================================
    U-MEAL PRO
    CARTOGRAPHIE INTERACTIVE MULTI-SOURCES
-   Version 2.3.0
+   Version 2.3.1
    Leaflet + OpenStreetMap
 
    SOURCES :
@@ -14,12 +14,18 @@
    - Distributions
    - Enregistrements / données Kobo (records)
 
+   CORRECTIONS V2.3.1 :
+   - Identifiants de marqueurs déterministes
+   - Protection contre les initialisations concurrentes
+   - Isolation organisationnelle renforcée
+   - Vérification après chaque opération asynchrone
+   - Recherche GPS imbriquée protégée contre les cycles
+   - Gestion améliorée des erreurs et nouvelles tentatives
+   - Nettoyage sécurisé des anciennes cartes
+
    PROTECTIONS :
-   - Isolation stricte par organisation
    - Aucune position GPS fictive
    - Validation stricte des coordonnées
-   - Protection contre les changements d'organisation
-   - Chargement indépendant des sources
    - Conservation des données locales
    - Aucune suppression de données
    - Aucune modification de Supabase
@@ -36,7 +42,7 @@
     );
   }
 
-  const VERSION = '2.3.0';
+  const VERSION = '2.3.1';
 
   const LEAFLET_JS =
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
@@ -180,7 +186,247 @@
   let mapSequence = 0;
 
   /* =================================================
-     1. CHARGEMENT DES STYLES LEAFLET
+     1. OUTILS GÉNÉRAUX
+     ================================================= */
+
+  function normalizeId(value) {
+    if (
+      value === null ||
+      value === undefined
+    ) {
+      return null;
+    }
+
+    const normalized = String(value).trim();
+
+    return normalized || null;
+  }
+
+  function safeValue(value) {
+    if (
+      value === null ||
+      value === undefined ||
+      String(value).trim() === ''
+    ) {
+      return 'Non renseigné';
+    }
+
+    return String(value).trim();
+  }
+
+  function firstValue(record, fields) {
+    if (!record || typeof record !== 'object') {
+      return null;
+    }
+
+    for (const field of fields) {
+      const value = record[field];
+
+      if (
+        value !== null &&
+        value !== undefined &&
+        String(value).trim() !== ''
+      ) {
+        return value;
+      }
+    }
+
+    return null;
+  }
+
+  function normalizeText(value) {
+    return String(value || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\s-]+/g, '_');
+  }
+
+  function getRecordStatus(record) {
+    return normalizeText(
+      firstValue(record, [
+        'status',
+        'statut',
+        'project_status',
+        'activity_status',
+        'mission_status'
+      ]) || 'unknown'
+    );
+  }
+
+  function getStatusLabel(status) {
+    const labels = {
+      ongoing: 'En cours',
+      active: 'Actif',
+      en_cours: 'En cours',
+      en_execution: 'En exécution',
+      execution: 'En cours',
+      in_progress: 'En cours',
+
+      completed: 'Terminé',
+      finished: 'Terminé',
+      termine: 'Terminé',
+      terminee: 'Terminée',
+      acheve: 'Achevé',
+      achevee: 'Achevée',
+      closed: 'Clôturé',
+      cloture: 'Clôturé',
+
+      planned: 'Planifié',
+      planifie: 'Planifié',
+      planifiee: 'Planifiée',
+      pending: 'En attente',
+      en_attente: 'En attente',
+
+      suspended: 'Suspendu',
+      suspendu: 'Suspendu',
+      suspendue: 'Suspendue',
+      paused: 'En pause',
+      en_pause: 'En pause',
+
+      cancelled: 'Annulé',
+      canceled: 'Annulé',
+      annule: 'Annulé',
+      annulee: 'Annulée',
+      abandoned: 'Abandonné',
+
+      unknown: 'Non renseigné'
+    };
+
+    return labels[status] || safeValue(status);
+  }
+
+  function getStatusColor(status) {
+    return STATUS_COLORS[status] || COLORS.grey;
+  }
+
+  /* =================================================
+     2. ISOLATION ORGANISATIONNELLE
+     ================================================= */
+
+  function getOrganizationId(record) {
+    if (!record || typeof record !== 'object') {
+      return null;
+    }
+
+    return normalizeId(
+      firstValue(record, [
+        'organization_id',
+        'organizationId',
+        'orgId',
+        'org_id'
+      ])
+    );
+  }
+
+  function belongsToOrganization(record, organizationId) {
+    const recordOrgId = getOrganizationId(record);
+    const expectedOrgId = normalizeId(organizationId);
+
+    /*
+     * Refus systématique si une des deux organisations
+     * n'est pas identifiable.
+     */
+    return Boolean(
+      recordOrgId &&
+      expectedOrgId &&
+      recordOrgId === expectedOrgId
+    );
+  }
+
+  function getActiveOrganization() {
+    return typeof UM.organization === 'function'
+      ? UM.organization()
+      : null;
+  }
+
+  function getActiveOrganizationId() {
+    const organization = getActiveOrganization();
+
+    return organization
+      ? normalizeId(organization.id)
+      : null;
+  }
+
+  function isCurrentRender(token, organizationId) {
+    const expectedOrgId = normalizeId(organizationId);
+    const activeOrgId = getActiveOrganizationId();
+
+    return Boolean(
+      token === activeMapToken &&
+      expectedOrgId &&
+      activeOrgId &&
+      activeOrgId === expectedOrgId
+    );
+  }
+
+  function isValidRender(token, organizationId, element) {
+    return Boolean(
+      element &&
+      element.isConnected &&
+      isCurrentRender(token, organizationId)
+    );
+  }
+
+  /* =================================================
+     3. IDENTIFIANTS STABLES
+     ================================================= */
+
+  function stableHash(value) {
+    const text = String(value || '');
+
+    let hash = 2166136261;
+
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+
+      hash = Math.imul(hash, 16777619);
+    }
+
+    return (hash >>> 0).toString(36);
+  }
+
+  function getStableRecordId(record, sourceKey, index) {
+    const explicitId = firstValue(record, [
+      'id',
+      'uuid',
+      '_id',
+      'submission_id',
+      '_uuid',
+      '_submission_id'
+    ]);
+
+    if (explicitId !== null) {
+      return String(sourceKey) + '-' + String(explicitId);
+    }
+
+    let serialized = '';
+
+    try {
+      serialized = JSON.stringify(record);
+    } catch (error) {
+      serialized = String(index);
+    }
+
+    const organizationId =
+      getOrganizationId(record) || 'org';
+
+    return (
+      String(sourceKey) +
+      '-' +
+      stableHash(
+        organizationId +
+        '|' +
+        String(index) +
+        '|' +
+        serialized
+      )
+    );
+  }
+
+  /* =================================================
+     4. CHARGEMENT DES STYLES LEAFLET
      ================================================= */
 
   function loadMapStyles() {
@@ -202,7 +448,7 @@
   }
 
   /* =================================================
-     2. CHARGEMENT DE LEAFLET
+     5. CHARGEMENT DE LEAFLET
      ================================================= */
 
   function loadLeaflet() {
@@ -263,6 +509,9 @@
         if (script.dataset.umealFailed === 'true') {
           script.remove();
           script = null;
+        } else if (script.dataset.umealLoaded === 'true' && window.L) {
+          resolve(window.L);
+          return;
         } else {
           script.addEventListener(
             'load',
@@ -296,7 +545,7 @@
   }
 
   /* =================================================
-     3. STYLES DU MODULE
+     6. STYLES DU MODULE
      ================================================= */
 
   function installMapStyles() {
@@ -578,161 +827,7 @@
   }
 
   /* =================================================
-     4. OUTILS GÉNÉRAUX
-     ================================================= */
-
-  function safeValue(value) {
-    if (
-      value === null ||
-      value === undefined ||
-      String(value).trim() === ''
-    ) {
-      return 'Non renseigné';
-    }
-
-    return String(value).trim();
-  }
-
-  function firstValue(record, fields) {
-    if (!record || typeof record !== 'object') {
-      return null;
-    }
-
-    for (const field of fields) {
-      const value = record[field];
-
-      if (
-        value !== null &&
-        value !== undefined &&
-        String(value).trim() !== ''
-      ) {
-        return value;
-      }
-    }
-
-    return null;
-  }
-
-  function normalizeText(value) {
-    return String(value || '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[\s-]+/g, '_');
-  }
-
-  function getRecordStatus(record) {
-    return normalizeText(
-      firstValue(record, [
-        'status',
-        'statut',
-        'project_status',
-        'activity_status',
-        'mission_status'
-      ]) || 'unknown'
-    );
-  }
-
-  function getStatusLabel(status) {
-    const labels = {
-      ongoing: 'En cours',
-      active: 'Actif',
-      en_cours: 'En cours',
-      en_execution: 'En exécution',
-      execution: 'En cours',
-      in_progress: 'En cours',
-
-      completed: 'Terminé',
-      finished: 'Terminé',
-      termine: 'Terminé',
-      terminee: 'Terminée',
-      acheve: 'Achevé',
-      achevee: 'Achevée',
-      closed: 'Clôturé',
-      cloture: 'Clôturé',
-
-      planned: 'Planifié',
-      planifie: 'Planifié',
-      planifiee: 'Planifiée',
-      pending: 'En attente',
-      en_attente: 'En attente',
-
-      suspended: 'Suspendu',
-      suspendu: 'Suspendu',
-      suspendue: 'Suspendue',
-      paused: 'En pause',
-      en_pause: 'En pause',
-
-      cancelled: 'Annulé',
-      canceled: 'Annulé',
-      annule: 'Annulé',
-      annulee: 'Annulée',
-      abandoned: 'Abandonné',
-
-      unknown: 'Non renseigné'
-    };
-
-    return labels[status] || safeValue(status);
-  }
-
-  function getStatusColor(status) {
-    return STATUS_COLORS[status] || COLORS.grey;
-  }
-
-  function getOrganizationId(record) {
-    if (!record || typeof record !== 'object') {
-      return null;
-    }
-
-    const value =
-      record.organization_id ||
-      record.organizationId ||
-      record.orgId ||
-      record.org_id;
-
-    return value === null || value === undefined
-      ? null
-      : String(value);
-  }
-
-  function belongsToOrganization(record, organizationId) {
-    const recordOrgId = getOrganizationId(record);
-
-    /*
-     * Sécurité : une donnée sans organisation identifiable
-     * n'est jamais affichée sur la carte.
-     */
-    return Boolean(
-      recordOrgId &&
-      organizationId &&
-      recordOrgId === String(organizationId)
-    );
-  }
-
-  function getActiveOrganization() {
-    return typeof UM.organization === 'function'
-      ? UM.organization()
-      : null;
-  }
-
-  function getActiveOrganizationId() {
-    const organization = getActiveOrganization();
-
-    return organization && organization.id
-      ? String(organization.id)
-      : null;
-  }
-
-  function isCurrentRender(token, organizationId) {
-    return (
-      token === activeMapToken &&
-      getActiveOrganizationId() === String(organizationId)
-    );
-  }
-
-  /* =================================================
-     5. EXTRACTION ET VALIDATION DES COORDONNÉES GPS
+     7. EXTRACTION ET VALIDATION GPS
      ================================================= */
 
   function validateCoordinates(latitude, longitude) {
@@ -766,10 +861,6 @@
       return null;
     }
 
-    /*
-     * Rejette les coordonnées nulles, qui ne constituent
-     * généralement pas une position GPS exploitable.
-     */
     if (lat === 0 && lng === 0) {
       return null;
     }
@@ -787,10 +878,6 @@
         return null;
       }
 
-      /*
-       * Les champs GeoJSON utilisent [longitude, latitude].
-       * Les tableaux geopoint Kobo sont généralement [latitude, longitude].
-       */
       if (
         String(key || '').toLowerCase().includes('geojson')
       ) {
@@ -841,12 +928,6 @@
         return null;
       }
 
-      /*
-       * Formats acceptés :
-       * "6.6111 20.9394"
-       * "6.6111,20.9394"
-       * "6.6111 20.9394 0 10" (format geopoint Kobo)
-       */
       const parts = normalized
         .replace(/;/g, ' ')
         .replace(/,/g, ' ')
@@ -864,10 +945,18 @@
     return null;
   }
 
-  function findCoordinates(record) {
+  function findCoordinates(record, visited) {
     if (!record || typeof record !== 'object') {
       return null;
     }
+
+    const seen = visited || new WeakSet();
+
+    if (seen.has(record)) {
+      return null;
+    }
+
+    seen.add(record);
 
     /*
      * 1. Coordonnées directement sur l'enregistrement.
@@ -917,9 +1006,7 @@
     }
 
     /*
-     * 3. Recherche dans les structures imbriquées courantes.
-     * La recherche est limitée aux conteneurs connus pour
-     * éviter de parcourir arbitrairement tous les objets.
+     * 3. Structures imbriquées courantes.
      */
     const nestedFields = [
       'data',
@@ -944,7 +1031,7 @@
         nested &&
         typeof nested === 'object'
       ) {
-        const found = findCoordinates(nested);
+        const found = findCoordinates(nested, seen);
 
         if (found) {
           return found;
@@ -953,13 +1040,9 @@
     }
 
     /*
-     * 4. Recherche dans les champs de formulaire.
-     * Certains imports Kobo utilisent des noms de questions
-     * personnalisés pour le geopoint.
+     * 4. Champs personnalisés Kobo.
      */
-    const keys = Object.keys(record);
-
-    for (const key of keys) {
+    for (const key of Object.keys(record)) {
       const normalizedKey = normalizeText(key);
 
       const isGeoField =
@@ -985,11 +1068,34 @@
       }
     }
 
+    /*
+     * 5. Recherche limitée dans les tableaux d'objets.
+     */
+    for (const field of nestedFields) {
+      const nested = record[field];
+
+      if (!Array.isArray(nested)) {
+        continue;
+      }
+
+      for (const item of nested) {
+        if (!item || typeof item !== 'object') {
+          continue;
+        }
+
+        const found = findCoordinates(item, seen);
+
+        if (found) {
+          return found;
+        }
+      }
+    }
+
     return null;
   }
 
   /* =================================================
-     6. NORMALISATION DES SOURCES
+     8. NORMALISATION DES SOURCES
      ================================================= */
 
   function getSourceDefinition(sourceKey) {
@@ -1034,7 +1140,12 @@
     }).map(String).join(' · ');
   }
 
-  function normalizeFeature(record, source, organizationId) {
+  function normalizeFeature(
+    record,
+    source,
+    organizationId,
+    index
+  ) {
     if (
       !record ||
       typeof record !== 'object' ||
@@ -1052,17 +1163,18 @@
     const status = getRecordStatus(record);
 
     return {
-      id: String(
-        record.id ||
-        record.uuid ||
-        record._id ||
-        source.key + '-' + Math.random().toString(36).slice(2)
+      id: getStableRecordId(
+        record,
+        source.key,
+        index
       ),
 
       sourceKey: source.key,
       sourceLabel: source.label,
       sourceColor: source.color,
+
       title: getRecordTitle(record, source),
+
       code: firstValue(record, [
         'code',
         'project_code',
@@ -1071,17 +1183,23 @@
         'activity_code',
         'reference'
       ]),
+
       status: status,
       statusLabel: getStatusLabel(status),
+
       coordinates: coordinates,
+
       location: getRecordLocation(record),
+
       region: record.region || null,
       prefecture: record.prefecture || null,
+
       locality:
         record.locality ||
         record.localite ||
         record.site ||
         null,
+
       date:
         record.date ||
         record.activity_date ||
@@ -1089,12 +1207,13 @@
         record.created_at ||
         record.createdAt ||
         null,
+
       record: record
     };
   }
 
   /* =================================================
-     7. CHARGEMENT INDÉPENDANT DES SOURCES
+     9. CHARGEMENT INDÉPENDANT DES SOURCES
      ================================================= */
 
   async function loadSource(source, organizationId) {
@@ -1106,18 +1225,48 @@
       return {
         source: source ? source.key : 'inconnue',
         rows: [],
-        error: 'Moteur de données indisponible.'
+        error: 'Moteur de données indisponible.',
+        cancelled: false
+      };
+    }
+
+    const expectedOrgId = normalizeId(organizationId);
+
+    if (
+      !expectedOrgId ||
+      getActiveOrganizationId() !== expectedOrgId
+    ) {
+      return {
+        source: source.key,
+        rows: [],
+        error: null,
+        cancelled: true
       };
     }
 
     try {
       const rows = await UM.all(source.key);
 
+      /*
+       * Vérification après le chargement asynchrone.
+       * Une organisation différente invalide le résultat.
+       */
+      if (
+        getActiveOrganizationId() !== expectedOrgId
+      ) {
+        return {
+          source: source.key,
+          rows: [],
+          error: null,
+          cancelled: true
+        };
+      }
+
       const safeRows = Array.isArray(rows)
         ? rows.filter(function (record) {
             return belongsToOrganization(
               record,
-              organizationId
+              expectedOrgId
             );
           })
         : [];
@@ -1125,30 +1274,75 @@
       return {
         source: source.key,
         rows: safeRows,
-        error: null
+        error: null,
+        cancelled: false
       };
 
     } catch (error) {
+      if (
+        getActiveOrganizationId() !== expectedOrgId
+      ) {
+        return {
+          source: source.key,
+          rows: [],
+          error: null,
+          cancelled: true
+        };
+      }
+
       return {
         source: source.key,
         rows: [],
         error: error && error.message
           ? error.message
-          : 'Source indisponible.'
+          : 'Source indisponible.',
+        cancelled: false
       };
     }
   }
 
   async function loadAllSources(organizationId) {
+    const expectedOrgId = normalizeId(organizationId);
+
+    if (
+      !expectedOrgId ||
+      getActiveOrganizationId() !== expectedOrgId
+    ) {
+      return {
+        features: [],
+        sourceStats: {},
+        errors: [],
+        cancelled: true
+      };
+    }
+
     const results = await Promise.all(
       SOURCE_DEFINITIONS
         .filter(function (source) {
           return source.enabled;
         })
         .map(function (source) {
-          return loadSource(source, organizationId);
+          return loadSource(source, expectedOrgId);
         })
     );
+
+    /*
+     * Ne jamais assembler des résultats provenant
+     * de deux organisations différentes.
+     */
+    if (
+      getActiveOrganizationId() !== expectedOrgId ||
+      results.some(function (result) {
+        return result.cancelled;
+      })
+    ) {
+      return {
+        features: [],
+        sourceStats: {},
+        errors: [],
+        cancelled: true
+      };
+    }
 
     const features = [];
     const sourceStats = {};
@@ -1163,11 +1357,18 @@
 
       let locatedCount = 0;
 
-      result.rows.forEach(function (record) {
+      result.rows.forEach(function (record, index) {
+        if (
+          getActiveOrganizationId() !== expectedOrgId
+        ) {
+          return;
+        }
+
         const feature = normalizeFeature(
           record,
           source,
-          organizationId
+          expectedOrgId,
+          index
         );
 
         if (feature) {
@@ -1190,15 +1391,27 @@
       }
     });
 
+    if (
+      getActiveOrganizationId() !== expectedOrgId
+    ) {
+      return {
+        features: [],
+        sourceStats: {},
+        errors: [],
+        cancelled: true
+      };
+    }
+
     return {
       features: features,
       sourceStats: sourceStats,
-      errors: errors
+      errors: errors,
+      cancelled: false
     };
   }
 
   /* =================================================
-     8. STATISTIQUES
+     10. STATISTIQUES
      ================================================= */
 
   function mapStat(label, value) {
@@ -1218,7 +1431,7 @@
   }
 
   /* =================================================
-     9. FICHE POPUP
+     11. FICHE POPUP
      ================================================= */
 
   function createFeaturePopup(feature) {
@@ -1286,7 +1499,7 @@
   }
 
   /* =================================================
-     10. MARQUEURS
+     12. MARQUEURS
      ================================================= */
 
   function createFeatureIcon(L, feature) {
@@ -1294,10 +1507,6 @@
 
     marker.className = 'umeal-map-marker';
 
-    /*
-     * La couleur de la source est utilisée par défaut.
-     * Les statuts reconnus utilisent leur couleur de statut.
-     */
     const statusColor = STATUS_COLORS[feature.status];
 
     marker.style.backgroundColor =
@@ -1317,7 +1526,7 @@
   }
 
   /* =================================================
-     11. LÉGENDE
+     13. LÉGENDE
      ================================================= */
 
   function createLegendItem(label, color) {
@@ -1356,7 +1565,7 @@
   }
 
   /* =================================================
-     12. FILTRES
+     14. FILTRES
      ================================================= */
 
   function buildSelectFilter(labelText, ariaLabel, options) {
@@ -1441,7 +1650,7 @@
   }
 
   /* =================================================
-     13. OUTILS DE CARTE
+     15. OUTILS DE CARTE
      ================================================= */
 
   function fitMapToMarkers(map, markerLayer) {
@@ -1459,13 +1668,13 @@
     }
   }
 
-  function removeActiveMap() {
-    if (!activeMap) {
+  function removeMapInstance(map) {
+    if (!map) {
       return;
     }
 
     try {
-      activeMap.remove();
+      map.remove();
     } catch (error) {
       console.warn(
         'U-MEAL PRO : nettoyage de la carte.',
@@ -1473,11 +1682,21 @@
       );
     }
 
-    activeMap = null;
+    if (activeMap === map) {
+      activeMap = null;
+    }
+  }
+
+  function removeActiveMap() {
+    if (!activeMap) {
+      return;
+    }
+
+    removeMapInstance(activeMap);
   }
 
   /* =================================================
-     14. CONSTRUCTION DE LA CARTE
+     16. CONSTRUCTION DE LA CARTE
      ================================================= */
 
   async function renderInteractiveMap(
@@ -1502,10 +1721,18 @@
 
     container.appendChild(mapContainer);
 
+    let initializationSequence = 0;
+    let initializedMap = null;
+
     async function initializeMap() {
+      const attemptId = ++initializationSequence;
+
       if (
-        !mapContainer.isConnected ||
-        !isCurrentRender(renderToken, organizationId)
+        !isValidRender(
+          renderToken,
+          organizationId,
+          mapContainer
+        )
       ) {
         return;
       }
@@ -1523,21 +1750,42 @@
 
       mapContainer.appendChild(loadingMessage);
 
+      let createdMap = null;
+
       try {
         const L = await loadLeaflet();
 
+        /*
+         * Vérifie que cette tentative est toujours
+         * la dernière demande d'initialisation.
+         */
         if (
-          !mapContainer.isConnected ||
-          !isCurrentRender(renderToken, organizationId)
+          attemptId !== initializationSequence ||
+          !isValidRender(
+            renderToken,
+            organizationId,
+            mapContainer
+          )
         ) {
           return;
         }
 
-        removeActiveMap();
+        if (initializedMap) {
+          removeMapInstance(initializedMap);
+          initializedMap = null;
+        }
+
+        if (
+          activeMap &&
+          activeMap.getContainer &&
+          activeMap.getContainer() === mapContainer
+        ) {
+          removeActiveMap();
+        }
 
         mapContainer.innerHTML = '';
 
-        const map = L.map(mapContainer, {
+        createdMap = L.map(mapContainer, {
           center: RCA_CENTER,
           zoom: MAP_ZOOM,
           minZoom: 4,
@@ -1545,7 +1793,26 @@
           scrollWheelZoom: true
         });
 
-        activeMap = map;
+        /*
+         * Une autre initialisation peut avoir commencé
+         * pendant la création de la carte.
+         */
+        if (
+          attemptId !== initializationSequence ||
+          !isValidRender(
+            renderToken,
+            organizationId,
+            mapContainer
+          )
+        ) {
+          removeMapInstance(createdMap);
+          return;
+        }
+
+        activeMap = createdMap;
+        initializedMap = createdMap;
+
+        const map = createdMap;
 
         L.tileLayer(
           'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -1558,6 +1825,19 @@
 
         const markerLayer =
           L.featureGroup().addTo(map);
+
+        function isMapCurrent() {
+          return Boolean(
+            attemptId === initializationSequence &&
+            initializedMap === map &&
+            activeMap === map &&
+            isValidRender(
+              renderToken,
+              organizationId,
+              mapContainer
+            )
+          );
+        }
 
         function getVisibleFeatures() {
           const selectedSource = sourceFilter.value;
@@ -1583,10 +1863,7 @@
         }
 
         function updateMarkers() {
-          if (
-            !mapContainer.isConnected ||
-            !isCurrentRender(renderToken, organizationId)
-          ) {
+          if (!isMapCurrent()) {
             return;
           }
 
@@ -1635,10 +1912,7 @@
         fitButton.addEventListener(
           'click',
           function () {
-            if (
-              !mapContainer.isConnected ||
-              !isCurrentRender(renderToken, organizationId)
-            ) {
+            if (!isMapCurrent()) {
               return;
             }
 
@@ -1649,10 +1923,7 @@
         updateMarkers();
 
         requestAnimationFrame(function () {
-          if (
-            mapContainer.isConnected &&
-            isCurrentRender(renderToken, organizationId)
-          ) {
+          if (isMapCurrent()) {
             map.invalidateSize();
           }
         });
@@ -1664,13 +1935,24 @@
         );
 
         if (
-          !mapContainer.isConnected ||
-          !isCurrentRender(renderToken, organizationId)
+          attemptId !== initializationSequence ||
+          !isValidRender(
+            renderToken,
+            organizationId,
+            mapContainer
+          )
         ) {
+          removeMapInstance(createdMap);
           return;
         }
 
-        removeActiveMap();
+        if (createdMap) {
+          removeMapInstance(createdMap);
+        }
+
+        if (initializedMap === createdMap) {
+          initializedMap = null;
+        }
 
         mapContainer.innerHTML = '';
 
@@ -1695,8 +1977,11 @@
           'click',
           function () {
             if (
-              !mapContainer.isConnected ||
-              !isCurrentRender(renderToken, organizationId)
+              !isValidRender(
+                renderToken,
+                organizationId,
+                mapContainer
+              )
             ) {
               return;
             }
@@ -1719,7 +2004,7 @@
   }
 
   /* =================================================
-     15. AFFICHAGE DES STATISTIQUES PAR SOURCE
+     17. STATISTIQUES PAR SOURCE
      ================================================= */
 
   function createSourceStatistics(sourceStats) {
@@ -1745,7 +2030,9 @@
 
       line.textContent = source.label + ' : ' +
         (stats ? stats.located : 0) +
-        ' position(s) GPS';
+        ' position(s) GPS sur ' +
+        (stats ? stats.total : 0) +
+        ' enregistrement(s)';
 
       list.appendChild(line);
     });
@@ -1756,10 +2043,8 @@
   }
 
   /* =================================================
-     16. MODULE CARTOGRAPHIE
+     18. MODULE CARTOGRAPHIE
      ================================================= */
-
-  const originalPage = UM.pages.cartographie;
 
   UM.pages.cartographie = {
     title: 'Cartographie',
@@ -1771,6 +2056,7 @@
 
       container.innerHTML = '';
 
+      loadMapStyles();
       installMapStyles();
 
       const heading = document.createElement('div');
@@ -1803,21 +2089,33 @@
       try {
         const organization = getActiveOrganization();
 
-        if (!organization || !organization.id) {
+        const organizationId = organization
+          ? normalizeId(organization.id)
+          : null;
+
+        if (!organizationId) {
           loading.textContent =
             'Sélectionnez une organisation pour consulter sa cartographie.';
 
           return;
         }
 
-        const organizationId = String(organization.id);
-
         const result = await loadAllSources(organizationId);
 
         if (
-          !loading.isConnected ||
-          !isCurrentRender(renderToken, organizationId)
+          !isValidRender(
+            renderToken,
+            organizationId,
+            loading
+          )
         ) {
+          return;
+        }
+
+        if (result.cancelled) {
+          loading.textContent =
+            'Le chargement a été interrompu car l’organisation active a changé.';
+
           return;
         }
 
@@ -1966,8 +2264,11 @@
         );
 
         if (
-          !container.isConnected ||
-          !isCurrentRender(renderToken, organizationId)
+          !isValidRender(
+            renderToken,
+            organizationId,
+            container
+          )
         ) {
           return;
         }
@@ -1997,16 +2298,67 @@
           error
         );
 
+        /*
+         * Ne jamais afficher une erreur provenant
+         * d'un ancien chargement dans une nouvelle page.
+         */
         if (
-          loading.isConnected &&
-          isCurrentRender(renderToken, getActiveOrganizationId())
+          !loading.isConnected ||
+          renderToken !== activeMapToken
+        ) {
+          return;
+        }
+
+        const currentOrganizationId =
+          getActiveOrganizationId();
+
+        if (
+          !currentOrganizationId ||
+          currentOrganizationId !==
+            normalizeId(
+              getActiveOrganizationId()
+            )
         ) {
           loading.className = 'umeal-map-error';
 
           loading.textContent =
-            'Impossible de charger les données cartographiques. ' +
-            'Vérifiez l’organisation active et réessayez.';
+            'L’organisation active a changé. Rechargez la cartographie.';
+
+          return;
         }
+
+        loading.className = 'umeal-map-error';
+
+        loading.innerHTML = '';
+
+        const message = document.createElement('p');
+
+        message.textContent =
+          'Impossible de charger les données cartographiques. ' +
+          'Vérifiez l’organisation active et réessayez.';
+
+        const retryButton =
+          document.createElement('button');
+
+        retryButton.type = 'button';
+        retryButton.className = 'umeal-map-button';
+        retryButton.textContent = 'Recharger les données';
+
+        retryButton.addEventListener(
+          'click',
+          function () {
+            if (
+              !loading.isConnected ||
+              renderToken !== activeMapToken
+            ) {
+              return;
+            }
+
+            UM.pages.cartographie.render(container);
+          }
+        );
+
+        loading.append(message, retryButton);
       }
     }
   };
