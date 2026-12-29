@@ -1,4 +1,5 @@
 
+
 <!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -289,79 +290,150 @@
   </script>
 
   <!-- 1. BIBLIOTHEQUE SUPABASE -->
-  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
+    onload="window.__UMEAL_TRACK_SCRIPT('supabase.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('supabase.js')"
+  ></script>
 
   <!-- 2. REFERENTIELS & CONFIGURATION -->
-  <script defer src="./seed.js?v=1.0.0"></script>
-  <script defer src="./config.js?v=1.0.0"></script>
+  <script defer src="./seed.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('seed.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('seed.js')"></script>
+
+  <script defer src="./config.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('config.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('config.js')"></script>
 
   <!-- 3. NOYAU, SAUVEGARDE, SYNCHRO, UI & PAGES -->
-  <script defer src="./core.js?v=7.3.2"></script>
-  <script
-    defer
-    src="./sauvegarde.js?v=2.1.0"
+  <script defer src="./core.js?v=7.3.2"
+    onload="window.__UMEAL_TRACK_SCRIPT('core.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('core.js')"></script>
+
+  <script defer src="./sauvegarde.js?v=2.1.0"
     onload="window.__UMEAL_TRACK_SCRIPT('sauvegarde.js')"
-    onerror="window.__UMEAL_SCRIPT_ERROR('sauvegarde.js')"
-  ></script>
-  <script
-    defer
-    src="./synchro.js?v=2.1.0"
+    onerror="window.__UMEAL_SCRIPT_ERROR('sauvegarde.js')"></script>
+
+  <script defer src="./synchro.js?v=2.1.0"
     onload="window.__UMEAL_TRACK_SCRIPT('synchro.js')"
-    onerror="window.__UMEAL_SCRIPT_ERROR('synchro.js')"
-  ></script>
-  <script defer src="./ui.js?v=2.1.0"></script>
-  <script defer src="./pages.js?v=2.1.0"></script>
+    onerror="window.__UMEAL_SCRIPT_ERROR('synchro.js')"></script>
+
+  <script defer src="./ui.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('ui.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('ui.js')"></script>
+
+  <script defer src="./pages.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('pages.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('pages.js')"></script>
 
   <!-- 4. MODULES METIERS EXISTANTS -->
-  <script defer src="./projets.js?v=2.1.0"></script>
-  <script defer src="./dashboard.js?v=1.0.0"></script>
-  <script defer src="./cartography.js?v=2.3.0"></script>
-  <script defer src="./importation.js?v=1.4.2"></script>
-  <script defer src="./qualite.js?v=2.1.0"></script>
-  <script defer src="./controle.qualite.js?v=1.2.1"></script>
-  <script defer src="./administration.js?v=1.4.0"></script>
-  <script defer src="./settings.js?v=1.0.0"></script>
-  <script defer src="./mediatheque.js?v=2.0.0"></script>
-  <script defer src="./publications.js?v=1.0.0"></script>
-  <script defer src="./validation.kobo.js?v=1.0.1"></script>
+  <script defer src="./projets.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('projets.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('projets.js')"></script>
+
+  <script defer src="./dashboard.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('dashboard.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('dashboard.js')"></script>
+
+  <script defer src="./cartography.js?v=2.3.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('cartography.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('cartography.js')"></script>
+
+  <script defer src="./importation.js?v=1.4.2"
+    onload="window.__UMEAL_TRACK_SCRIPT('importation.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('importation.js')"></script>
+
+  <script defer src="./qualite.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('qualite.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('qualite.js')"></script>
+
+  <script defer src="./controle.qualite.js?v=1.2.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('controle.qualite.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('controle.qualite.js')"></script>
+
+  <script defer src="./administration.js?v=1.4.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('administration.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('administration.js')"></script>
+
+  <script defer src="./settings.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('settings.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('settings.js')"></script>
+
+  <script defer src="./mediatheque.js?v=2.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('mediatheque.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('mediatheque.js')"></script>
+
+  <script defer src="./publications.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('publications.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('publications.js')"></script>
+
+  <script defer src="./validation.kobo.js?v=1.0.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('validation.kobo.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('validation.kobo.js')"></script>
 
   <!-- 5. ESPACE PERSONNEL / RESPONSABILITES -->
-  <script
-    defer
-    src="./responsabilites.js?v=1.9.6"
+  <script defer src="./responsabilites.js?v=1.9.6"
     onload="window.__UMEAL_TRACK_SCRIPT('responsabilites.js')"
-    onerror="window.__UMEAL_SCRIPT_ERROR('responsabilites.js')"
-  ></script>
+    onerror="window.__UMEAL_SCRIPT_ERROR('responsabilites.js')"></script>
 
-  <!-- 6. APPLICATION PRINCIPALE & DEMARRAGE -->
-  <script defer src="./app.js?v=3.1.0"></script>
-  <script defer>
+  <!-- 6. APPLICATION PRINCIPALE -->
+  <script defer src="./app.js?v=3.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('app.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('app.js')"></script>
+
+  <script>
     window.addEventListener("DOMContentLoaded", function () {
+
       const cfg = window.UMEAL_CONFIG || window.UM_CONFIG || null;
-      if (!window.supabaseClient && window.supabase?.createClient && cfg?.supabaseUrl && cfg?.supabaseAnonKey) {
-        window.supabaseClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+
+      if (
+        !window.supabaseClient &&
+        window.supabase?.createClient &&
+        cfg?.supabaseUrl &&
+        cfg?.supabaseAnonKey
+      ) {
+        window.supabaseClient = window.supabase.createClient(
+          cfg.supabaseUrl,
+          cfg.supabaseAnonKey
+        );
       }
 
       if (window.UMApp && typeof window.UMApp.init === "function") {
+
         window.UMApp.init({
           containerId: "app-root",
-          route: "responsabilites",
           supabaseClient: window.supabaseClient || null
         }).catch(function (err) {
+
           window.__UMEAL_ERRORS.push({
             type: "AppInit",
             message: String(err?.stack || err)
           });
+
         });
+
+      } else {
+
+        window.__UMEAL_ERRORS.push({
+          type: "AppInit",
+          message: "UMApp.init est introuvable. Vérifier app.js."
+        });
+
       }
+
     });
   </script>
 
   <!-- 7. DIAGNOSTIC VISUEL FINAL -->
   <script>
     window.addEventListener("load", function () {
+
       setTimeout(function () {
-        const modResp = window.UM?.pages?.responsabilites;
+
+        const pages = window.UM?.pages || {};
+        const pageNames = Object.keys(pages);
+
         const panel = document.createElement("pre");
         panel.id = "umeal-diagnostic";
 
@@ -369,20 +441,31 @@
           UM_charge: !!window.UM,
           core_version: window.UM?.version || null,
           app_version: window.UMApp?.version || null,
+
+          supabase_client: !!window.supabaseClient,
+
           sauvegarde_charge: !!window.UM?.modules?.sauvegarde,
           synchro_charge: !!window.UM?.modules?.synchro,
           ui_charge: !!window.UM?.modules?.ui,
-          module_responsabilites: !!modResp,
-          fonction_render: typeof modResp?.render,
-          version_module: modResp?.version || null,
+
+          nombre_pages_enregistrees: pageNames.length,
+          pages_enregistrees: pageNames,
+
+          module_responsabilites: !!pages.responsabilites,
+          fonction_render_responsabilites: typeof pages.responsabilites?.render,
+          version_module_responsabilites: pages.responsabilites?.version || null,
+
           scripts: window.__UMEAL_SCRIPT_STATUS,
           erreurs_javascript: window.__UMEAL_ERRORS
+
         };
 
         const hasErrors =
-          !modResp ||
-          typeof modResp.render !== "function" ||
-          window.__UMEAL_ERRORS.length > 0;
+          !window.UM ||
+          !window.UMApp ||
+          !window.UMApp.init ||
+          window.__UMEAL_ERRORS.length > 0 ||
+          Object.values(window.__UMEAL_SCRIPT_STATUS).includes("échec de chargement");
 
         if (hasErrors) {
           panel.classList.add("has-errors");
@@ -394,12 +477,14 @@
 
         const closeButton = document.createElement("button");
         closeButton.textContent = "Fermer le diagnostic";
+
         closeButton.onclick = function () {
           panel.style.display = "none";
         };
 
         panel.appendChild(document.createTextNode("\n"));
         panel.appendChild(closeButton);
+
         document.body.appendChild(panel);
 
         if (hasErrors) {
@@ -407,8 +492,13 @@
         }
 
         const app = document.getElementById("app");
-        if (app) app.setAttribute("aria-busy", "false");
-      }, 250);
+
+        if (app) {
+          app.setAttribute("aria-busy", "false");
+        }
+
+      }, 500);
+
     });
   </script>
 
