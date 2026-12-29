@@ -1,8 +1,9 @@
+
 /* ============================================================================
  * U-MEAL PRO V1
  * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & CONTRATS
  * Fichier : core.js
- * VERSION : 7.3.2
+ * VERSION : 7.3.3
  * Compatible : responsabilites.js v1.9.6 / super-api v1.9.4
  * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
@@ -10,9 +11,10 @@
 (function () {
   'use strict';
 
-  const CORE_VERSION = '7.3.2';
+  const CORE_VERSION = '7.3.3';
   const STORAGE_BUCKET = 'umeal-media';
   const ORG_STORAGE_KEY = 'umeal_v1_active_org';
+
   const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -41,7 +43,12 @@
       profile: null,
       organization: null,
       organizations: [],
-      online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+      organizationLoading: false,
+      organizationLoadError: null,
+      sessionError: null,
+      online: typeof navigator === 'undefined'
+        ? true
+        : navigator.onLine !== false,
       initialized: false
     },
     UM.state || {}
@@ -66,11 +73,16 @@
 
   function safeStorage(type) {
     try {
-      const store = type === 'session' ? window.sessionStorage : window.localStorage;
+      const store = type === 'session'
+        ? window.sessionStorage
+        : window.localStorage;
+
       if (!store) return null;
-      const k = '__um_test__';
-      store.setItem(k, '1');
-      store.removeItem(k);
+
+      const key = '__um_test__';
+      store.setItem(key, '1');
+      store.removeItem(key);
+
       return store;
     } catch (_) {
       return null;
@@ -79,10 +91,12 @@
 
   function getClient() {
     if (UM.state.supabase) return UM.state.supabase;
+
     if (window.supabaseClient) {
       UM.state.supabase = window.supabaseClient;
       return UM.state.supabase;
     }
+
     return null;
   }
 
@@ -93,12 +107,18 @@
 
   function normalizeOrganization(org) {
     if (!org) return null;
+
     if (typeof org === 'string') {
       const id = clean(org);
       return isValidUuid(id) ? { id, name: id } : null;
     }
-    const id = clean(org.id || org.organization_id || org.org_id || '');
+
+    const id = clean(
+      org.id || org.organization_id || org.org_id || ''
+    );
+
     if (!isValidUuid(id)) return null;
+
     return Object.assign({}, org, {
       id,
       name: clean(org.name || org.organization_name || id)
@@ -115,46 +135,83 @@
 
   function requireOrganization() {
     const org = organization();
+
     if (!org || !isValidUuid(org.id)) {
       throw new Error('Aucune organisation active sélectionnée.');
     }
+
     return org.id;
   }
 
   function setOrganization(org, options) {
     const opts = options || {};
-    const prevId = UM.state.organization?.id || null;
+    const previousId = UM.state.organization?.id || null;
     const next = normalizeOrganization(org);
+
+    if (next && Array.isArray(UM.state.organizations)) {
+      const accessible = UM.state.organizations.some(
+        item => item.id === next.id
+      );
+
+      if (
+        UM.state.organizations.length > 0 &&
+        !accessible &&
+        opts.allowExternal !== true
+      ) {
+        throw new Error(
+          'Cette organisation ne figure pas dans vos organisations accessibles.'
+        );
+      }
+    }
+
     UM.state.organization = next;
 
-    const ls = safeStorage('local');
-    if (ls) {
+    const storage = safeStorage('local');
+
+    if (storage) {
       try {
-        if (next) ls.setItem(ORG_STORAGE_KEY, JSON.stringify(next));
-        else ls.removeItem(ORG_STORAGE_KEY);
+        if (next) {
+          storage.setItem(ORG_STORAGE_KEY, JSON.stringify(next));
+        } else {
+          storage.removeItem(ORG_STORAGE_KEY);
+        }
       } catch (_) {}
     }
 
     const nextId = next?.id || null;
-    if (!opts.silent && prevId !== nextId) {
+
+    if (!opts.silent && previousId !== nextId) {
       window.dispatchEvent(
         new CustomEvent('um:organizationChanged', {
-          detail: { previousId: prevId, organizationId: nextId, organization: next }
+          detail: {
+            previousId,
+            organizationId: nextId,
+            organization: next
+          }
         })
       );
     }
+
     return next;
   }
 
   function restorePersistedOrganization() {
-    const ls = safeStorage('local');
-    if (!ls) return null;
+    const storage = safeStorage('local');
+
+    if (!storage) return null;
+
     try {
-      const raw = ls.getItem(ORG_STORAGE_KEY);
+      const raw = storage.getItem(ORG_STORAGE_KEY);
+
       if (!raw) return null;
+
       const parsed = JSON.parse(raw);
       const next = normalizeOrganization(parsed);
-      if (next) UM.state.organization = next;
+
+      if (next) {
+        UM.state.organization = next;
+      }
+
       return next;
     } catch (_) {
       return null;
@@ -163,173 +220,332 @@
 
   async function refreshSession() {
     const client = getClient();
-    if (!client || !client.auth || typeof client.auth.getSession !== 'function') {
+
+    if (
+      !client ||
+      !client.auth ||
+      typeof client.auth.getSession !== 'function'
+    ) {
+      UM.state.sessionError = 'Client Supabase Auth indisponible.';
       return null;
     }
-    const { data, error } = await client.auth.getSession();
-    if (error) {
+
+    try {
+      const { data, error } = await client.auth.getSession();
+
+      if (error) throw error;
+
+      UM.state.session = data?.session || null;
+
+      const authUser = data?.session?.user || null;
+
+      UM.state.user = authUser
+        ? {
+            id: authUser.id,
+            email: authUser.email || '',
+            name:
+              authUser.user_metadata?.full_name ||
+              authUser.user_metadata?.name ||
+              authUser.email ||
+              'Utilisateur',
+            global_role: UM.state.profile?.global_role || ''
+          }
+        : null;
+
+      UM.state.sessionError = null;
+
+      return UM.state.session;
+
+    } catch (error) {
       UM.state.session = null;
       UM.state.user = null;
+      UM.state.sessionError =
+        error?.message || 'Impossible de récupérer la session Supabase.';
+
       return null;
     }
-    UM.state.session = data?.session || null;
-    const authUser = data?.session?.user || null;
-    UM.state.user = authUser
-      ? {
-          id: authUser.id,
-          email: authUser.email || '',
-          name:
-            authUser.user_metadata?.full_name ||
-            authUser.user_metadata?.name ||
-            authUser.email ||
-            'Utilisateur',
-          global_role: UM.state.profile?.global_role || ''
-        }
-      : null;
-    return UM.state.session;
   }
 
   async function loadUserOrganizations() {
     const client = getClient();
-    const u = user();
-    if (!client || !u?.id) {
+    const currentUser = user();
+
+    UM.state.organizationLoading = true;
+    UM.state.organizationLoadError = null;
+
+    if (!client || !currentUser?.id) {
       UM.state.organizations = [];
+
+      if (organization()) {
+        setOrganization(null);
+      }
+
+      UM.state.organizationLoading = false;
       return [];
     }
 
     try {
-      const { data: profile } = await client
+      // 1. Récupération du profil
+      const { data: profile, error: profileError } = await client
         .from('profiles')
         .select('id, full_name, global_role, active')
-        .eq('id', u.id)
+        .eq('id', currentUser.id)
         .maybeSingle();
 
-      if (profile) {
-        UM.state.profile = profile;
-        u.global_role = profile.global_role || '';
-        if (profile.full_name) u.name = profile.full_name;
+      if (profileError) {
+        throw new Error(
+          'Erreur de lecture du profil : ' + profileError.message
+        );
       }
 
-      if (profile?.global_role === 'super_admin') {
-        const { data: orgs, error } = await client
+      if (!profile) {
+        throw new Error(
+          'Profil utilisateur introuvable dans la table profiles.'
+        );
+      }
+
+      UM.state.profile = profile;
+
+      currentUser.global_role = profile.global_role || '';
+
+      if (profile.full_name) {
+        currentUser.name = profile.full_name;
+      }
+
+      // 2. Récupération des organisations accessibles
+      let organizations = [];
+
+      if (profile.global_role === 'super_admin') {
+        const { data, error } = await client
           .from('organizations')
           .select('*')
           .order('name', { ascending: true });
-        if (!error && Array.isArray(orgs)) {
-          UM.state.organizations = orgs.map(normalizeOrganization).filter(Boolean);
+
+        if (error) {
+          throw new Error(
+            'Erreur de lecture des organisations : ' + error.message
+          );
         }
+
+        organizations = Array.isArray(data) ? data : [];
+
       } else {
-        const { data: memberships, error } = await client
+        const { data, error } = await client
           .from('organization_members')
           .select('organization_id, role, active, organizations(*)')
-          .eq('user_id', u.id)
+          .eq('user_id', currentUser.id)
           .eq('active', true);
 
-        if (!error && Array.isArray(memberships)) {
-          UM.state.organizations = memberships
-            .map((m) => normalizeOrganization(m.organizations || { id: m.organization_id }))
-            .filter(Boolean);
+        if (error) {
+          throw new Error(
+            'Erreur de lecture des appartenances : ' + error.message
+          );
         }
+
+        organizations = (Array.isArray(data) ? data : [])
+          .map(item =>
+            normalizeOrganization(
+              item.organizations || {
+                id: item.organization_id
+              }
+            )
+          )
+          .filter(Boolean);
       }
-    } catch (_) {
-      // Conserve le cache existant en cas d'erreur réseau/RLS
-    }
 
-    const current = organization();
-    if (!current && UM.state.organizations.length > 0) {
-      setOrganization(UM.state.organizations[0], { silent: false });
-    } else if (
-      current &&
-      UM.state.organizations.length > 0 &&
-      UM.state.profile?.global_role !== 'super_admin' &&
-      !UM.state.organizations.some((o) => o.id === current.id)
-    ) {
-      // Isolation stricte : si l'utilisateur n'appartient plus à l'org courante, bascule ou efface
-      setOrganization(UM.state.organizations[0] || null, { silent: false });
-    }
+      // 3. Normalisation et déduplication
+      const uniqueOrganizations = new Map();
 
-    return UM.state.organizations;
+      organizations
+        .map(normalizeOrganization)
+        .filter(Boolean)
+        .forEach(org => {
+          uniqueOrganizations.set(org.id, org);
+        });
+
+      UM.state.organizations = Array.from(
+        uniqueOrganizations.values()
+      );
+
+      // 4. Vérification de l'organisation active
+      const current = organization();
+
+      const currentIsAccessible =
+        current &&
+        UM.state.organizations.some(
+          org => org.id === current.id
+        );
+
+      if (!currentIsAccessible) {
+        const next = UM.state.organizations[0] || null;
+
+        setOrganization(next);
+      }
+
+      UM.state.organizationLoadError = null;
+
+      return UM.state.organizations;
+
+    } catch (error) {
+      const message =
+        error?.message ||
+        'Erreur inconnue lors du chargement des organisations.';
+
+      UM.state.organizationLoadError = message;
+
+      toast(message, 'error');
+
+      console.error(
+        '[U-MEAL PRO] Chargement des organisations :',
+        error
+      );
+
+      return [];
+
+    } finally {
+      UM.state.organizationLoading = false;
+    }
   }
 
   function ensureToastContainer() {
-    let el = document.getElementById('um-toast-container');
-    if (el) return el;
-    el = document.createElement('div');
-    el.id = 'um-toast-container';
-    el.style.cssText =
-      'position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;max-width:360px;';
-    document.body.appendChild(el);
-    return el;
+    let element = document.getElementById('um-toast-container');
+
+    if (element) return element;
+
+    element = document.createElement('div');
+    element.id = 'um-toast-container';
+
+    element.style.cssText =
+      'position:fixed;right:16px;bottom:16px;z-index:9999;' +
+      'display:flex;flex-direction:column;gap:8px;max-width:360px;';
+
+    document.body.appendChild(element);
+
+    return element;
   }
 
   function toast(message, type) {
     const text = clean(message);
+
     if (!text) return;
-    const kind = type || 'info';
+
     if (typeof document === 'undefined' || !document.body) return;
 
     const colors = {
-      success: { bg: '#f0fdf4', border: '#86efac', fg: '#166534' },
-      error: { bg: '#fef2f2', border: '#fca5a5', fg: '#991b1b' },
-      warn: { bg: '#fffbeb', border: '#fcd34d', fg: '#92400e' },
-      info: { bg: '#eff6ff', border: '#93c5fd', fg: '#1e40af' }
+      success: {
+        bg: '#f0fdf4',
+        border: '#86efac',
+        fg: '#166534'
+      },
+      error: {
+        bg: '#fef2f2',
+        border: '#fca5a5',
+        fg: '#991b1b'
+      },
+      warn: {
+        bg: '#fffbeb',
+        border: '#fcd34d',
+        fg: '#92400e'
+      },
+      info: {
+        bg: '#eff6ff',
+        border: '#93c5fd',
+        fg: '#1e40af'
+      }
     };
-    const c = colors[kind] || colors.info;
 
+    const color = colors[type || 'info'] || colors.info;
     const container = ensureToastContainer();
     const item = document.createElement('div');
-    item.style.cssText = `background:${c.bg};border:1px solid ${c.border};color:${c.fg};padding:10px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);`;
-    item.innerHTML = escapeHtml(text);
+
+    item.style.cssText =
+      `background:${color.bg};border:1px solid ${color.border};` +
+      `color:${color.fg};padding:10px 14px;border-radius:8px;` +
+      'font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);';
+
+    item.textContent = text;
     container.appendChild(item);
 
-    setTimeout(() => {
-      item.remove();
-    }, 4200);
+    setTimeout(() => item.remove(), 4200);
   }
 
   async function confirmDialog(message) {
-    return window.confirm(String(message || 'Confirmer cette opération ?'));
+    return window.confirm(
+      String(message || 'Confirmer cette opération ?')
+    );
   }
 
   async function callSuperApi(payload, options) {
     const opts = options || {};
     const client = getClient();
-    if (!client || !client.functions || typeof client.functions.invoke !== 'function') {
+
+    if (
+      !client ||
+      !client.functions ||
+      typeof client.functions.invoke !== 'function'
+    ) {
       throw new Error('Edge Functions Supabase indisponibles.');
     }
+
     if (!UM.state.online) {
-      throw new Error('Hors connexion : appel super-api impossible.');
+      throw new Error(
+        'Hors connexion : appel super-api impossible.'
+      );
     }
 
     const body = Object.assign({}, payload || {});
-    if (opts.requireOrg !== false && body.organization_id === undefined) {
+
+    if (
+      opts.requireOrg !== false &&
+      body.organization_id === undefined
+    ) {
       body.organization_id = requireOrganization();
     }
 
-    const result = await client.functions.invoke('super-api', { body });
-    if (!result) throw new Error('Aucune réponse de super-api.');
+    const result = await client.functions.invoke(
+      'super-api',
+      { body }
+    );
+
+    if (!result) {
+      throw new Error('Aucune réponse de super-api.');
+    }
+
     if (result.error) {
-      const msg =
+      const message =
         result.data?.message ||
         result.data?.error ||
         result.error.message ||
         'Erreur super-api.';
-      throw new Error(msg);
+
+      throw new Error(message);
     }
+
     if (!result.data || result.data.success === false) {
-      throw new Error(result.data?.message || result.data?.error || 'Opération refusée.');
+      throw new Error(
+        result.data?.message ||
+        result.data?.error ||
+        'Opération refusée.'
+      );
     }
+
     return result.data;
   }
 
   function bindNetworkListeners() {
-    if (UM.state._networkBound || typeof window === 'undefined') return;
+    if (UM.state._networkBound || typeof window === 'undefined') {
+      return;
+    }
+
     UM.state._networkBound = true;
 
     const updateOnline = () => {
       UM.state.online = navigator.onLine !== false;
+
       window.dispatchEvent(
-        new CustomEvent('um:connectivityChanged', { detail: { online: UM.state.online } })
+        new CustomEvent('um:connectivityChanged', {
+          detail: { online: UM.state.online }
+        })
       );
     };
 
@@ -339,13 +555,28 @@
 
   async function init(client) {
     bindNetworkListeners();
-    if (client) setClient(client);
+
+    if (client) {
+      setClient(client);
+    }
+
     restorePersistedOrganization();
+
     await refreshSession();
+
     if (user()) {
       await loadUserOrganizations();
+    } else {
+      UM.state.organizations = [];
+      UM.state.profile = null;
+
+      if (organization()) {
+        setOrganization(null);
+      }
     }
+
     UM.state.initialized = true;
+
     return UM.state;
   }
 
@@ -366,4 +597,5 @@
     confirm: confirmDialog,
     init
   });
+
 })();
