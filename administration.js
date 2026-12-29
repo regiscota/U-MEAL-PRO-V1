@@ -1,20 +1,22 @@
+
 /* =========================================================
-   U-MEAL PRO
+   U-MEAL PRO V1
    MODULE D'ADMINISTRATION GENERALE
-   VERSION 1.4.3
+   VERSION 1.4.4
 
    Compatible :
-   - core.js 7.1.0+
-   - app.js 5.8+
-   - Supabase Auth
-   - Supabase PostgreSQL
+   - core.js 7.3.5+
+   - app.js
+   - Supabase Auth / PostgreSQL
    - Supabase Edge Function super-api
 
-   CORRECTION :
-   - Ajout du champ Mot de passe initial
-   - Minimum 8 caractères
-   - Transmission du mot de passe à super-api
-   - Validation côté navigateur
+   Corrections 1.4.4 :
+   - Protection contre les rendus asynchrones obsolètes
+   - Normalisation des organisations
+   - Sécurisation des appels super-api
+   - Messages de succès conservés après actualisation
+   - Fermeture des modales limitée au module
+   - Gestion sécurisée de l'affichage des identifiants
    - Conservation des fonctionnalités existantes
 
    IMPORTANT :
@@ -32,7 +34,7 @@
     return;
   }
 
-  const VERSION = '1.4.3';
+  const VERSION = '1.4.4';
   const EDGE_FUNCTION = 'super-api';
 
   UM.pages = UM.pages || {};
@@ -44,6 +46,8 @@
 
   let currentContainer = null;
   let actionInProgress = false;
+  let renderSequence = 0;
+  let pendingSuccessMessage = null;
 
   const boundActionContainers = new WeakSet();
 
@@ -62,7 +66,9 @@
 
   function getUser() {
     try {
-      return typeof UM.user === 'function' ? UM.user() : null;
+      return typeof UM.user === 'function'
+        ? UM.user()
+        : null;
     } catch (_) {
       return null;
     }
@@ -80,9 +86,11 @@
 
   function getOrganizations() {
     try {
-      return typeof UM.organizations === 'function'
-        ? UM.organizations() || []
+      const result = typeof UM.organizations === 'function'
+        ? UM.organizations()
         : [];
+
+      return Array.isArray(result) ? result : [];
     } catch (_) {
       return [];
     }
@@ -96,7 +104,8 @@
 
   function isSuperAdmin() {
     try {
-      return typeof UM.isSuper === 'function' && UM.isSuper();
+      return typeof UM.isSuper === 'function' &&
+        UM.isSuper() === true;
     } catch (_) {
       return false;
     }
@@ -116,7 +125,9 @@
   }
 
   function getRole(profile) {
-    return profile.global_role || 'user';
+    return profile && profile.global_role
+      ? profile.global_role
+      : 'user';
   }
 
   function getOrganizationName(id) {
@@ -184,6 +195,25 @@
         'Cette opération est réservée au super administrateur.'
       );
     }
+
+    const user = getUser();
+
+    if (!user || !user.id) {
+      throw new Error('Session utilisateur invalide.');
+    }
+  }
+
+  function setSuccessMessage(message) {
+    pendingSuccessMessage = message || null;
+  }
+
+  function displayPendingMessage() {
+    if (!pendingSuccessMessage) return;
+
+    const message = pendingSuccessMessage;
+    pendingSuccessMessage = null;
+
+    notify(message, 'success');
   }
 
   /* =====================================================
@@ -218,15 +248,20 @@
               body.message ||
               body.msg ||
               message;
-          } else if (typeof body === 'string' && body.trim()) {
+          } else if (
+            typeof body === 'string' &&
+            body.trim()
+          ) {
             message = body;
           }
 
           if (response.status) {
-            message = 'HTTP ' + response.status + ' : ' + message;
+            message =
+              'HTTP ' + response.status + ' : ' + message;
           }
         } else if (context.status) {
-          message = 'HTTP ' + context.status + ' : ' + message;
+          message =
+            'HTTP ' + context.status + ' : ' + message;
         }
       } catch (parseError) {
         console.warn(
@@ -242,9 +277,9 @@
       /networkerror/i.test(message)
     ) {
       message =
-        'Impossible de joindre super-api. Vérifie le déploiement de ' +
-        'la fonction, son URL, les paramètres CORS et la connexion réseau. ' +
-        'Détail : ' + message;
+        'Impossible de joindre super-api. Vérifie le déploiement ' +
+        'de la fonction, son URL, les paramètres CORS et la connexion ' +
+        'réseau. Détail : ' + message;
     }
 
     return message;
@@ -259,6 +294,10 @@
 
     if (actionInProgress) {
       throw new Error('Une opération est déjà en cours.');
+    }
+
+    if (!action || typeof action !== 'string') {
+      throw new Error('Action administrative invalide.');
     }
 
     actionInProgress = true;
@@ -280,18 +319,26 @@
         action
       );
 
+      const safePayload = payload &&
+        typeof payload === 'object' &&
+        !Array.isArray(payload)
+        ? payload
+        : {};
+
       const result = await client.functions.invoke(
         EDGE_FUNCTION,
         {
           body: {
-            action: action,
-            ...payload
+            ...safePayload,
+            action: action
           }
         }
       );
 
       if (result.error) {
-        const details = await extractFunctionError(result.error);
+        const details = await extractFunctionError(
+          result.error
+        );
 
         console.error(
           '[U-MEAL PRO] Erreur super-api :',
@@ -719,8 +766,12 @@
     }
 
     return {
-      profiles:profilesResult.data || [],
-      memberships:membershipsResult.data || []
+      profiles:Array.isArray(profilesResult.data)
+        ? profilesResult.data
+        : [],
+      memberships:Array.isArray(membershipsResult.data)
+        ? membershipsResult.data
+        : []
     };
   }
 
@@ -737,9 +788,15 @@
      FERMETURE DES MODALES
      ===================================================== */
 
-  function closeModal() {
-    const modal = document.querySelector('.adm-modal');
-    if (modal) modal.remove();
+  function closeModal(modal) {
+    if (modal && modal.classList.contains('adm-modal')) {
+      modal.remove();
+      return;
+    }
+
+    document.querySelectorAll('.adm-modal').forEach(item => {
+      item.remove();
+    });
   }
 
   /* =====================================================
@@ -779,15 +836,27 @@
     document.body.appendChild(modal);
 
     modal.querySelector('#adm-modal-cancel')
-      .addEventListener('click', closeModal);
+      .addEventListener('click', () => closeModal(modal));
 
     modal.addEventListener('click', event => {
-      if (event.target === modal) closeModal();
+      if (event.target === modal) {
+        closeModal(modal);
+      }
+    });
+
+    modal.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        closeModal(modal);
+      }
     });
 
     modal.querySelector('#adm-modal-form')
       .addEventListener('submit', async event => {
         event.preventDefault();
+
+        if (modal.dataset.submitting === 'true') return;
+
+        modal.dataset.submitting = 'true';
 
         const button = modal.querySelector('#adm-modal-submit');
 
@@ -795,14 +864,15 @@
         button.textContent = 'Traitement...';
 
         try {
-          const result = await onSubmit(
-            new FormData(event.target)
-          );
+          await onSubmit(new FormData(event.target));
 
-          closeModal();
+          if (!modal.isConnected) return;
+
+          closeModal(modal);
+
           await refreshCurrentPage();
 
-          return result;
+          displayPendingMessage();
 
         } catch (error) {
           console.error(
@@ -821,6 +891,7 @@
           message.textContent =
             error.message || 'Opération impossible.';
 
+          modal.dataset.submitting = 'false';
           button.disabled = false;
           button.textContent = submitLabel || 'Enregistrer';
         }
@@ -829,6 +900,8 @@
     const firstInput = modal.querySelector('input,select');
 
     if (firstInput) firstInput.focus();
+
+    return modal;
   }
 
   /* =====================================================
@@ -864,55 +937,7 @@
     }
 
     const email = result.email || '';
-    const password = result.temporary_password;
-
-    const body = `
-      <div class="adm-info">
-        Le compte a été créé. Communique ces identifiants
-        à l'utilisateur de manière sécurisée.
-      </div>
-
-      <div class="adm-credential-box">
-        <label>Adresse e-mail</label>
-        <input class="adm-input"
-          id="adm-created-email"
-          readonly
-          value="${escapeHTML(email)}">
-
-        <label style="margin-top:12px">
-          Mot de passe temporaire
-        </label>
-
-        <div class="adm-credential-row">
-          <input class="adm-input adm-password"
-            id="adm-created-password"
-            readonly
-            value="${escapeHTML(password)}">
-
-          <button type="button"
-            class="adm-button"
-            id="adm-copy-password">
-            Copier
-          </button>
-        </div>
-      </div>
-
-      <p class="adm-help">
-        Ce mot de passe est affiché maintenant.
-        Conserve-le dans un endroit sécurisé.
-        Ne le partage pas dans un groupe public.
-      </p>
-
-      <div class="adm-modal-actions">
-        <button type="button"
-          class="adm-button"
-          id="adm-credentials-close">
-          Fermer
-        </button>
-      </div>
-    `;
-
-    closeModal();
+    const password = String(result.temporary_password);
 
     const modal = document.createElement('div');
     modal.className = 'adm-modal';
@@ -920,30 +945,97 @@
     modal.innerHTML = `
       <div class="adm-modal-content" role="dialog" aria-modal="true">
         <h3>Compte créé avec succès</h3>
-        ${body}
+
+        <div class="adm-info">
+          Le compte a été créé. Communique ces identifiants
+          à l'utilisateur de manière sécurisée.
+        </div>
+
+        <div class="adm-credential-box">
+          <label>Adresse e-mail</label>
+
+          <input class="adm-input"
+            id="adm-created-email"
+            readonly>
+
+          <label style="margin-top:12px">
+            Mot de passe temporaire
+          </label>
+
+          <div class="adm-credential-row">
+            <input class="adm-input adm-password"
+              id="adm-created-password"
+              readonly>
+
+            <button type="button"
+              class="adm-button"
+              id="adm-copy-password">
+              Copier
+            </button>
+          </div>
+        </div>
+
+        <p class="adm-help">
+          Ce mot de passe est affiché maintenant.
+          Conserve-le dans un endroit sécurisé.
+          Ne le partage pas dans un groupe public.
+        </p>
+
+        <div class="adm-modal-actions">
+          <button type="button"
+            class="adm-button"
+            id="adm-credentials-close">
+            Fermer
+          </button>
+        </div>
       </div>
     `;
+
+    modal.querySelector('#adm-created-email').value = email;
+    modal.querySelector('#adm-created-password').value = password;
 
     document.body.appendChild(modal);
 
     modal.querySelector('#adm-credentials-close')
-      .addEventListener('click', () => modal.remove());
+      .addEventListener('click', () => closeModal(modal));
+
+    modal.addEventListener('click', event => {
+      if (event.target === modal) closeModal(modal);
+    });
+
+    modal.addEventListener('keydown', event => {
+      if (event.key === 'Escape') closeModal(modal);
+    });
 
     modal.querySelector('#adm-copy-password')
       .addEventListener('click', async () => {
         const button = modal.querySelector('#adm-copy-password');
 
         try {
-          await navigator.clipboard.writeText(password);
-          button.textContent = 'Copié !';
+          if (
+            navigator.clipboard &&
+            typeof navigator.clipboard.writeText === 'function'
+          ) {
+            await navigator.clipboard.writeText(password);
+            button.textContent = 'Copié !';
+          } else {
+            throw new Error('Presse-papiers indisponible.');
+          }
 
         } catch (_) {
-          const input = modal.querySelector('#adm-created-password');
+          const input = modal.querySelector(
+            '#adm-created-password'
+          );
 
+          input.focus();
           input.select();
-          input.setSelectionRange(0, 99999);
+          input.setSelectionRange(0, input.value.length);
 
-          const copied = document.execCommand('copy');
+          let copied = false;
+
+          try {
+            copied = document.execCommand('copy');
+          } catch (_) {}
 
           button.textContent = copied
             ? 'Copié !'
@@ -1065,9 +1157,32 @@
           );
         }
 
+        if (
+          !['user', 'super_admin'].includes(globalRole)
+        ) {
+          throw new Error('Rôle global invalide.');
+        }
+
+        if (
+          !['member', 'org_admin'].includes(membershipRole)
+        ) {
+          throw new Error('Rôle organisationnel invalide.');
+        }
+
         if (!organizationId && membershipRole !== 'member') {
           throw new Error(
             'Un rôle organisationnel nécessite une organisation.'
+          );
+        }
+
+        if (
+          organizationId &&
+          !getOrganizations().some(org =>
+            String(org.id) === String(organizationId)
+          )
+        ) {
+          throw new Error(
+            'L’organisation sélectionnée n’est pas accessible.'
           );
         }
 
@@ -1089,6 +1204,8 @@
           );
         }
 
+        setSuccessMessage('Compte utilisateur créé.');
+
         setTimeout(() => {
           showCreatedCredentials({
             ...result,
@@ -1096,7 +1213,7 @@
             temporary_password:
               result.temporary_password || password
           });
-        }, 300);
+        }, 350);
 
         return result;
       },
@@ -1153,15 +1270,29 @@
       'Modifier un utilisateur',
       body,
       async form => {
+        const fullName = String(
+          form.get('full_name') || ''
+        ).trim();
+
+        const globalRole = String(
+          form.get('global_role') || ''
+        );
+
+        if (!fullName) {
+          throw new Error('Le nom complet est obligatoire.');
+        }
+
+        if (!['user', 'super_admin'].includes(globalRole)) {
+          throw new Error('Rôle global invalide.');
+        }
+
         await executeAdminAction('update_user', {
           user_id:user.id,
-          full_name:String(
-            form.get('full_name') || ''
-          ).trim(),
-          global_role:form.get('global_role')
+          full_name:fullName,
+          global_role:globalRole
         });
 
-        notify('Utilisateur modifié.', 'success');
+        setSuccessMessage('Utilisateur modifié.');
       },
       'Enregistrer'
     );
@@ -1195,9 +1326,10 @@
       active:active
     });
 
-    notify('Statut du compte mis à jour.', 'success');
+    setSuccessMessage('Statut du compte mis à jour.');
 
     await refreshCurrentPage();
+    displayPendingMessage();
   }
 
   /* =====================================================
@@ -1237,9 +1369,10 @@
       user_id:user.id
     });
 
-    notify('Compte supprimé.', 'success');
+    setSuccessMessage('Compte supprimé.');
 
     await refreshCurrentPage();
+    displayPendingMessage();
   }
 
   /* =====================================================
@@ -1301,14 +1434,36 @@
       'Modifier une appartenance',
       body,
       async form => {
+        const organizationId = String(
+          form.get('organization_id') || ''
+        );
+
+        const role = String(
+          form.get('role') || ''
+        );
+
+        if (
+          !getOrganizations().some(org =>
+            String(org.id) === organizationId
+          )
+        ) {
+          throw new Error(
+            'L’organisation sélectionnée n’est pas accessible.'
+          );
+        }
+
+        if (!['member', 'org_admin'].includes(role)) {
+          throw new Error('Rôle organisationnel invalide.');
+        }
+
         await executeAdminAction('update_membership', {
           membership_id:membership.id,
-          organization_id:form.get('organization_id'),
-          role:form.get('role'),
+          organization_id:organizationId,
+          role:role,
           active:form.get('active') === 'true'
         });
 
-        notify('Appartenance modifiée.', 'success');
+        setSuccessMessage('Appartenance modifiée.');
       },
       'Enregistrer'
     );
@@ -1337,9 +1492,10 @@
       membership_id:membership.id
     });
 
-    notify('Appartenance supprimée.', 'success');
+    setSuccessMessage('Appartenance supprimée.');
 
     await refreshCurrentPage();
+    displayPendingMessage();
   }
 
   /* =====================================================
@@ -1573,26 +1729,35 @@
     boundActionContainers.add(container);
 
     container.addEventListener('click', async event => {
-      const button = event.target.closest('[data-action]');
+      const target = event.target;
+
+      if (!target || typeof target.closest !== 'function') {
+        return;
+      }
+
+      const button = target.closest('[data-action]');
 
       if (!button || !container.contains(button)) return;
+      if (button.disabled) return;
 
       const action = button.dataset.action;
       const id = button.dataset.id;
-
-      if (button.disabled) return;
 
       button.disabled = true;
 
       try {
         if (action === 'edit-user') {
           openEditUserModal(id);
+
         } else if (action === 'toggle-user') {
           await toggleUser(id);
+
         } else if (action === 'delete-user') {
           await deleteUser(id);
+
         } else if (action === 'edit-membership') {
           openEditMembershipModal(id);
+
         } else if (action === 'delete-membership') {
           await deleteMembership(id);
         }
@@ -1606,7 +1771,9 @@
         );
 
       } finally {
-        button.disabled = false;
+        if (button.isConnected) {
+          button.disabled = false;
+        }
       }
     });
   }
@@ -1616,9 +1783,11 @@
      ===================================================== */
 
   async function refreshCurrentPage() {
-    if (currentContainer) {
-      await renderUsersPage(currentContainer);
+    if (!currentContainer || !currentContainer.isConnected) {
+      return;
     }
+
+    await renderUsersPage(currentContainer);
   }
 
   /* =====================================================
@@ -1629,6 +1798,8 @@
     if (!container) return;
 
     currentContainer = container;
+
+    const requestId = ++renderSequence;
 
     if (!isSuperAdmin()) {
       container.innerHTML = `
@@ -1666,6 +1837,14 @@
 
     try {
       const data = await loadUsers();
+
+      if (
+        requestId !== renderSequence ||
+        currentContainer !== container ||
+        !container.isConnected
+      ) {
+        return;
+      }
 
       currentData = data;
 
@@ -1830,11 +2009,30 @@
         .addEventListener('click', openCreateUserModal);
 
       container.querySelector('#adm-refresh-users')
-        .addEventListener('click', refreshCurrentPage);
+        .addEventListener('click', async () => {
+          try {
+            await refreshCurrentPage();
+          } catch (error) {
+            notify(
+              error.message || 'Actualisation impossible.',
+              'error'
+            );
+          }
+        });
 
       bindActionButtons(container);
 
+      displayPendingMessage();
+
     } catch (error) {
+      if (
+        requestId !== renderSequence ||
+        currentContainer !== container ||
+        !container.isConnected
+      ) {
+        return;
+      }
+
       console.error(
         '[U-MEAL PRO] Gestion utilisateurs :',
         error
@@ -1887,13 +2085,14 @@
     if (!container) return;
 
     currentContainer = container;
+    ++renderSequence;
 
     const user = getUser();
     const organization = getOrganization();
     const organizations = getOrganizations();
     const memberships = getMemberships();
 
-    if (!user) {
+    if (!user || !user.id) {
       container.innerHTML = `
         ${styles()}
 
@@ -2064,23 +2263,28 @@
 
         </div>
 
-        <h3 class="adm-section-title">
-          Gestion des utilisateurs
-        </h3>
+        ${isSuperAdmin()
+          ? `
+            <h3 class="adm-section-title">
+              Gestion des utilisateurs
+            </h3>
 
-        <div class="adm-card">
+            <div class="adm-card">
 
-          <p>
-            Créer, modifier, activer, désactiver et supprimer
-            les comptes et leurs appartenances organisationnelles.
-          </p>
+              <p>
+                Créer, modifier, activer, désactiver et supprimer
+                les comptes et leurs appartenances organisationnelles.
+              </p>
 
-          <button class="adm-button"
-            id="adm-open-users">
-            Ouvrir la gestion des utilisateurs
-          </button>
+              <button class="adm-button"
+                id="adm-open-users">
+                Ouvrir la gestion des utilisateurs
+              </button>
 
-        </div>
+            </div>
+          `
+          : ''
+        }
 
         <div class="adm-info">
           Les opérations privilégiées sont confiées à Supabase
@@ -2093,13 +2297,15 @@
 
     const button = container.querySelector('#adm-open-users');
 
-    button.addEventListener('click', () => {
-      if (typeof UM.navigate === 'function') {
-        UM.navigate('utilisateurs');
-      } else {
-        renderUsersPage(container);
-      }
-    });
+    if (button) {
+      button.addEventListener('click', () => {
+        if (typeof UM.navigate === 'function') {
+          UM.navigate('utilisateurs');
+        } else {
+          renderUsersPage(container);
+        }
+      });
+    }
   }
 
   /* =====================================================
