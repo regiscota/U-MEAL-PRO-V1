@@ -1,26 +1,51 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * SHELL UI, NAVIGATION, SELECTEUR D'ORGANISATION & INDICATEURS
  * Fichier : ui.js
- * VERSION : 2.2.0
- * Compatible : core.js v7.3.5 / app.js v3.2.0 / sauvegarde.js v2.1.0
- * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * VERSION : 2.2.1
+ * Compatible : core.js v7.3.6+ / app.js v3.4.0
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const UI_VERSION = '2.2.0';
+  const UI_VERSION = '2.2.1';
 
   const ROUTE_LABELS = {
+    accueil: 'Accueil',
     responsabilites: 'Espace personnel & missions',
     dashboard: 'Tableau de bord',
-    inbox: 'Boîte de réception',
-    missions: 'Missions',
-    workflow: 'Workflow',
-    admin: 'Administration'
+    projets: 'Projets',
+    cartographie: 'Cartographie',
+    importation: 'Importation',
+    qualite: 'Qualité',
+    controle_qualite: 'Contrôle qualité',
+    administration: 'Administration',
+    utilisateurs: 'Utilisateurs',
+    parametres: 'Paramètres',
+    mediatheque: 'Médiathèque',
+    publications: 'Publications',
+    validation_kobo: 'Validation des soumissions Kobo'
   };
+
+  const NAV_ORDER = [
+    'accueil',
+    'projets',
+    'dashboard',
+    'cartographie',
+    'importation',
+    'qualite',
+    'controle_qualite',
+    'administration',
+    'utilisateurs',
+    'parametres',
+    'mediatheque',
+    'publications',
+    'validation_kobo',
+    'responsabilites'
+  ];
 
   function getUM() {
     return window.UM || null;
@@ -33,26 +58,23 @@
   function escapeHtml(value) {
     const um = getUM();
 
-    if (um && typeof um.escapeHtml === 'function') {
+    if (typeof um?.escapeHtml === 'function') {
       return um.escapeHtml(value);
     }
 
-    return String(value ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return String(value ?? '').replace(/[&<>"']/g, char => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#039;'
+    })[char]);
   }
 
   function isOnline() {
     const um = getUM();
 
-    if (
-      um &&
-      um.state &&
-      typeof um.state.online === 'boolean'
-    ) {
+    if (typeof um?.state?.online === 'boolean') {
       return um.state.online;
     }
 
@@ -61,11 +83,17 @@
   }
 
   // ============================================================
-  // ORGANISATIONS ET PAGES
+  // ORGANISATIONS
   // ============================================================
 
   function getOrganizations() {
     const um = getUM();
+
+    if (typeof um?.organizations === 'function') {
+      const result = um.organizations();
+
+      if (Array.isArray(result)) return result;
+    }
 
     return Array.isArray(um?.state?.organizations)
       ? um.state.organizations
@@ -75,48 +103,44 @@
   function getActiveOrganization() {
     const um = getUM();
 
-    return typeof um?.organization === 'function'
-      ? um.organization()
-      : null;
+    if (typeof um?.organization === 'function') {
+      return um.organization();
+    }
+
+    return um?.state?.organization || null;
   }
+
+  // ============================================================
+  // PAGES
+  // ============================================================
 
   function getAvailablePages() {
     const um = getUM();
+    const registry = um?.pages || {};
 
-    if (!um?.pages || typeof um.pages !== 'object') {
-      return ['responsabilites'];
-    }
-
-    const pageModule = um.modules?.pages;
-
-    let names = [];
-
-    if (typeof pageModule?.listPages === 'function') {
-      names = pageModule.listPages();
-    } else {
-      names = Object.keys(um.pages).filter(name => {
-        const page = um.pages[name];
-
-        return (
-          typeof page === 'function' ||
-          typeof page?.render === 'function'
-        );
-      });
-    }
-
-    return names.filter(name => {
-      const page = um.pages[name];
+    const names = Object.keys(registry).filter(name => {
+      const page = registry[name];
 
       return (
         typeof page === 'function' ||
         typeof page?.render === 'function'
       );
     });
+
+    return names.sort((a, b) => {
+      const indexA = NAV_ORDER.indexOf(a);
+      const indexB = NAV_ORDER.indexOf(b);
+
+      if (indexA === -1 && indexB === -1) return 0;
+      if (indexA === -1) return 1;
+      if (indexB === -1) return -1;
+
+      return indexA - indexB;
+    });
   }
 
   function getPageTitle(route) {
-    const um = getUM();
-    const page = um?.pages?.[route];
+    const page = getUM()?.pages?.[route];
 
     return (
       ROUTE_LABELS[route] ||
@@ -126,45 +150,28 @@
   }
 
   // ============================================================
-  // INDICATEUR DE SYNCHRONISATION
+  // SYNCHRONISATION
   // ============================================================
 
   function getSyncBadge() {
     if (!isOnline()) {
-      return {
-        text: 'Hors connexion',
-        cls: 'err'
-      };
+      return { text: 'Hors connexion', cls: 'err' };
     }
 
-    const um = getUM();
-    const saveMod = um?.modules?.sauvegarde;
+    const saveMod = getUM()?.modules?.sauvegarde;
 
-    if (
-      saveMod &&
-      typeof saveMod.getSyncStatus === 'function'
-    ) {
+    if (typeof saveMod?.getSyncStatus === 'function') {
       try {
         const status = saveMod.getSyncStatus() || {};
 
         if (status.state === 'syncing') {
-          return {
-            text: 'Synchronisation…',
-            cls: 'warn'
-          };
+          return { text: 'Synchronisation…', cls: 'warn' };
         }
 
         if (status.state === 'sync_failed') {
           return {
             text: `Échec (${Number(status.failed) || 0})`,
             cls: 'err'
-          };
-        }
-
-        if (status.state === 'pending') {
-          return {
-            text: `En attente (${Number(status.pending) || 0})`,
-            cls: 'warn'
           };
         }
 
@@ -183,16 +190,13 @@
         }
       } catch (error) {
         console.warn(
-          '[U-MEAL PRO] Lecture du statut de synchronisation :',
+          '[U-MEAL PRO] Erreur de lecture du statut de synchronisation :',
           error
         );
       }
     }
 
-    return {
-      text: 'Synchronisé',
-      cls: 'ok'
-    };
+    return { text: 'Synchronisé', cls: 'ok' };
   }
 
   // ============================================================
@@ -244,8 +248,9 @@
         }
 
         .um-org-select{
-          max-width:260px;
-          padding:6px 10px;
+          max-width:300px;
+          min-width:180px;
+          padding:7px 10px;
           border:1px solid #d1d5db;
           border-radius:6px;
           font-size:12.5px;
@@ -283,7 +288,7 @@
           background:var(--g);
           color:#fff;
           border:none;
-          padding:6px 11px;
+          padding:7px 11px;
           border-radius:6px;
           cursor:pointer;
           font-size:12px;
@@ -309,7 +314,7 @@
           border:1px solid #d1d5db;
           background:#fff;
           color:#1f2937;
-          padding:6px 11px;
+          padding:7px 11px;
           border-radius:6px;
           cursor:pointer;
           font-size:12.5px;
@@ -331,6 +336,26 @@
         .um-org-select:focus-visible{
           outline:2px solid var(--g);
           outline-offset:2px;
+        }
+
+        @media(max-width:650px){
+          .um-topbar{
+            align-items:flex-start;
+          }
+
+          .um-controls{
+            width:100%;
+          }
+
+          .um-org-select{
+            flex:1;
+            min-width:0;
+            max-width:100%;
+          }
+
+          .um-nav{
+            gap:5px;
+          }
         }
       </style>
     `;
@@ -355,10 +380,7 @@
         typeof page.render === 'function'
       )
     ) {
-      if (typeof um?.toast === 'function') {
-        um.toast('Cette page est indisponible.', 'warn');
-      }
-
+      um?.toast?.('Cette page est indisponible.', 'warn');
       return false;
     }
 
@@ -369,16 +391,7 @@
       return true;
     }
 
-    if (typeof um?.navigate === 'function') {
-      um.navigate(key);
-      return true;
-    }
-
-    console.warn(
-      '[U-MEAL PRO] Aucun gestionnaire de navigation disponible pour :',
-      key
-    );
-
+    um?.toast?.('Gestionnaire de navigation indisponible.', 'error');
     return false;
   }
 
@@ -386,10 +399,11 @@
   // CHANGEMENT D'ORGANISATION
   // ============================================================
 
-  function handleOrganizationChange(select) {
+  async function handleOrganizationChange(select) {
     const um = getUM();
 
-    if (!um || typeof um.setOrganization !== 'function') {
+    if (typeof um?.setOrganization !== 'function') {
+      um?.toast?.('Fonction de changement d’organisation indisponible.', 'error');
       return;
     }
 
@@ -397,48 +411,64 @@
 
     if (!orgId) return;
 
-    // Toujours relire la liste actuelle : ne pas utiliser une
-    // ancienne liste capturée lors du premier rendu.
     const found = getOrganizations().find(
-      org => org.id === orgId
+      org => String(org.id) === orgId
     );
 
     if (!found) {
-      if (typeof um.toast === 'function') {
-        um.toast(
-          'Cette organisation ne figure plus dans vos accès.',
-          'error'
-        );
-      }
-
+      um.toast?.('Organisation inaccessible ou supprimée.', 'error');
       refreshShell();
       return;
     }
 
-    try {
-      um.setOrganization(found);
+    if (getActiveOrganization()?.id === found.id) {
+      return;
+    }
 
-      if (typeof um.toast === 'function') {
-        um.toast(
-          `Organisation active : ${found.name || found.id}`,
-          'success'
+    if (select) select.disabled = true;
+
+    try {
+      await Promise.resolve(um.setOrganization(found));
+
+      const active = getActiveOrganization();
+
+      if (active?.id !== found.id) {
+        throw new Error(
+          'Le noyau n’a pas confirmé le changement d’organisation.'
+        );
+      }
+
+      um.toast?.(
+        `Organisation active : ${found.name || found.id}`,
+        'success'
+      );
+
+      const app = window.UMApp || um.app;
+
+      if (typeof app?.navigate === 'function') {
+        await app.navigate(
+          app.state?.activeRoute || 'accueil'
         );
       }
 
     } catch (error) {
-      if (typeof um.toast === 'function') {
-        um.toast(
-          error?.message || 'Impossible de changer d’organisation.',
-          'error'
-        );
-      }
+      console.error(
+        '[U-MEAL PRO] Changement d’organisation :',
+        error
+      );
 
+      um.toast?.(
+        error?.message || 'Impossible de changer d’organisation.',
+        'error'
+      );
+
+    } finally {
       refreshShell();
     }
   }
 
   // ============================================================
-  // SYNCHRONISATION
+  // SYNCHRONISATION MANUELLE
   // ============================================================
 
   async function handleSync(button) {
@@ -446,24 +476,18 @@
     const saveMod = um?.modules?.sauvegarde;
 
     if (!isOnline()) {
-      if (typeof um?.toast === 'function') {
-        um.toast(
-          'La synchronisation nécessite une connexion Internet.',
-          'warn'
-        );
-      }
-
+      um?.toast?.(
+        'La synchronisation nécessite une connexion Internet.',
+        'warn'
+      );
       return;
     }
 
-    if (!saveMod || typeof saveMod.flushQueue !== 'function') {
-      if (typeof um?.toast === 'function') {
-        um.toast(
-          'Le module de synchronisation est indisponible.',
-          'error'
-        );
-      }
-
+    if (typeof saveMod?.flushQueue !== 'function') {
+      um?.toast?.(
+        'Le module de synchronisation est indisponible.',
+        'error'
+      );
       return;
     }
 
@@ -478,22 +502,18 @@
     try {
       await Promise.resolve(saveMod.flushQueue());
 
-      if (typeof um?.toast === 'function') {
-        um.toast('Demande de synchronisation terminée.', 'success');
-      }
-
-    } catch (error) {
-      console.error(
-        '[U-MEAL PRO] Erreur de synchronisation :',
-        error
+      um?.toast?.(
+        'Demande de synchronisation terminée.',
+        'success'
       );
 
-      if (typeof um?.toast === 'function') {
-        um.toast(
-          error?.message || 'Échec de la synchronisation.',
-          'error'
-        );
-      }
+    } catch (error) {
+      console.error('[U-MEAL PRO] Synchronisation :', error);
+
+      um?.toast?.(
+        error?.message || 'Échec de la synchronisation.',
+        'error'
+      );
 
     } finally {
       if (button) {
@@ -542,7 +562,6 @@
 
       if (routeButton) {
         event.preventDefault();
-
         navigateTo(routeButton.dataset.umRoute);
       }
     });
@@ -558,18 +577,20 @@
     const um = getUM();
     const orgs = getOrganizations();
     const activeOrg = getActiveOrganization();
+
     const currentUser =
       typeof um?.user === 'function' ? um.user() : null;
 
     const pages = getAvailablePages();
     const badge = getSyncBadge();
 
-    const route = clean(activeRoute) || 'responsabilites';
+    const route = clean(activeRoute) || 'accueil';
 
     shellContainer.innerHTML = `
       ${renderStyles()}
 
       <div class="um-shell">
+
         <div class="um-topbar">
 
           <div class="um-brand">
@@ -578,6 +599,7 @@
             <span style="font-size:12px;color:#6b7280;">
               ${escapeHtml(
                 currentUser?.name ||
+                currentUser?.full_name ||
                 currentUser?.email ||
                 'Session active'
               )}
@@ -592,7 +614,7 @@
               aria-label="Organisation active"
               ${orgs.length ? '' : 'disabled'}
             >
-              <option value="">Organisation…</option>
+              <option value="">Sélectionner une organisation</option>
 
               ${orgs.map(org => `
                 <option
@@ -623,21 +645,18 @@
         </div>
 
         <nav class="um-nav" aria-label="Navigation principale">
-          ${pages.map(pageRoute => {
-            const label = getPageTitle(pageRoute);
-            const isActive = pageRoute === route;
 
-            return `
-              <button
-                type="button"
-                class="um-nav-btn ${isActive ? 'is-active' : ''}"
-                data-um-route="${escapeHtml(pageRoute)}"
-                ${isActive ? 'aria-current="page"' : ''}
-              >
-                ${escapeHtml(label)}
-              </button>
-            `;
-          }).join('')}
+          ${pages.map(pageRoute => `
+            <button
+              type="button"
+              class="um-nav-btn ${pageRoute === route ? 'is-active' : ''}"
+              data-um-route="${escapeHtml(pageRoute)}"
+              ${pageRoute === route ? 'aria-current="page"' : ''}
+            >
+              ${escapeHtml(getPageTitle(pageRoute))}
+            </button>
+          `).join('')}
+
         </nav>
       </div>
     `;
@@ -646,7 +665,7 @@
   }
 
   // ============================================================
-  // ACTUALISATION DU SHELL
+  // ACTUALISATION
   // ============================================================
 
   function refreshShell() {
@@ -656,23 +675,32 @@
 
     if (!shell) return;
 
+    const app = window.UMApp || getUM()?.app;
+
     const currentRoute =
-      window.UMApp?.state?.activeRoute ||
-      window.UM?.app?.state?.activeRoute ||
-      'responsabilites';
+      app?.state?.activeRoute ||
+      'accueil';
 
     renderShell(shell, currentRoute);
   }
 
+  function clearShell() {
+    if (typeof document === 'undefined') return;
+
+    const shell = document.getElementById('um-shell-root');
+
+    if (shell) shell.innerHTML = '';
+  }
+
   // ============================================================
-  // ÉCOUTE DES ÉVÉNEMENTS GLOBAUX
+  // ÉVÉNEMENTS GLOBAUX
   // ============================================================
 
   if (
     typeof window !== 'undefined' &&
-    !window.__umUiBound
+    !window.__umUiBound221
   ) {
-    window.__umUiBound = true;
+    window.__umUiBound221 = true;
 
     [
       'um:organizationChanged',
@@ -688,7 +716,7 @@
   }
 
   // ============================================================
-  // ENREGISTREMENT DU MODULE
+  // ENREGISTREMENT
   // ============================================================
 
   const um = getUM();
@@ -696,9 +724,12 @@
   const uiModule = {
     version: UI_VERSION,
     renderShell,
-    getSyncBadge,
     refreshShell,
-    navigateTo
+    clearShell,
+    getSyncBadge,
+    navigateTo,
+    getAvailablePages,
+    getOrganizations
   };
 
   if (um) {
@@ -713,3 +744,5 @@
   );
 
 })();
+
+ 
