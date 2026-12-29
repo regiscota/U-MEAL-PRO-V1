@@ -1,12 +1,25 @@
+
 /* =========================================================
-   U-MEAL PRO
+   U-MEAL PRO V1
    MODULE : CONTRÔLE QUALITÉ ET VALIDATION DES DONNÉES
-   Version 2.1.0
+   Version 2.2.0
    Compatible CORE 7.3.0
-   SUPABASE : LECTURE DES IMPORTATIONS KOBO
-   MULTI-ORGANISATIONS
-   MODE LECTURE SEULE
-   AUCUNE MODIFICATION DES DONNÉES BRUTES
+
+   FONCTIONNALITÉS :
+   - Lecture Supabase des importations Kobo
+   - Isolation stricte par organisation
+   - Indicateurs globaux avec comptages exacts
+   - Graphique de répartition des statuts
+   - Pagination réelle des soumissions
+   - Recherche et filtres locaux sur la page affichée
+   - Consultation des données brutes
+   - Historique des lots et des sources
+
+   SÉCURITÉ :
+   - Lecture seule
+   - Aucune insertion, modification ou suppression
+   - Aucune modification des données brutes
+   - Protection contre les réponses asynchrones obsolètes
    ========================================================= */
 
 (function (window) {
@@ -15,8 +28,10 @@
   const UM = window.UM = window.UM || {};
   UM.pages = UM.pages || {};
 
-  const VERSION = '2.1.0';
-  const PAGE_SIZE = 500;
+  const VERSION = '2.2.0';
+  const PAGE_SIZE = 100;
+  const BATCH_LIMIT = 100;
+  const SOURCE_LIMIT = 100;
 
   /* =======================================================
      OUTILS GÉNÉRAUX
@@ -30,6 +45,9 @@
       '"': '&quot;',
       "'": '&#039;'
     })[char]);
+
+  const formatNumber = (value) =>
+    Number(value || 0).toLocaleString('fr-FR');
 
   const formatDate = (value) => {
     if (!value) return '—';
@@ -47,31 +65,35 @@
     });
   };
 
-  const formatNumber = (value) =>
-    Number(value || 0).toLocaleString('fr-FR');
+  const normalizeStatus = (status) =>
+    String(status || 'pending').trim().toLowerCase();
+
+  const STATUS_LABELS = {
+    pending: 'En attente',
+    pending_review: 'En attente de validation',
+    validated: 'Validée',
+    approved: 'Approuvée',
+    processed: 'Traitée',
+    rejected: 'Rejetée',
+    failed: 'Erreur',
+    duplicate: 'Doublon',
+    reviewing: 'En cours de contrôle',
+    under_review: 'En cours de contrôle',
+    correction_requested: 'Correction demandée',
+    completed: 'Terminé',
+    processing: 'En cours',
+    cancelled: 'Annulé'
+  };
 
   const statusLabel = (status) => {
-    const labels = {
-      pending: 'En attente',
-      validated: 'Validée',
-      approved: 'Approuvée',
-      processed: 'Traitée',
-      rejected: 'Rejetée',
-      failed: 'Erreur',
-      duplicate: 'Doublon',
-      reviewing: 'En cours de contrôle',
-      completed: 'Terminé',
-      processing: 'En cours',
-      cancelled: 'Annulé'
-    };
+    const value = normalizeStatus(status);
 
-    return labels[String(status || '').toLowerCase()] ||
-      status ||
-      'Non défini';
+    return STATUS_LABELS[value] ||
+      (status ? String(status) : 'Non défini');
   };
 
   const statusClass = (status) => {
-    const value = String(status || '').toLowerCase();
+    const value = normalizeStatus(status);
 
     if ([
       'validated',
@@ -90,17 +112,60 @@
       return 'umq-status-danger';
     }
 
-    if (value === 'reviewing' || value === 'processing') {
+    if ([
+      'reviewing',
+      'under_review',
+      'processing'
+    ].includes(value)) {
       return 'umq-status-info';
+    }
+
+    if (value === 'correction_requested') {
+      return 'umq-status-warning';
     }
 
     return 'umq-status-pending';
   };
 
-  const getRecordSummary = (rawData) => {
-    if (!rawData || typeof rawData !== 'object') {
-      return 'Aucun détail disponible';
+  const isProcessedStatus = (status) =>
+    [
+      'processed',
+      'validated',
+      'approved',
+      'completed'
+    ].includes(normalizeStatus(status));
+
+  const isRejectedStatus = (status) =>
+    [
+      'rejected',
+      'failed',
+      'cancelled'
+    ].includes(normalizeStatus(status));
+
+  const parseRawData = (rawData) => {
+    if (!rawData) return {};
+
+    if (typeof rawData === 'object') {
+      return rawData;
     }
+
+    if (typeof rawData === 'string') {
+      try {
+        const parsed = JSON.parse(rawData);
+
+        return parsed && typeof parsed === 'object'
+          ? parsed
+          : {};
+      } catch (_) {
+        return { contenu_brut: rawData };
+      }
+    }
+
+    return {};
+  };
+
+  const getRecordSummary = (rawData) => {
+    const data = parseRawData(rawData);
 
     const ignored = new Set([
       '_id',
@@ -113,7 +178,7 @@
       'meta/instanceID'
     ]);
 
-    const entries = Object.entries(rawData)
+    const entries = Object.entries(data)
       .filter(([key, value]) =>
         !ignored.has(key) &&
         value !== null &&
@@ -130,7 +195,11 @@
       let displayValue = value;
 
       if (typeof value === 'object') {
-        displayValue = JSON.stringify(value);
+        try {
+          displayValue = JSON.stringify(value);
+        } catch (_) {
+          displayValue = '[Donnée complexe]';
+        }
       }
 
       displayValue = String(displayValue);
@@ -143,13 +212,25 @@
     }).join(' | ');
   };
 
+  const safeErrorMessage = (error) => {
+    if (typeof UM.errorMessage === 'function') {
+      try {
+        return UM.errorMessage(error);
+      } catch (_) {
+        // Utiliser le message standard.
+      }
+    }
+
+    return error?.message ||
+      'Une erreur est survenue pendant le chargement.';
+  };
+
   /* =======================================================
-     CONNEXION ET CONTEXTE
+     CONTEXTE ET CONNEXION
      ======================================================= */
 
-  const getOrganization = () => {
-    return UM.state?.organization || null;
-  };
+  const getOrganization = () =>
+    UM.state?.organization || null;
 
   const getSupabase = () => {
     if (typeof UM.getSupabase === 'function') {
@@ -159,8 +240,16 @@
     return UM.state?.supabase || null;
   };
 
+  const isOnline = () => {
+    if (typeof UM.isOnline === 'function') {
+      return UM.isOnline();
+    }
+
+    return navigator.onLine !== false;
+  };
+
   /* =======================================================
-     STYLES DU MODULE
+     STYLES
      ======================================================= */
 
   const injectStyles = () => {
@@ -169,7 +258,6 @@
     }
 
     const style = document.createElement('style');
-
     style.id = 'um-quality-styles';
 
     style.textContent = `
@@ -184,7 +272,7 @@
         align-items: flex-start;
         gap: 16px;
         flex-wrap: wrap;
-        margin-bottom: 22px;
+        margin-bottom: 20px;
       }
 
       .umq-title {
@@ -217,23 +305,28 @@
         padding: 10px 15px;
         cursor: pointer;
         font-weight: 700;
-        font-size: 13px;
+        font-size: 12px;
         background: #356B35;
         color: #fff;
       }
 
-      .umq-button:hover {
+      .umq-button:hover:not(:disabled) {
         filter: brightness(.94);
       }
 
       .umq-button:disabled {
-        opacity: .55;
-        cursor: wait;
+        opacity: .5;
+        cursor: not-allowed;
+      }
+
+      .umq-button-secondary {
+        background: #edf2f7;
+        color: #344054;
       }
 
       .umq-notice {
         padding: 12px 15px;
-        margin-bottom: 18px;
+        margin-bottom: 16px;
         border-radius: 10px;
         background: #f0f5ee;
         border: 1px solid #d6e5d2;
@@ -257,12 +350,12 @@
       .umq-kpis {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 13px;
-        margin-bottom: 20px;
+        gap: 12px;
+        margin-bottom: 18px;
       }
 
       .umq-kpi {
-        padding: 17px;
+        padding: 16px;
         border: 1px solid var(--border, #e4e8ee);
         border-radius: 13px;
         background: var(--card, #fff);
@@ -292,7 +385,7 @@
         border: 1px solid var(--border, #e4e8ee);
         border-radius: 13px;
         padding: 17px;
-        margin-bottom: 18px;
+        margin-bottom: 17px;
         min-width: 0;
       }
 
@@ -302,11 +395,65 @@
         margin: 0 0 14px;
       }
 
+      .umq-chart-list {
+        display: grid;
+        gap: 13px;
+      }
+
+      .umq-chart-row {
+        display: grid;
+        grid-template-columns: minmax(125px, 1fr) minmax(100px, 3fr) 55px;
+        align-items: center;
+        gap: 12px;
+        font-size: 11px;
+      }
+
+      .umq-chart-label {
+        color: var(--text, #243044);
+        font-weight: 600;
+      }
+
+      .umq-chart-track {
+        height: 11px;
+        background: var(--surface, #edf0f3);
+        border-radius: 20px;
+        overflow: hidden;
+      }
+
+      .umq-chart-bar {
+        height: 100%;
+        min-width: 0;
+        border-radius: 20px;
+        background: #356B35;
+      }
+
+      .umq-chart-bar.pending {
+        background: #d39b32;
+      }
+
+      .umq-chart-bar.processed {
+        background: #3b8a55;
+      }
+
+      .umq-chart-bar.rejected {
+        background: #bd5050;
+      }
+
+      .umq-chart-bar.other {
+        background: #6384a5;
+      }
+
+      .umq-chart-value {
+        text-align: right;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+
       .umq-filters {
         display: grid;
         grid-template-columns: minmax(180px, 2fr) minmax(150px, 1fr);
         gap: 10px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
 
       .umq-input {
@@ -329,7 +476,7 @@
         width: 100%;
         border-collapse: collapse;
         font-size: 12px;
-        min-width: 720px;
+        min-width: 760px;
       }
 
       .umq-table th {
@@ -357,7 +504,7 @@
         font-family: monospace;
         font-size: 10px;
         color: var(--muted, #718096);
-        word-break: break-all;
+        overflow-wrap: anywhere;
       }
 
       .umq-record-summary {
@@ -394,6 +541,11 @@
       .umq-status-info {
         background: #e6f0fb;
         color: #285b8f;
+      }
+
+      .umq-status-warning {
+        background: #fff0dc;
+        color: #965a17;
       }
 
       .umq-details {
@@ -444,14 +596,14 @@
       .umq-batch-name {
         font-weight: 800;
         font-size: 12px;
-        margin-bottom: 6px;
+        margin-bottom: 7px;
         overflow-wrap: anywhere;
       }
 
       .umq-batch-meta {
         font-size: 10px;
         color: var(--muted, #718096);
-        line-height: 1.7;
+        line-height: 1.8;
       }
 
       .umq-footer {
@@ -459,6 +611,29 @@
         font-size: 10px;
         color: var(--muted, #718096);
         line-height: 1.6;
+      }
+
+      .umq-pagination {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 15px;
+      }
+
+      .umq-pagination-info {
+        font-size: 11px;
+        color: var(--muted, #718096);
+      }
+
+      .umq-pagination-actions {
+        display: flex;
+        gap: 7px;
+      }
+
+      .umq-pagination-actions button {
+        padding: 8px 12px;
       }
 
       @media (max-width: 850px) {
@@ -469,7 +644,6 @@
 
       @media (max-width: 560px) {
         .umq-kpis {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
           gap: 8px;
         }
 
@@ -489,6 +663,12 @@
         .umq-panel {
           padding: 12px;
         }
+
+        .umq-chart-row {
+          grid-template-columns: 105px minmax(60px, 1fr) 40px;
+          gap: 7px;
+          font-size: 10px;
+        }
       }
     `;
 
@@ -496,25 +676,36 @@
   };
 
   /* =======================================================
-     CHARGEMENT DES DONNÉES SUPABASE
+     COMPTAGE SUPABASE
+     ======================================================= */
+
+  async function getExactCount(query) {
+    const result = await query;
+
+    if (result.error) {
+      throw result.error;
+    }
+
+    return Number(result.count || 0);
+  }
+
+  /* =======================================================
+     CHARGEMENT DES DONNÉES
      LECTURE SEULE
      ======================================================= */
 
-  async function loadQualityData() {
+  async function loadQualityData(options = {}) {
     const organization = getOrganization();
 
     if (!organization?.id) {
       throw new Error(
-        'Aucune organisation active. Sélectionnez une organisation avant de consulter les données.'
+        'Aucune organisation active. Sélectionnez une organisation.'
       );
     }
 
-    if (
-      typeof UM.isOnline === 'function' &&
-      !UM.isOnline()
-    ) {
+    if (!isOnline()) {
       throw new Error(
-        'La connexion Internet est indisponible. Le contrôle qualité nécessite actuellement une connexion.'
+        'Connexion Internet indisponible. Le contrôle qualité nécessite une connexion.'
       );
     }
 
@@ -527,53 +718,110 @@
     }
 
     const organizationId = organization.id;
+    const page = Math.max(1, Number(options.page || 1));
+    const from = (page - 1) * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+
+    const recordsQuery = supabase
+      .from('data_import_records')
+      .select('*', { count: 'exact' })
+      .eq('organization_id', organizationId)
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    const totalQuery = supabase
+      .from('data_import_records')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', organizationId);
+
+    const pendingQuery = supabase
+      .from('data_import_records')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', organizationId)
+      .or('processing_status.is.null,processing_status.eq.pending');
+
+    const processedQuery = supabase
+      .from('data_import_records')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', organizationId)
+      .in('processing_status', [
+        'processed',
+        'validated',
+        'approved',
+        'completed'
+      ]);
+
+    const rejectedQuery = supabase
+      .from('data_import_records')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', organizationId)
+      .in('processing_status', [
+        'rejected',
+        'failed',
+        'cancelled'
+      ]);
+
+    const batchesQuery = supabase
+      .from('data_import_batches')
+      .select('*')
+      .eq('organization_id', organizationId)
+      .order('created_at', { ascending: false })
+      .limit(BATCH_LIMIT);
+
+    const sourcesQuery = supabase
+      .from('data_import_sources')
+      .select('*')
+      .eq('organization_id', organizationId)
+      .order('created_at', { ascending: false })
+      .limit(SOURCE_LIMIT);
 
     const [
       recordsResult,
+      total,
+      pending,
+      processed,
+      rejected,
       batchesResult,
       sourcesResult
     ] = await Promise.all([
-
-      supabase
-        .from('data_import_records')
-        .select('*')
-        .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false })
-        .limit(PAGE_SIZE),
-
-      supabase
-        .from('data_import_batches')
-        .select('*')
-        .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false })
-        .limit(100),
-
-      supabase
-        .from('data_import_sources')
-        .select('*')
-        .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false })
-        .limit(100)
-
+      recordsQuery,
+      getExactCount(totalQuery),
+      getExactCount(pendingQuery),
+      getExactCount(processedQuery),
+      getExactCount(rejectedQuery),
+      batchesQuery,
+      sourcesQuery
     ]);
 
-    if (recordsResult.error) {
-      throw recordsResult.error;
-    }
+    if (recordsResult.error) throw recordsResult.error;
+    if (batchesResult.error) throw batchesResult.error;
+    if (sourcesResult.error) throw sourcesResult.error;
 
-    if (batchesResult.error) {
-      throw batchesResult.error;
-    }
+    const activeOrganization = getOrganization();
 
-    if (sourcesResult.error) {
-      throw sourcesResult.error;
+    if (
+      !activeOrganization?.id ||
+      activeOrganization.id !== organizationId
+    ) {
+      throw new Error(
+        'L’organisation active a changé pendant le chargement. Actualisez le module.'
+      );
     }
 
     return {
       records: recordsResult.data || [],
       batches: batchesResult.data || [],
       sources: sourcesResult.data || [],
-      organization
+      organization,
+      page,
+      pageSize: PAGE_SIZE,
+      total,
+      pending,
+      processed,
+      rejected,
+      totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+      hasMoreBatches: (batchesResult.data || []).length === BATCH_LIMIT,
+      hasMoreSources: (sourcesResult.data || []).length === SOURCE_LIMIT
     };
   }
 
@@ -595,14 +843,22 @@
       records: [],
       batches: [],
       sources: [],
-      organization: null
+      organization: null,
+      total: 0,
+      pending: 0,
+      processed: 0,
+      rejected: 0,
+      page: 1,
+      totalPages: 1
     };
 
     let searchTerm = '';
     let statusFilter = 'all';
+    let requestSequence = 0;
+    let destroyed = false;
 
     /* ---------------------------------------------------
-       STRUCTURE PRINCIPALE
+       STRUCTURE
        --------------------------------------------------- */
 
     const renderShell = () => {
@@ -610,7 +866,6 @@
         <div class="umq-page">
 
           <div class="umq-header">
-
             <div>
               <h2 class="umq-title">
                 Contrôle qualité des données
@@ -628,17 +883,16 @@
               class="umq-button"
               id="umq-refresh"
             >
-              ↻ Actualiser les données
+              ↻ Actualiser
             </button>
-
           </div>
 
           <div id="umq-message"></div>
 
           <div class="umq-notice">
             <strong>Mode sécurisé — consultation seule.</strong>
-            Ce module lit les données d'importation de
-            l'organisation active. Les réponses Kobo brutes
+            Ce module consulte uniquement les données de
+            l'organisation active. Les données brutes Kobo
             ne sont ni modifiées, ni supprimées, ni transférées
             automatiquement vers les tables métier.
           </div>
@@ -654,7 +908,7 @@
 
       container
         .querySelector('#umq-refresh')
-        ?.addEventListener('click', refresh);
+        ?.addEventListener('click', () => refresh(1));
     };
 
     /* ---------------------------------------------------
@@ -677,8 +931,14 @@
       `;
     };
 
+    const clearMessage = () => {
+      const target = container.querySelector('#umq-message');
+
+      if (target) target.innerHTML = '';
+    };
+
     /* ---------------------------------------------------
-       IDENTIFICATION DES SOURCES ET DES LOTS
+       SOURCES ET LOTS
        --------------------------------------------------- */
 
     const getSourceName = (record) => {
@@ -713,27 +973,20 @@
     };
 
     /* ---------------------------------------------------
-       FILTRAGE
+       FILTRAGE LOCAL DE LA PAGE CHARGÉE
        --------------------------------------------------- */
 
     const getFilteredRecords = () => {
       return currentData.records.filter(record => {
-
-        const status = String(
-          record.processing_status || 'pending'
-        ).toLowerCase();
+        const status = normalizeStatus(record.processing_status);
 
         const matchesStatus =
           statusFilter === 'all' ||
           status === statusFilter;
 
-        if (!matchesStatus) {
-          return false;
-        }
+        if (!matchesStatus) return false;
 
-        if (!searchTerm) {
-          return true;
-        }
+        if (!searchTerm) return true;
 
         const searchable = [
           record.id,
@@ -741,7 +994,7 @@
           record.batch_id,
           record.target_table,
           getSourceName(record),
-          JSON.stringify(record.raw_data || {})
+          JSON.stringify(parseRawData(record.raw_data))
         ].join(' ').toLowerCase();
 
         return searchable.includes(searchTerm);
@@ -749,88 +1002,148 @@
     };
 
     /* ---------------------------------------------------
-       INDICATEURS
+       INDICATEURS GLOBAUX
        --------------------------------------------------- */
 
-    const renderKPIs = () => {
-      const records = currentData.records;
+    const renderKPIs = () => `
+      <div class="umq-kpis">
 
-      const pending = records.filter(
-        item =>
-          String(item.processing_status || 'pending')
-            .toLowerCase() === 'pending'
-      ).length;
+        <div class="umq-kpi">
+          <div class="umq-kpi-label">
+            Soumissions importées
+          </div>
+          <div class="umq-kpi-value">
+            ${formatNumber(currentData.total)}
+          </div>
+          <div class="umq-kpi-note">
+            Total de l'organisation
+          </div>
+        </div>
 
-      const processed = records.filter(
-        item =>
-          [
-            'processed',
-            'validated',
-            'approved'
-          ].includes(
-            String(item.processing_status || '').toLowerCase()
-          )
-      ).length;
+        <div class="umq-kpi">
+          <div class="umq-kpi-label">
+            En attente
+          </div>
+          <div class="umq-kpi-value">
+            ${formatNumber(currentData.pending)}
+          </div>
+          <div class="umq-kpi-note">
+            À examiner
+          </div>
+        </div>
 
-      const rejected = records.filter(
-        item =>
-          [
-            'rejected',
-            'failed'
-          ].includes(
-            String(item.processing_status || '').toLowerCase()
-          )
-      ).length;
+        <div class="umq-kpi">
+          <div class="umq-kpi-label">
+            Traitées ou validées
+          </div>
+          <div class="umq-kpi-value">
+            ${formatNumber(currentData.processed)}
+          </div>
+          <div class="umq-kpi-note">
+            Traitement terminé
+          </div>
+        </div>
+
+        <div class="umq-kpi">
+          <div class="umq-kpi-label">
+            Rejetées ou en erreur
+          </div>
+          <div class="umq-kpi-value">
+            ${formatNumber(currentData.rejected)}
+          </div>
+          <div class="umq-kpi-note">
+            Nécessitent un examen
+          </div>
+        </div>
+
+      </div>
+    `;
+
+    /* ---------------------------------------------------
+       GRAPHIQUE DE RÉPARTITION
+       --------------------------------------------------- */
+
+    const renderChart = () => {
+      const total = Number(currentData.total || 0);
+
+      const categories = [
+        {
+          label: 'En attente',
+          value: currentData.pending,
+          className: 'pending'
+        },
+        {
+          label: 'Traitées / validées',
+          value: currentData.processed,
+          className: 'processed'
+        },
+        {
+          label: 'Rejetées / erreurs',
+          value: currentData.rejected,
+          className: 'rejected'
+        }
+      ];
+
+      const classified = categories.reduce(
+        (sum, item) => sum + Number(item.value || 0),
+        0
+      );
+
+      categories.push({
+        label: 'Autres statuts',
+        value: Math.max(0, total - classified),
+        className: 'other'
+      });
 
       return `
-        <div class="umq-kpis">
+        <div class="umq-panel">
 
-          <div class="umq-kpi">
-            <div class="umq-kpi-label">
-              Soumissions importées
-            </div>
-            <div class="umq-kpi-value">
-              ${formatNumber(records.length)}
-            </div>
-            <div class="umq-kpi-note">
-              Enregistrements chargés
-            </div>
+          <h3 class="umq-panel-title">
+            Répartition des soumissions
+          </h3>
+
+          <div class="umq-chart-list">
+
+            ${categories.map(item => {
+              const value = Number(item.value || 0);
+              const percentage = total > 0
+                ? Math.min(100, (value / total) * 100)
+                : 0;
+
+              return `
+                <div class="umq-chart-row">
+
+                  <div class="umq-chart-label">
+                    ${escapeHTML(item.label)}
+                  </div>
+
+                  <div
+                    class="umq-chart-track"
+                    role="progressbar"
+                    aria-valuenow="${percentage.toFixed(1)}"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-label="${escapeHTML(item.label)}"
+                  >
+                    <div
+                      class="umq-chart-bar ${item.className}"
+                      style="width:${percentage.toFixed(2)}%"
+                    ></div>
+                  </div>
+
+                  <div class="umq-chart-value">
+                    ${formatNumber(value)}
+                  </div>
+
+                </div>
+              `;
+            }).join('')}
+
           </div>
 
-          <div class="umq-kpi">
-            <div class="umq-kpi-label">
-              En attente de contrôle
-            </div>
-            <div class="umq-kpi-value">
-              ${formatNumber(pending)}
-            </div>
-            <div class="umq-kpi-note">
-              Statut pending
-            </div>
-          </div>
-
-          <div class="umq-kpi">
-            <div class="umq-kpi-label">
-              Déjà traitées
-            </div>
-            <div class="umq-kpi-value">
-              ${formatNumber(processed)}
-            </div>
-            <div class="umq-kpi-note">
-              Statuts traités ou validés
-            </div>
-          </div>
-
-          <div class="umq-kpi">
-            <div class="umq-kpi-label">
-              Rejetées ou en erreur
-            </div>
-            <div class="umq-kpi-value">
-              ${formatNumber(rejected)}
-            </div>
-            <div class="umq-kpi-note">
-              À examiner
-            </div>
+          <div class="umq-footer">
+            Répartition calculée sur l'ensemble des soumissions
+            de l'organisation active.
           </div>
 
         </div>
@@ -845,7 +1158,7 @@
       if (!currentData.batches.length) {
         return `
           <div class="umq-empty">
-            Aucun lot d'importation trouvé pour cette organisation.
+            Aucun lot d'importation trouvé.
           </div>
         `;
       }
@@ -854,7 +1167,6 @@
         <div class="umq-batch-grid">
 
           ${currentData.batches.map(batch => `
-
             <div class="umq-batch">
 
               <div class="umq-batch-name">
@@ -907,8 +1219,61 @@
               </div>
 
             </div>
-
           `).join('')}
+
+        </div>
+      `;
+    };
+
+    /* ---------------------------------------------------
+       PAGINATION
+       --------------------------------------------------- */
+
+    const renderPagination = () => {
+      const page = currentData.page || 1;
+      const totalPages = currentData.totalPages || 1;
+
+      const start = currentData.total === 0
+        ? 0
+        : ((page - 1) * PAGE_SIZE) + 1;
+
+      const end = Math.min(
+        page * PAGE_SIZE,
+        currentData.total
+      );
+
+      return `
+        <div class="umq-pagination">
+
+          <div class="umq-pagination-info">
+            Affichage de ${formatNumber(start)}
+            à ${formatNumber(end)}
+            sur ${formatNumber(currentData.total)} soumission(s).
+            Page ${formatNumber(page)}
+            / ${formatNumber(totalPages)}.
+          </div>
+
+          <div class="umq-pagination-actions">
+
+            <button
+              type="button"
+              class="umq-button umq-button-secondary"
+              id="umq-prev"
+              ${page <= 1 ? 'disabled' : ''}
+            >
+              ← Précédent
+            </button>
+
+            <button
+              type="button"
+              class="umq-button"
+              id="umq-next"
+              ${page >= totalPages ? 'disabled' : ''}
+            >
+              Suivant →
+            </button>
+
+          </div>
 
         </div>
       `;
@@ -923,8 +1288,7 @@
 
       const statuses = [...new Set(
         currentData.records.map(item =>
-          String(item.processing_status || 'pending')
-            .toLowerCase()
+          normalizeStatus(item.processing_status)
         )
       )].sort();
 
@@ -941,7 +1305,7 @@
               type="search"
               class="umq-input"
               id="umq-search"
-              placeholder="Rechercher une soumission, une source..."
+              placeholder="Rechercher dans cette page..."
               value="${escapeHTML(searchTerm)}"
             >
 
@@ -968,9 +1332,11 @@
           </div>
 
           <div class="umq-footer">
-            ${formatNumber(records.length)} résultat(s) affiché(s)
-            sur ${formatNumber(currentData.records.length)}
-            soumission(s) chargée(s).
+            ${formatNumber(records.length)} résultat(s)
+            sur cette page.
+            La recherche et le filtre s'appliquent aux
+            ${formatNumber(currentData.records.length)}
+            soumission(s) actuellement chargées.
           </div>
 
           <div class="umq-table-wrap">
@@ -990,82 +1356,75 @@
 
               <tbody>
 
-                ${records.length ? records.map(record => `
+                ${records.length ? records.map(record => {
+                  const rawData = parseRawData(record.raw_data);
 
-                  <tr>
+                  return `
+                    <tr>
 
-                    <td>
+                      <td>
 
-                      <div class="umq-record-id">
-                        ${escapeHTML(
-                          record.source_record_id ||
-                          record.id ||
-                          '—'
-                        )}
-                      </div>
+                        <div class="umq-record-id">
+                          ${escapeHTML(
+                            record.source_record_id ||
+                            record.id ||
+                            '—'
+                          )}
+                        </div>
 
-                      <details class="umq-details">
+                        <details class="umq-details">
 
-                        <summary>
-                          Consulter les données brutes
-                        </summary>
+                          <summary>
+                            Consulter les données brutes
+                          </summary>
 
-                        <pre class="umq-json">${escapeHTML(
-                          JSON.stringify(
-                            record.raw_data || {},
-                            null,
-                            2
-                          )
-                        )}</pre>
+                          <pre class="umq-json">${escapeHTML(
+                            JSON.stringify(rawData, null, 2)
+                          )}</pre>
 
-                      </details>
+                        </details>
 
-                    </td>
+                      </td>
 
-                    <td>
-                      ${escapeHTML(getSourceName(record))}
-                    </td>
+                      <td>
+                        ${escapeHTML(getSourceName(record))}
+                      </td>
 
-                    <td>
-                      <span class="umq-record-id">
-                        ${escapeHTML(getBatchName(record))}
-                      </span>
-                    </td>
+                      <td>
+                        <span class="umq-record-id">
+                          ${escapeHTML(getBatchName(record))}
+                        </span>
+                      </td>
 
-                    <td>
-                      <div class="umq-record-summary">
-                        ${escapeHTML(
-                          getRecordSummary(record.raw_data)
-                        )}
-                      </div>
-                    </td>
+                      <td>
+                        <div class="umq-record-summary">
+                          ${escapeHTML(getRecordSummary(rawData))}
+                        </div>
+                      </td>
 
-                    <td>
-                      <span class="umq-badge ${statusClass(record.processing_status)}">
-                        ${escapeHTML(
-                          statusLabel(
-                            record.processing_status || 'pending'
-                          )
-                        )}
-                      </span>
-                    </td>
+                      <td>
+                        <span class="umq-badge ${statusClass(record.processing_status)}">
+                          ${escapeHTML(
+                            statusLabel(record.processing_status)
+                          )}
+                        </span>
+                      </td>
 
-                    <td>
-                      ${escapeHTML(formatDate(record.created_at))}
-                    </td>
+                      <td>
+                        ${escapeHTML(formatDate(record.created_at))}
+                      </td>
 
-                  </tr>
-
-                `).join('') : `
-
+                    </tr>
+                  `;
+                }).join('') : `
                   <tr>
                     <td colspan="6">
                       <div class="umq-empty">
-                        Aucune soumission ne correspond à votre recherche.
+                        Aucune soumission ne correspond
+                        à votre recherche.
                       </div>
                     </td>
                   </tr>
-
                 `}
 
               </tbody>
@@ -1074,26 +1433,14 @@
 
           </div>
 
-          ${currentData.records.length >= PAGE_SIZE ? `
-
-            <div class="umq-notice umq-warning"
-              style="margin-top:14px;margin-bottom:0">
-
-              Limite d'affichage atteinte :
-              ${PAGE_SIZE} soumissions chargées.
-              Une pagination sera nécessaire pour examiner
-              les enregistrements suivants.
-
-            </div>
-
-          ` : ''}
+          ${renderPagination()}
 
         </div>
       `;
     };
 
     /* ---------------------------------------------------
-       RENDU DES DONNÉES
+       RENDU COMPLET
        --------------------------------------------------- */
 
     const renderContent = () => {
@@ -1102,8 +1449,8 @@
       if (!content) return;
 
       content.innerHTML = `
-
         ${renderKPIs()}
+        ${renderChart()}
 
         <div class="umq-panel">
 
@@ -1113,12 +1460,18 @@
 
           ${renderBatches()}
 
+          ${currentData.hasMoreBatches ? `
+            <div class="umq-footer">
+              Seuls les ${BATCH_LIMIT} lots les plus récents
+              sont affichés.
+            </div>
+          ` : ''}
+
         </div>
 
         ${renderRecords()}
 
         <div class="umq-footer">
-
           Organisation active :
           <strong>
             ${escapeHTML(
@@ -1126,52 +1479,79 @@
             )}
           </strong>.
 
-          Module ${VERSION} — Consultation des données
-          d'importation uniquement.
-
+          Module ${VERSION} — Lecture seule.
+          Les données brutes sont conservées sans modification.
         </div>
-
       `;
 
       /* Recherche */
-      content
-        .querySelector('#umq-search')
-        ?.addEventListener('input', (event) => {
+      const searchInput = content.querySelector('#umq-search');
 
-          searchTerm = event.target.value.trim().toLowerCase();
+      searchInput?.addEventListener('input', (event) => {
+        searchTerm = event.target.value.trim().toLowerCase();
 
-          renderContent();
+        const selectionStart = event.target.selectionStart;
 
-          const input = content.querySelector('#umq-search');
+        renderContent();
 
-          if (input) {
-            input.focus();
+        const newInput = container.querySelector('#umq-search');
 
-            input.setSelectionRange(
-              input.value.length,
-              input.value.length
+        if (newInput) {
+          newInput.focus();
+
+          if (selectionStart !== null) {
+            newInput.setSelectionRange(
+              selectionStart,
+              selectionStart
             );
           }
-
-        });
+        }
+      });
 
       /* Filtre statut */
       content
         .querySelector('#umq-status')
         ?.addEventListener('change', (event) => {
-
           statusFilter = event.target.value;
-
           renderContent();
+        });
 
+      /* Page précédente */
+      content
+        .querySelector('#umq-prev')
+        ?.addEventListener('click', () => {
+          if (currentData.page > 1) {
+            refresh(currentData.page - 1);
+          }
+        });
+
+      /* Page suivante */
+      content
+        .querySelector('#umq-next')
+        ?.addEventListener('click', () => {
+          if (currentData.page < currentData.totalPages) {
+            refresh(currentData.page + 1);
+          }
         });
     };
 
     /* ---------------------------------------------------
-       ACTUALISATION DES DONNÉES
+       ACTUALISATION
        --------------------------------------------------- */
 
-    async function refresh() {
+    async function refresh(requestedPage = currentData.page || 1) {
+      if (destroyed) return;
+
+      const sequence = ++requestSequence;
+      const organizationAtStart = getOrganization()?.id;
+
+      if (!organizationAtStart) {
+        showMessage(
+          'Aucune organisation active. Sélectionnez une organisation.',
+          'error'
+        );
+        return;
+      }
 
       const button = container.querySelector('#umq-refresh');
 
@@ -1190,67 +1570,112 @@
         `;
       }
 
-      const message = container.querySelector('#umq-message');
-
-      if (message) {
-        message.innerHTML = '';
-      }
+      clearMessage();
 
       try {
+        const result = await loadQualityData({
+          page: requestedPage
+        });
 
-        currentData = await loadQualityData();
+        /* Ignorer les anciennes requêtes */
+        if (
+          destroyed ||
+          sequence !== requestSequence
+        ) {
+          return;
+        }
+
+        /* Vérifier l'organisation active */
+        if (getOrganization()?.id !== organizationAtStart) {
+          throw new Error(
+            'L’organisation active a changé. Veuillez actualiser le module.'
+          );
+        }
+
+        currentData = result;
+
+        /* Réinitialiser le filtre si nécessaire */
+        const availableStatuses = new Set(
+          currentData.records.map(item =>
+            normalizeStatus(item.processing_status)
+          )
+        );
+
+        if (
+          statusFilter !== 'all' &&
+          !availableStatuses.has(statusFilter)
+        ) {
+          statusFilter = 'all';
+        }
 
         renderContent();
 
       } catch (error) {
+        if (
+          destroyed ||
+          sequence !== requestSequence
+        ) {
+          return;
+        }
 
         console.error(
           '[U-MEAL PRO - QUALITÉ]',
           error
         );
 
-        const messageText =
-          typeof UM.errorMessage === 'function'
-            ? UM.errorMessage(error)
-            : (
-                error?.message ||
-                'Une erreur est survenue pendant le chargement.'
-              );
+        showMessage(
+          safeErrorMessage(error),
+          'error'
+        );
 
-        showMessage(messageText, 'error');
+        const target = container.querySelector('#umq-content');
 
-        if (content) {
-          content.innerHTML = `
+        if (target) {
+          target.innerHTML = `
             <div class="umq-empty">
               Les données n'ont pas pu être chargées.
-              Vérifiez la connexion et les autorisations Supabase.
+              Vérifiez la connexion, les autorisations
+              Supabase et l'organisation active.
             </div>
           `;
         }
 
       } finally {
+        if (
+          !destroyed &&
+          sequence === requestSequence
+        ) {
+          const refreshButton =
+            container.querySelector('#umq-refresh');
 
-        const refreshButton =
-          container.querySelector('#umq-refresh');
-
-        if (refreshButton) {
-          refreshButton.disabled = false;
-          refreshButton.textContent = '↻ Actualiser les données';
+          if (refreshButton) {
+            refreshButton.disabled = false;
+            refreshButton.textContent = '↻ Actualiser';
+          }
         }
-
       }
     }
 
-    /* Démarrage du module */
+    /* ---------------------------------------------------
+       DÉMARRAGE
+       --------------------------------------------------- */
+
     renderShell();
-    refresh();
+    refresh(1);
+
+    /* ---------------------------------------------------
+       DESTRUCTION / NETTOYAGE
+       --------------------------------------------------- */
+
+    container.addEventListener('um:quality-destroy', () => {
+      destroyed = true;
+      requestSequence++;
+    }, { once: true });
   }
 
   /* =======================================================
-     ENREGISTREMENT DANS U-MEAL PRO
+     ENREGISTREMENT DU MODULE
      ======================================================= */
-
-  UM.pages = UM.pages || {};
 
   UM.pages.qualite = renderQualityPage;
 
@@ -1259,6 +1684,7 @@
     render: renderQualityPage,
     refresh: loadQualityData,
     mode: 'read-only',
+    pageSize: PAGE_SIZE,
 
     tables: [
       'data_import_records',
