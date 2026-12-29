@@ -3,15 +3,27 @@
  * U-MEAL PRO V1
  * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & CONTRATS
  * Fichier : core.js
- * VERSION : 7.3.5
- * Compatible : responsabilites.js v1.9.6 / super-api v1.9.4
+ * VERSION : 7.3.6
+ * Compatible : responsabilites.js v1.9.7 / super-api v1.9.4+
  * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ *
+ * CORRECTIONS V7.3.6 :
+ * - Ajout UM.organizations() et UM.switchOrg() pour compatibilité.
+ * - Synchronisation renforcée de l'organisation active.
+ * - État organizationReady pour distinguer chargement et absence d'organisation.
+ * - Protection contre les réponses asynchrones d'un ancien utilisateur.
+ * - Gestion des relations organizations sous forme objet ou tableau.
+ * - Événements explicites de chargement et de synchronisation.
+ * - Revalidation de l'organisation restaurée depuis localStorage.
+ * - Réinitialisation propre lors des changements de compte.
+ * - Vérification de l'organisation pour les appels super-api.
+ * - Conservation des fonctions publiques existantes.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const CORE_VERSION = '7.3.5';
+  const CORE_VERSION = '7.3.6';
   const STORAGE_BUCKET = 'umeal-media';
   const ORG_STORAGE_KEY = 'umeal_v1_active_org';
 
@@ -19,6 +31,7 @@
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
   const UM = (window.UM = window.UM || {});
+
   UM.pages = UM.pages || {};
   UM.modules = UM.modules || {};
 
@@ -41,19 +54,27 @@
       session: null,
       user: null,
       profile: null,
+
       organization: null,
       organizations: [],
       organizationLoading: false,
+      organizationReady: false,
       organizationLoadError: null,
+
       sessionError: null,
+
       online: typeof navigator === 'undefined'
         ? true
         : navigator.onLine !== false,
+
       initialized: false,
+
       _networkBound: false,
       _authSubscription: null,
       _initPromise: null,
-      _organizationLoadPromise: null
+      _organizationLoadPromise: null,
+      _organizationLoadUserId: null,
+      _organizationLoadSequence: 0
     },
     UM.state || {}
   );
@@ -63,7 +84,8 @@
   // ============================================================
 
   function isValidUuid(value) {
-    return typeof value === 'string' && UUID_RE.test(value.trim());
+    return typeof value === 'string' &&
+      UUID_RE.test(value.trim());
   }
 
   function clean(value) {
@@ -90,6 +112,7 @@
       if (!store) return null;
 
       const key = '__um_test__';
+
       store.setItem(key, '1');
       store.removeItem(key);
 
@@ -104,10 +127,16 @@
 
     try {
       window.dispatchEvent(
-        new CustomEvent(name, { detail: detail || {} })
+        new CustomEvent(name, {
+          detail: detail || {}
+        })
       );
     } catch (error) {
-      console.warn('[U-MEAL PRO] Événement non distribué :', name, error);
+      console.warn(
+        '[U-MEAL PRO] Événement non distribué :',
+        name,
+        error
+      );
     }
   }
 
@@ -121,12 +150,26 @@
     );
   }
 
+  function isCurrentUser(userId) {
+    return !!userId && UM.state.user?.id === userId;
+  }
+
+  function normalizeRelation(value) {
+    if (Array.isArray(value)) {
+      return value[0] || null;
+    }
+
+    return value || null;
+  }
+
   // ============================================================
   // CLIENT SUPABASE
   // ============================================================
 
   function getClient() {
-    if (UM.state.supabase) return UM.state.supabase;
+    if (UM.state.supabase) {
+      return UM.state.supabase;
+    }
 
     if (window.supabaseClient) {
       UM.state.supabase = window.supabaseClient;
@@ -139,17 +182,32 @@
   function setClient(client) {
     if (
       client &&
-      (!client.auth || typeof client.auth.getSession !== 'function')
+      (
+        !client.auth ||
+        typeof client.auth.getSession !== 'function'
+      )
     ) {
-      throw new Error('Le client Supabase fourni est invalide.');
+      throw new Error(
+        'Le client Supabase fourni est invalide.'
+      );
+    }
+
+    if (
+      client &&
+      UM.state.supabase &&
+      UM.state.supabase !== client
+    ) {
+      UM.state.initialized = false;
+      invalidateOrganizationLoad();
     }
 
     UM.state.supabase = client || null;
+
     return UM.state.supabase;
   }
 
   // ============================================================
-  // ORGANISATIONS
+  // ORGANISATIONS : NORMALISATION
   // ============================================================
 
   function normalizeOrganization(org) {
@@ -157,18 +215,28 @@
 
     if (typeof org === 'string') {
       const id = clean(org);
-      return isValidUuid(id) ? { id, name: id } : null;
+
+      return isValidUuid(id)
+        ? { id, name: id }
+        : null;
     }
 
     const id = clean(
-      org.id || org.organization_id || org.org_id || ''
+      org.id ||
+      org.organization_id ||
+      org.org_id ||
+      ''
     );
 
     if (!isValidUuid(id)) return null;
 
     return Object.assign({}, org, {
       id,
-      name: clean(org.name || org.organization_name || id)
+      name: clean(
+        org.name ||
+        org.organization_name ||
+        id
+      )
     });
   }
 
@@ -180,17 +248,50 @@
     return UM.state.organization || null;
   }
 
+  function organizations() {
+    return Array.isArray(UM.state.organizations)
+      ? UM.state.organizations
+      : [];
+  }
+
+  function isOrganizationReady() {
+    return UM.state.organizationReady === true;
+  }
+
+  function getOrganizationLoadError() {
+    return UM.state.organizationLoadError || null;
+  }
+
+  // ============================================================
+  // ORGANISATIONS : CONTRÔLE D'ACCÈS
+  // ============================================================
+
+  function getAccessibleOrganization(id) {
+    if (!id) return null;
+
+    return organizations().find(
+      item => item.id === id
+    ) || null;
+  }
+
   function requireOrganization() {
     const org = organization();
 
     if (!org || !isValidUuid(org.id)) {
-      throw new Error('Aucune organisation active sélectionnée.');
+      throw new Error(
+        'Aucune organisation active sélectionnée.'
+      );
     }
 
-    if (
-      user() &&
-      !UM.state.organizations.some(item => item.id === org.id)
-    ) {
+    if (!user()?.id) {
+      throw new Error(
+        'Vous devez être connecté pour accéder à une organisation.'
+      );
+    }
+
+    const accessible = getAccessibleOrganization(org.id);
+
+    if (!accessible) {
       throw new Error(
         'L’organisation active ne figure pas dans vos organisations accessibles.'
       );
@@ -199,15 +300,20 @@
     return org.id;
   }
 
+  // ============================================================
+  // ORGANISATIONS : SÉLECTION
+  // ============================================================
+
   function setOrganization(org, options) {
     const opts = options || {};
-    const previousId = UM.state.organization?.id || null;
-    const next = normalizeOrganization(org);
+
+    const previous = organization();
+    const previousId = previous?.id || null;
+
+    let next = normalizeOrganization(org);
 
     if (next && user()) {
-      const accessible = UM.state.organizations.some(
-        item => item.id === next.id
-      );
+      const accessible = getAccessibleOrganization(next.id);
 
       if (!accessible) {
         throw new Error(
@@ -215,13 +321,7 @@
         );
       }
 
-      const accessibleOrg = UM.state.organizations.find(
-        item => item.id === next.id
-      );
-
-      if (accessibleOrg) {
-        Object.assign(next, accessibleOrg);
-      }
+      next = Object.assign({}, next, accessible);
     }
 
     UM.state.organization = next;
@@ -231,7 +331,10 @@
     if (storage) {
       try {
         if (next) {
-          storage.setItem(ORG_STORAGE_KEY, JSON.stringify(next));
+          storage.setItem(
+            ORG_STORAGE_KEY,
+            JSON.stringify(next)
+          );
         } else {
           storage.removeItem(ORG_STORAGE_KEY);
         }
@@ -256,6 +359,29 @@
     return next;
   }
 
+  function switchOrganization(id) {
+    const target = getAccessibleOrganization(clean(id));
+
+    if (!target) {
+      throw new Error(
+        'Organisation introuvable ou accès non autorisé.'
+      );
+    }
+
+    const selected = setOrganization(target);
+
+    dispatchEvent('um:organizationSwitched', {
+      organizationId: selected.id,
+      organization: selected
+    });
+
+    return selected;
+  }
+
+  // ============================================================
+  // ORGANISATIONS : RESTAURATION LOCALE
+  // ============================================================
+
   function restorePersistedOrganization() {
     const storage = safeStorage('local');
 
@@ -264,28 +390,62 @@
     try {
       const raw = storage.getItem(ORG_STORAGE_KEY);
 
-      if (!raw) return null;
+      if (!raw) {
+        UM.state.organization = null;
+        return null;
+      }
 
       const parsed = JSON.parse(raw);
       const next = normalizeOrganization(parsed);
 
-      if (next) {
-        // Organisation provisoire : elle sera validée après chargement
-        // des appartenances de l'utilisateur.
-        UM.state.organization = next;
-        return next;
+      if (!next) {
+        storage.removeItem(ORG_STORAGE_KEY);
+        UM.state.organization = null;
+        return null;
       }
 
-      storage.removeItem(ORG_STORAGE_KEY);
-      return null;
+      // Cette organisation reste provisoire jusqu'à validation
+      // par la liste des appartenances de l'utilisateur.
+      UM.state.organization = next;
+
+      return next;
 
     } catch (error) {
       try {
         storage.removeItem(ORG_STORAGE_KEY);
       } catch (_) {}
 
+      UM.state.organization = null;
+
       return null;
     }
+  }
+
+  function invalidateOrganizationLoad() {
+    UM.state._organizationLoadSequence += 1;
+    UM.state._organizationLoadPromise = null;
+    UM.state._organizationLoadUserId = null;
+  }
+
+  function clearOrganizationContext(options) {
+    const opts = options || {};
+
+    invalidateOrganizationLoad();
+
+    UM.state.organizations = [];
+    UM.state.organizationLoading = false;
+    UM.state.organizationReady = false;
+    UM.state.organizationLoadError = null;
+
+    setOrganization(null, {
+      silent: opts.silent !== false
+    });
+
+    dispatchEvent('um:organizationsLoaded', {
+      organizations: [],
+      organization: null,
+      ready: false
+    });
   }
 
   // ============================================================
@@ -293,7 +453,9 @@
   // ============================================================
 
   function ensureToastContainer() {
-    let element = document.getElementById('um-toast-container');
+    let element = document.getElementById(
+      'um-toast-container'
+    );
 
     if (element) return element;
 
@@ -314,7 +476,12 @@
 
     if (!text) return;
 
-    if (typeof document === 'undefined' || !document.body) return;
+    if (
+      typeof document === 'undefined' ||
+      !document.body
+    ) {
+      return;
+    }
 
     const colors = {
       success: {
@@ -349,6 +516,7 @@
       'font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);';
 
     item.textContent = text;
+
     container.appendChild(item);
 
     setTimeout(() => {
@@ -357,7 +525,9 @@
   }
 
   async function confirmDialog(message) {
-    if (typeof window.confirm !== 'function') return false;
+    if (typeof window.confirm !== 'function') {
+      return false;
+    }
 
     return window.confirm(
       String(message || 'Confirmer cette opération ?')
@@ -387,7 +557,8 @@
         authUser.user_metadata?.name ||
         authUser.email ||
         'Utilisateur',
-      global_role: UM.state.profile?.global_role || ''
+      global_role:
+        UM.state.profile?.global_role || ''
     };
 
     return UM.state.user;
@@ -401,16 +572,31 @@
       !client.auth ||
       typeof client.auth.getSession !== 'function'
     ) {
-      UM.state.sessionError = 'Client Supabase Auth indisponible.';
+      UM.state.sessionError =
+        'Client Supabase Auth indisponible.';
+
       return null;
     }
 
     try {
-      const { data, error } = await client.auth.getSession();
+      const { data, error } =
+        await client.auth.getSession();
 
       if (error) throw error;
 
-      applySession(data?.session || null);
+      const previousUserId = user()?.id || null;
+      const session = data?.session || null;
+
+      applySession(session);
+
+      const nextUserId = user()?.id || null;
+
+      if (previousUserId !== nextUserId) {
+        clearOrganizationContext({
+          silent: true
+        });
+      }
+
       UM.state.sessionError = null;
 
       return UM.state.session;
@@ -422,6 +608,10 @@
         error,
         'Impossible de récupérer la session Supabase.'
       );
+
+      clearOrganizationContext({
+        silent: true
+      });
 
       return null;
     }
@@ -445,13 +635,26 @@
     try {
       const result = client.auth.onAuthStateChange(
         (event, session) => {
+          const previousUserId = user()?.id || null;
+
           applySession(session);
 
-          if (event === 'SIGNED_OUT' || !session?.user) {
+          const nextUserId = user()?.id || null;
+
+          if (
+            event === 'SIGNED_OUT' ||
+            !session?.user ||
+            (
+              previousUserId &&
+              nextUserId &&
+              previousUserId !== nextUserId
+            )
+          ) {
             UM.state.profile = null;
-            UM.state.organizations = [];
-            UM.state.organizationLoadError = null;
-            setOrganization(null, { silent: true });
+
+            clearOrganizationContext({
+              silent: true
+            });
           }
 
           dispatchEvent('um:authChanged', {
@@ -460,17 +663,28 @@
             session: UM.state.session
           });
 
-          if (
-            session?.user &&
-            (event === 'SIGNED_IN' || event === 'USER_UPDATED')
-          ) {
-            Promise.resolve().then(() => loadUserOrganizations())
-              .catch(error => {
+          const mustReload =
+            !!session?.user &&
+            (
+              event === 'SIGNED_IN' ||
+              event === 'USER_UPDATED' ||
+              event === 'INITIAL_SESSION' ||
+              previousUserId !== nextUserId
+            );
+
+          if (mustReload) {
+            // Évite les opérations Supabase directement dans
+            // le callback synchrone onAuthStateChange.
+            setTimeout(() => {
+              loadUserOrganizations({
+                force: true
+              }).catch(error => {
                 console.error(
                   '[U-MEAL PRO] Synchronisation du compte :',
                   error
                 );
               });
+            }, 0);
           }
         }
       );
@@ -494,7 +708,9 @@
     const client = getClient();
 
     if (!client || !client.auth) {
-      throw new Error('Client Supabase Auth indisponible.');
+      throw new Error(
+        'Client Supabase Auth indisponible.'
+      );
     }
 
     const cleanEmail = clean(email);
@@ -505,31 +721,40 @@
       );
     }
 
-    if (typeof client.auth.signInWithPassword !== 'function') {
-      throw new Error('La fonction de connexion Supabase est indisponible.');
+    if (
+      typeof client.auth.signInWithPassword !== 'function'
+    ) {
+      throw new Error(
+        'La fonction de connexion Supabase est indisponible.'
+      );
     }
 
     try {
-      const { data, error } = await client.auth.signInWithPassword({
-        email: cleanEmail,
-        password
-      });
+      const { data, error } =
+        await client.auth.signInWithPassword({
+          email: cleanEmail,
+          password
+        });
 
       if (error) throw error;
 
       if (!data?.session || !data?.user) {
-        throw new Error('Supabase n’a retourné aucune session utilisateur.');
+        throw new Error(
+          'Supabase n’a retourné aucune session utilisateur.'
+        );
       }
 
       applySession(data.session);
 
       UM.state.profile = null;
-      UM.state.organizations = [];
-      UM.state.organizationLoadError = null;
 
-      setOrganization(null, { silent: true });
+      clearOrganizationContext({
+        silent: true
+      });
 
-      await loadUserOrganizations();
+      await loadUserOrganizations({
+        force: true
+      });
 
       dispatchEvent('um:authChanged', {
         event: 'SIGNED_IN',
@@ -553,14 +778,18 @@
       UM.state.session = null;
       UM.state.user = null;
       UM.state.profile = null;
-      UM.state.organizations = [];
-      UM.state.organizationLoadError = null;
 
-      setOrganization(null, { silent: true });
+      clearOrganizationContext({
+        silent: true
+      });
 
-      const message = getErrorMessage(error, 'Échec de la connexion.');
+      const message = getErrorMessage(
+        error,
+        'Échec de la connexion.'
+      );
 
       toast(message, 'error');
+
       throw error;
     }
   }
@@ -573,28 +802,36 @@
     const client = getClient();
 
     if (!client || !client.auth) {
-      throw new Error('Client Supabase Auth indisponible.');
+      throw new Error(
+        'Client Supabase Auth indisponible.'
+      );
     }
 
     if (typeof client.auth.signOut !== 'function') {
-      throw new Error('La fonction de déconnexion est indisponible.');
+      throw new Error(
+        'La fonction de déconnexion est indisponible.'
+      );
     }
 
     const { error } = await client.auth.signOut();
 
     if (error) {
-      throw new Error(getErrorMessage(error, 'Échec de la déconnexion.'));
+      throw new Error(
+        getErrorMessage(
+          error,
+          'Échec de la déconnexion.'
+        )
+      );
     }
 
     UM.state.session = null;
     UM.state.user = null;
     UM.state.profile = null;
-    UM.state.organizations = [];
-    UM.state.organizationLoadError = null;
     UM.state.sessionError = null;
-    UM.state._organizationLoadPromise = null;
 
-    setOrganization(null, { silent: true });
+    clearOrganizationContext({
+      silent: true
+    });
 
     dispatchEvent('um:authChanged', {
       event: 'SIGNED_OUT',
@@ -611,49 +848,117 @@
   // CHARGEMENT DU PROFIL ET DES ORGANISATIONS
   // ============================================================
 
-  async function loadUserOrganizations() {
-    if (UM.state._organizationLoadPromise) {
+  async function loadUserOrganizations(options) {
+    const opts = options || {};
+    const currentUserId = user()?.id || null;
+
+    if (!currentUserId) {
+      clearOrganizationContext({
+        silent: true
+      });
+
+      return [];
+    }
+
+    if (
+      !opts.force &&
+      UM.state._organizationLoadPromise &&
+      UM.state._organizationLoadUserId === currentUserId
+    ) {
       return UM.state._organizationLoadPromise;
     }
 
-    const task = loadUserOrganizationsInternal();
+    if (
+      UM.state._organizationLoadPromise &&
+      UM.state._organizationLoadUserId !== currentUserId
+    ) {
+      invalidateOrganizationLoad();
+    }
+
+    const sequence =
+      ++UM.state._organizationLoadSequence;
+
+    UM.state._organizationLoadUserId = currentUserId;
+
+    UM.state.organizationLoading = true;
+    UM.state.organizationReady = false;
+    UM.state.organizationLoadError = null;
+
+    dispatchEvent('um:organizationsLoading', {
+      userId: currentUserId
+    });
+
+    const task = loadUserOrganizationsInternal(
+      currentUserId,
+      sequence
+    );
+
     UM.state._organizationLoadPromise = task;
 
     try {
       return await task;
     } finally {
-      if (UM.state._organizationLoadPromise === task) {
+      if (
+        UM.state._organizationLoadSequence === sequence
+      ) {
+        UM.state.organizationLoading = false;
         UM.state._organizationLoadPromise = null;
+        UM.state._organizationLoadUserId = null;
       }
     }
   }
 
-  async function loadUserOrganizationsInternal() {
+  async function loadUserOrganizationsInternal(
+    currentUserId,
+    sequence
+  ) {
     const client = getClient();
-    const currentUser = user();
 
-    UM.state.organizationLoading = true;
-    UM.state.organizationLoadError = null;
+    function isRequestCurrent() {
+      return (
+        UM.state._organizationLoadSequence === sequence &&
+        isCurrentUser(currentUserId)
+      );
+    }
 
-    if (!client || !currentUser?.id) {
-      UM.state.organizations = [];
-      UM.state.profile = null;
-      setOrganization(null);
-      UM.state.organizationLoading = false;
+    if (!client || !currentUserId) {
+      if (isRequestCurrent()) {
+        UM.state.organizations = [];
+        UM.state.profile = null;
+        UM.state.organizationReady = true;
+
+        setOrganization(null);
+
+        dispatchEvent('um:organizationsLoaded', {
+          organizations: [],
+          organization: null,
+          ready: true
+        });
+      }
+
       return [];
     }
 
     try {
-      // 1. Récupération du profil
-      const { data: profile, error: profileError } = await client
+      // --------------------------------------------------------
+      // 1. RÉCUPÉRATION DU PROFIL
+      // --------------------------------------------------------
+
+      const {
+        data: profile,
+        error: profileError
+      } = await client
         .from('profiles')
         .select('id, full_name, global_role, active')
-        .eq('id', currentUser.id)
+        .eq('id', currentUserId)
         .maybeSingle();
+
+      if (!isRequestCurrent()) return [];
 
       if (profileError) {
         throw new Error(
-          'Erreur de lecture du profil : ' + profileError.message
+          'Erreur de lecture du profil : ' +
+          profileError.message
         );
       }
 
@@ -664,65 +969,99 @@
       }
 
       if (profile.active === false) {
-        throw new Error('Ce compte utilisateur est désactivé.');
+        throw new Error(
+          'Ce compte utilisateur est désactivé.'
+        );
       }
 
       UM.state.profile = profile;
 
-      currentUser.global_role = profile.global_role || '';
+      if (UM.state.user) {
+        UM.state.user.global_role =
+          profile.global_role || '';
 
-      if (profile.full_name) {
-        currentUser.name = profile.full_name;
+        if (profile.full_name) {
+          UM.state.user.name = profile.full_name;
+        }
       }
 
-      // 2. Récupération des organisations accessibles
-      let organizations = [];
+      // --------------------------------------------------------
+      // 2. RÉCUPÉRATION DES ORGANISATIONS ACCESSIBLES
+      // --------------------------------------------------------
+
+      let loadedOrganizations = [];
 
       if (profile.global_role === 'super_admin') {
-        const { data, error } = await client
+        const {
+          data,
+          error
+        } = await client
           .from('organizations')
           .select('*')
-          .order('name', { ascending: true });
+          .order('name', {
+            ascending: true
+          });
+
+        if (!isRequestCurrent()) return [];
 
         if (error) {
           throw new Error(
-            'Erreur de lecture des organisations : ' + error.message
+            'Erreur de lecture des organisations : ' +
+            error.message
           );
         }
 
-        organizations = (Array.isArray(data) ? data : [])
+        loadedOrganizations = (
+          Array.isArray(data) ? data : []
+        )
           .map(org => {
-            const normalized = normalizeOrganization(org);
+            const normalized =
+              normalizeOrganization(org);
 
-            return normalized
-              ? Object.assign({}, normalized, {
-                  membership_role: 'super_admin',
-                  role: 'super_admin'
-                })
-              : null;
+            if (!normalized) return null;
+
+            return Object.assign({}, normalized, {
+              membership_role: 'super_admin',
+              role: 'super_admin'
+            });
           })
           .filter(Boolean);
 
       } else {
-        const { data, error } = await client
+        const {
+          data,
+          error
+        } = await client
           .from('organization_members')
-          .select('organization_id, role, active, organizations(*)')
-          .eq('user_id', currentUser.id)
+          .select(
+            'organization_id, role, active, organizations(*)'
+          )
+          .eq('user_id', currentUserId)
           .eq('active', true);
+
+        if (!isRequestCurrent()) return [];
 
         if (error) {
           throw new Error(
-            'Erreur de lecture des appartenances : ' + error.message
+            'Erreur de lecture des appartenances : ' +
+            error.message
           );
         }
 
-        organizations = (Array.isArray(data) ? data : [])
+        loadedOrganizations = (
+          Array.isArray(data) ? data : []
+        )
           .map(item => {
-            const normalized = normalizeOrganization(
-              item.organizations || {
-                id: item.organization_id
-              }
+            const relation = normalizeRelation(
+              item.organizations
             );
+
+            const normalized =
+              normalizeOrganization(
+                relation || {
+                  id: item.organization_id
+                }
+              );
 
             if (!normalized) return null;
 
@@ -734,48 +1073,82 @@
           .filter(Boolean);
       }
 
-      // 3. Normalisation et déduplication
+      if (!isRequestCurrent()) return [];
+
+      // --------------------------------------------------------
+      // 3. NORMALISATION ET DÉDUPLICATION
+      // --------------------------------------------------------
+
       const uniqueOrganizations = new Map();
 
-      organizations.forEach(org => {
-        const normalized = normalizeOrganization(org);
+      loadedOrganizations.forEach(org => {
+        const normalized =
+          normalizeOrganization(org);
 
-        if (normalized) {
-          uniqueOrganizations.set(
-            normalized.id,
-            Object.assign({}, org, normalized)
-          );
-        }
+        if (!normalized) return;
+
+        uniqueOrganizations.set(
+          normalized.id,
+          Object.assign({}, org, normalized)
+        );
       });
 
-      UM.state.organizations = Array.from(
+      const finalOrganizations = Array.from(
         uniqueOrganizations.values()
       );
 
-      // 4. Vérification de l'organisation active
-      const current = organization();
+      UM.state.organizations = finalOrganizations;
 
-      const currentAccessible = current
-        ? UM.state.organizations.find(org => org.id === current.id)
+      // --------------------------------------------------------
+      // 4. VALIDATION DE L'ORGANISATION ACTIVE
+      // --------------------------------------------------------
+
+      const storedOrganization = organization();
+
+      const currentAccessible = storedOrganization
+        ? finalOrganizations.find(
+            org => org.id === storedOrganization.id
+          )
         : null;
 
+      let selectedOrganization = null;
+
       if (currentAccessible) {
-        setOrganization(currentAccessible, { silent: true });
+        selectedOrganization = currentAccessible;
       } else {
-        const next = UM.state.organizations[0] || null;
-        setOrganization(next);
+        selectedOrganization =
+          finalOrganizations[0] || null;
       }
 
+      // Mise à jour sans événement intermédiaire.
+      setOrganization(selectedOrganization, {
+        silent: true
+      });
+
       UM.state.organizationLoadError = null;
+      UM.state.organizationReady = true;
+
+      // --------------------------------------------------------
+      // 5. ÉVÉNEMENTS DE SYNCHRONISATION
+      // --------------------------------------------------------
 
       dispatchEvent('um:organizationsLoaded', {
         organizations: UM.state.organizations,
-        organization: UM.state.organization
+        organization: UM.state.organization,
+        ready: true
+      });
+
+      dispatchEvent('um:organizationContextReady', {
+        organization: UM.state.organization,
+        organizations: UM.state.organizations,
+        userId: currentUserId
       });
 
       return UM.state.organizations;
 
     } catch (error) {
+      if (!isRequestCurrent()) return [];
+
       const message = getErrorMessage(
         error,
         'Erreur inconnue lors du chargement des organisations.'
@@ -783,9 +1156,21 @@
 
       UM.state.organizationLoadError = message;
 
-      // Ne jamais conserver une organisation non vérifiée
+      // Ne jamais conserver une organisation non vérifiée.
       UM.state.organizations = [];
-      setOrganization(null, { silent: true });
+
+      setOrganization(null, {
+        silent: true
+      });
+
+      UM.state.organizationReady = true;
+
+      dispatchEvent('um:organizationsLoaded', {
+        organizations: [],
+        organization: null,
+        ready: true,
+        error: message
+      });
 
       toast(message, 'error');
 
@@ -797,7 +1182,9 @@
       return [];
 
     } finally {
-      UM.state.organizationLoading = false;
+      if (isRequestCurrent()) {
+        UM.state.organizationLoading = false;
+      }
     }
   }
 
@@ -814,7 +1201,9 @@
       !client.functions ||
       typeof client.functions.invoke !== 'function'
     ) {
-      throw new Error('Edge Functions Supabase indisponibles.');
+      throw new Error(
+        'Edge Functions Supabase indisponibles.'
+      );
     }
 
     if (!UM.state.online) {
@@ -831,20 +1220,51 @@
 
     const body = Object.assign({}, payload || {});
 
-    if (
-      opts.requireOrg !== false &&
-      body.organization_id === undefined
-    ) {
-      body.organization_id = requireOrganization();
+    if (opts.requireOrg !== false) {
+      const activeOrganizationId =
+        requireOrganization();
+
+      if (body.organization_id === undefined ||
+          body.organization_id === null ||
+          body.organization_id === '') {
+        body.organization_id =
+          activeOrganizationId;
+      } else {
+        const requestedOrganizationId =
+          clean(body.organization_id);
+
+        if (!isValidUuid(requestedOrganizationId)) {
+          throw new Error(
+            'Identifiant d’organisation invalide.'
+          );
+        }
+
+        if (
+          !getAccessibleOrganization(
+            requestedOrganizationId
+          )
+        ) {
+          throw new Error(
+            'Accès refusé à cette organisation.'
+          );
+        }
+
+        body.organization_id =
+          requestedOrganizationId;
+      }
     }
 
     const result = await client.functions.invoke(
       'super-api',
-      { body }
+      {
+        body
+      }
     );
 
     if (!result) {
-      throw new Error('Aucune réponse de super-api.');
+      throw new Error(
+        'Aucune réponse de super-api.'
+      );
     }
 
     if (result.error) {
@@ -857,7 +1277,10 @@
       throw new Error(message);
     }
 
-    if (!result.data || result.data.success === false) {
+    if (
+      !result.data ||
+      result.data.success === false
+    ) {
       throw new Error(
         result.data?.message ||
         result.data?.error ||
@@ -873,7 +1296,10 @@
   // ============================================================
 
   function bindNetworkListeners() {
-    if (UM.state._networkBound || typeof window === 'undefined') {
+    if (
+      UM.state._networkBound ||
+      typeof window === 'undefined'
+    ) {
       return;
     }
 
@@ -890,8 +1316,15 @@
       });
     };
 
-    window.addEventListener('online', updateOnline);
-    window.addEventListener('offline', updateOnline);
+    window.addEventListener(
+      'online',
+      updateOnline
+    );
+
+    window.addEventListener(
+      'offline',
+      updateOnline
+    );
 
     updateOnline();
   }
@@ -901,7 +1334,11 @@
   // ============================================================
 
   async function init(client) {
-    if (UM.state.initialized && !client) {
+    if (
+      UM.state.initialized &&
+      !client &&
+      getClient()
+    ) {
       return UM.state;
     }
 
@@ -910,6 +1347,7 @@
     }
 
     const task = initInternal(client);
+
     UM.state._initPromise = task;
 
     try {
@@ -928,17 +1366,25 @@
       setClient(client);
     }
 
+    // Restauration provisoire de l'organisation.
     restorePersistedOrganization();
 
+    // Vérification réelle de la session.
     await refreshSession();
 
     if (user()) {
-      await loadUserOrganizations();
+      await loadUserOrganizations({
+        force: true
+      });
     } else {
       UM.state.organizations = [];
       UM.state.profile = null;
       UM.state.organizationLoadError = null;
-      setOrganization(null, { silent: true });
+      UM.state.organizationReady = true;
+
+      setOrganization(null, {
+        silent: true
+      });
     }
 
     bindAuthListener();
@@ -949,7 +1395,10 @@
       version: CORE_VERSION,
       user: UM.state.user,
       organization: UM.state.organization,
-      organizations: UM.state.organizations
+      organizations: UM.state.organizations,
+      organizationReady: UM.state.organizationReady,
+      organizationLoadError:
+        UM.state.organizationLoadError
     });
 
     return UM.state;
@@ -962,28 +1411,47 @@
   Object.assign(UM, {
     version: CORE_VERSION,
 
+    // Outils
     isValidUuid,
     escapeHtml,
 
+    // Client Supabase
     getClient,
     setClient,
 
+    // Utilisateur
     user,
+
+    // Organisation active
     organization,
+    organizations,
     requireOrganization,
     setOrganization,
+    switchOrganization,
 
+    // Compatibilité avec les anciens modules
+    switchOrg: switchOrganization,
+
+    // État de synchronisation
+    isOrganizationReady,
+    getOrganizationLoadError,
+
+    // Session et organisations
     refreshSession,
     loadUserOrganizations,
 
+    // Authentification
     login,
     logout,
 
+    // API
     callSuperApi,
 
+    // Interface
     toast,
     confirm: confirmDialog,
 
+    // Initialisation
     init
   });
 
@@ -992,3 +1460,4 @@
   );
 
 })();
+
