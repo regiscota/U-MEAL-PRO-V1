@@ -1,18 +1,22 @@
 
+
 /* ============================================================
    U-MEAL PRO
    MODULE PUBLICATIONS
-   VERSION 2.0.4
+   VERSION 2.0.5
 
    GESTION LOCALE + SUPABASE + VALIDATION + PUBLICATION PUBLIQUE
 
-   Corrections V2.0.4 :
-   - Clés locales liées à l'organizationId explicite (anti-désynchro)
-   - Garde organizationId sur suppressions cloud en attente
-   - Mise à jour de record.media et featured_image_path après liaison
-   - Comptage exact des associations médias lors de syncPending()
-   - Fermeture de la modale détail par Échap + nettoyage listeners
-   - Conservation V2.0.3 (hors ligne, migration V1, suppressions, médias)
+   Corrections V2.0.5 :
+   - Vérification stricte de l'organisation avant les opérations
+   - Protection contre les changements d'organisation asynchrones
+   - Contrôle des droits de modification et de soumission
+   - Transitions de statut strictement autorisées
+   - Vérification de l'organisation des publications manipulées
+   - Synchronisation des médias plus sûre
+   - Insertion des nouvelles associations avant suppression des anciennes
+   - Protection contre les réponses tardives dans les fenêtres de détail
+   - Conservation du mode hors connexion et de la migration V1
    ============================================================ */
 
 (function () {
@@ -23,7 +27,7 @@
     return;
   }
 
-  const VERSION = '2.0.4';
+  const VERSION = '2.0.5';
   const TABLE = 'publications';
   const MEDIA_TABLE = 'publication_media';
   const PUBLIC_VIEW = 'public_publications';
@@ -77,6 +81,8 @@
 
   let rootElement = null;
   let detailKeydownHandler = null;
+  let detailRequestSequence = 0;
+  let loadSequence = 0;
 
   /* ============================================================
      OUTILS GÉNÉRAUX
@@ -224,16 +230,51 @@
   }
 
   function canCreate() {
-    return getRole() !== 'observer';
+    return !!getUserId() && getRole() !== 'observer';
   }
 
   function canDelete(record) {
-    return isAdmin() ||
-      (!!record && record.created_by === getUserId());
+    return !!record && (
+      isAdmin() ||
+      (!!getUserId() && record.created_by === getUserId())
+    );
+  }
+
+  function canEdit(record) {
+    if (!record || !getUserId()) return false;
+    return isAdmin() || record.created_by === getUserId();
+  }
+
+  function canSubmit(record) {
+    if (!record || !getUserId()) return false;
+    return isAdmin() || record.created_by === getUserId();
   }
 
   function isOnline() {
     return navigator.onLine !== false;
+  }
+
+  function isValidOrganizationId(organizationId) {
+    return !!organizationId &&
+      String(organizationId).trim() !== '';
+  }
+
+  function assertOrganization(organizationId) {
+    if (!isValidOrganizationId(organizationId)) {
+      throw new Error('Organisation non définie.');
+    }
+
+    if (getOrganizationId() !== organizationId) {
+      throw new Error('L’organisation active a changé. Recharge le module avant de continuer.');
+    }
+
+    return true;
+  }
+
+  function belongsToOrganization(record, organizationId = getOrganizationId()) {
+    return !!record &&
+      !!organizationId &&
+      record.organization_id === organizationId;
   }
 
   function orgSuffix(organizationId = getOrganizationId()) {
@@ -351,16 +392,17 @@
   }
 
   function addDeletedId(id, organizationId = getOrganizationId()) {
-    if (!id) return false;
+    if (!id || !isValidOrganizationId(organizationId)) return false;
+
     const ids = readDeletedIds(organizationId);
-    if (!ids.includes(String(id))) {
-      ids.push(String(id));
-    }
+    if (!ids.includes(String(id))) ids.push(String(id));
+
     return writeDeletedIds(ids, organizationId);
   }
 
   function removeDeletedId(id, organizationId = getOrganizationId()) {
-    if (!id) return false;
+    if (!id || !isValidOrganizationId(organizationId)) return false;
+
     const ids = readDeletedIds(organizationId).filter(item => item !== String(id));
     return writeDeletedIds(ids, organizationId);
   }
@@ -371,9 +413,17 @@
 
   function readLocal(organizationId = getOrganizationId()) {
     try {
+      if (!isValidOrganizationId(organizationId)) return [];
+
       const raw = localStorage.getItem(localKey(organizationId));
       const parsed = safeJSON(raw, []);
-      return asArray(parsed).filter(item => item && typeof item === 'object' && item.id);
+
+      return asArray(parsed).filter(item =>
+        item &&
+        typeof item === 'object' &&
+        item.id &&
+        item.organization_id === organizationId
+      );
     } catch (error) {
       console.warn('Publications : lecture locale impossible.', error);
       return [];
@@ -381,7 +431,17 @@
   }
 
   function writeLocal(records, organizationId = getOrganizationId()) {
-    const safeRecords = asArray(records).filter(item => item && typeof item === 'object' && item.id);
+    if (!isValidOrganizationId(organizationId)) {
+      state.error = 'Organisation non définie : sauvegarde locale refusée.';
+      return false;
+    }
+
+    const safeRecords = asArray(records).filter(item =>
+      item &&
+      typeof item === 'object' &&
+      item.id &&
+      item.organization_id === organizationId
+    );
 
     try {
       localStorage.setItem(localKey(organizationId), JSON.stringify(safeRecords));
@@ -409,6 +469,7 @@
     };
 
     const normalized = String(value || 'news').toLowerCase();
+
     return TYPES.some(item => item.value === normalized)
       ? normalized
       : mapping[normalized] || 'news';
@@ -439,6 +500,8 @@
 
   function migrateLegacyRecords() {
     const orgId = getOrganizationId();
+    if (!isValidOrganizationId(orgId)) return [];
+
     let legacy = [];
 
     try {
@@ -462,6 +525,7 @@
 
     legacy.forEach(old => {
       if (!old || typeof old !== 'object') return;
+
       const legacyId = String(old.id || old.publication_code || '');
       if (legacyId && existingLegacyIds.has(legacyId)) return;
 
@@ -507,6 +571,7 @@
 
     if (migrated.length) {
       const saved = writeLocal([...current, ...migrated], orgId);
+
       if (saved) {
         notify(`${migrated.length} ancienne(s) publication(s) récupérée(s).`, 'success');
       }
@@ -536,22 +601,35 @@
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      state.projects = asArray(data);
+
+      if (getOrganizationId() !== organizationId) return [];
+
+      state.projects = asArray(data).filter(item =>
+        item && item.organization_id === organizationId
+      );
     } catch (error) {
       console.warn('Publications : chargement des projets', error);
-      state.projects = asArray(state.projects);
+      if (getOrganizationId() === organizationId) {
+        state.projects = asArray(state.projects);
+      }
     }
 
     return state.projects;
   }
 
   async function loadMedia() {
+    const organizationId = getOrganizationId();
+
     try {
       if (UM.mediaLibrary && typeof UM.mediaLibrary.getFiles === 'function') {
         const result = await Promise.resolve(UM.mediaLibrary.getFiles());
+
+        if (getOrganizationId() !== organizationId) return [];
+
         state.media = asArray(result);
         return state.media;
       }
+
       state.media = [];
     } catch (error) {
       console.warn('Publications : médiathèque indisponible', error);
@@ -583,11 +661,13 @@
 
   function mediaType(file) {
     const mime = String(file.mime_type || file.type || '').toLowerCase();
+
     if (mime.startsWith('image/')) return 'image';
     if (mime.startsWith('video/')) return 'video';
     if (mime.startsWith('audio/')) return 'audio';
 
     const name = mediaName(file).toLowerCase();
+
     if (/\.(jpg|jpeg|png|gif|webp|bmp)$/i.test(name)) return 'image';
     if (/\.(mp4|mov|avi|webm|mkv)$/i.test(name)) return 'video';
     if (/\.(mp3|wav|ogg|m4a)$/i.test(name)) return 'audio';
@@ -597,6 +677,7 @@
 
   function mediaMatchesIdentifier(file, identifier, index) {
     const wanted = String(identifier);
+
     const candidates = [
       file.id,
       file.local_id,
@@ -611,11 +692,17 @@
       mediaIdentifier(file, index)
     ];
 
-    return candidates.some(value => value !== null && value !== undefined && String(value) === wanted);
+    return candidates.some(value =>
+      value !== null &&
+      value !== undefined &&
+      String(value) === wanted
+    );
   }
 
   function findMediaByIdentifier(identifier) {
-    return asArray(state.media).find((file, index) => mediaMatchesIdentifier(file, identifier, index)) || null;
+    return asArray(state.media).find((file, index) =>
+      mediaMatchesIdentifier(file, identifier, index)
+    ) || null;
   }
 
   function renderMediaOptions(selectedIds = []) {
@@ -634,11 +721,23 @@
 
     return media.map((file, index) => {
       const id = mediaIdentifier(file, index);
-      const checked = selected.some(selectedId => mediaMatchesIdentifier(file, selectedId, index));
+      const checked = selected.some(selectedId =>
+        mediaMatchesIdentifier(file, selectedId, index)
+      );
+
       const kind = mediaType(file);
-      const icon = kind === 'image' ? '🖼️' : kind === 'video' ? '🎬' : kind === 'audio' ? '🎵' : '📄';
+      const icon = kind === 'image'
+        ? '🖼️'
+        : kind === 'video'
+          ? '🎬'
+          : kind === 'audio'
+            ? '🎵'
+            : '📄';
+
       const path = mediaPath(file);
-      const availability = path ? 'Synchronisé' : 'En attente de synchronisation';
+      const availability = path
+        ? 'Synchronisé'
+        : 'En attente de synchronisation';
 
       return `
         <label class="um-pub-media-item">
@@ -662,13 +761,12 @@
      CHARGEMENT SUPABASE
      ============================================================ */
 
-  async function loadCloudPublications() {
+  async function loadCloudPublications(organizationId = getOrganizationId()) {
     const client = getSupabase();
-    const organizationId = getOrganizationId();
 
-    if (!client || !isOnline() || !organizationId) {
-      return [];
-    }
+    if (!client || !isOnline() || !organizationId) return [];
+
+    assertOrganization(organizationId);
 
     const { data, error } = await client
       .from(TABLE)
@@ -678,10 +776,16 @@
 
     if (error) throw error;
 
+    assertOrganization(organizationId);
+
     const deletedIds = new Set(readDeletedIds(organizationId));
 
     const records = asArray(data)
-      .filter(record => !deletedIds.has(String(record.id)))
+      .filter(record =>
+        record &&
+        record.organization_id === organizationId &&
+        !deletedIds.has(String(record.id))
+      )
       .map(record => ({
         ...record,
         metadata: safeObject(record.metadata),
@@ -700,9 +804,13 @@
         if (mediaError) {
           console.warn('Publications : médias associés', mediaError);
         } else {
+          assertOrganization(organizationId);
+
           const mediaMap = new Map();
+
           asArray(mediaRows).forEach(item => {
             if (!item || !item.publication_id) return;
+
             const list = mediaMap.get(item.publication_id) || [];
             list.push(item);
             mediaMap.set(item.publication_id, list);
@@ -733,6 +841,7 @@
         .order('published_at', { ascending: false });
 
       if (error) throw error;
+
       state.publicPublications = asArray(data);
     } catch (error) {
       console.warn('Consultation publique indisponible', error);
@@ -743,8 +852,14 @@
   }
 
   function mergeRecords(localRecords, cloudRecords, organizationId = getOrganizationId()) {
-    const local = asArray(localRecords);
-    const cloud = asArray(cloudRecords);
+    const local = asArray(localRecords).filter(record =>
+      belongsToOrganization(record, organizationId)
+    );
+
+    const cloud = asArray(cloudRecords).filter(record =>
+      belongsToOrganization(record, organizationId)
+    );
+
     const deletedIds = new Set(readDeletedIds(organizationId));
     const map = new Map();
 
@@ -768,8 +883,12 @@
             ...safeObject(cloudRecord?.metadata),
             ...safeObject(record.metadata)
           },
-          tags: Array.isArray(record.tags) ? record.tags : asArray(cloudRecord?.tags),
-          media: asArray(record.media).length ? asArray(record.media) : asArray(cloudRecord?.media)
+          tags: Array.isArray(record.tags)
+            ? record.tags
+            : asArray(cloudRecord?.tags),
+          media: asArray(record.media).length
+            ? asArray(record.media)
+            : asArray(cloudRecord?.media)
         });
       } else {
         map.set(record.id, {
@@ -778,59 +897,94 @@
             ...safeObject(cloudRecord.metadata),
             ...safeObject(record.metadata)
           },
-          media: asArray(cloudRecord.media).length ? asArray(cloudRecord.media) : asArray(record.media)
+          media: asArray(cloudRecord.media).length
+            ? asArray(cloudRecord.media)
+            : asArray(record.media)
         });
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => {
-      return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
-    });
+    return Array.from(map.values()).sort((a, b) =>
+      new Date(b.updated_at || b.created_at || 0) -
+      new Date(a.updated_at || a.created_at || 0)
+    );
   }
 
   async function loadPublications() {
     if (state.loading) return;
 
+    const sequence = ++loadSequence;
+    const orgId = getOrganizationId();
+
+    if (!isValidOrganizationId(orgId)) {
+      state.publications = [];
+      state.projects = [];
+      state.media = [];
+      state.error = 'Sélectionne une organisation pour consulter les publications.';
+      state.initialized = true;
+      refresh();
+      return;
+    }
+
     state.loading = true;
     state.error = null;
     refresh();
-
-    const orgId = getOrganizationId();
 
     try {
       migrateLegacyRecords();
 
       const deletedSet = new Set(readDeletedIds(orgId));
-      const localRecords = readLocal(orgId).filter(record => !deletedSet.has(String(record.id)));
+      const localRecords = readLocal(orgId).filter(record =>
+        !deletedSet.has(String(record.id))
+      );
+
+      if (getOrganizationId() !== orgId || sequence !== loadSequence) return;
+
       state.publications = localRecords;
 
       await loadProjects();
       await loadMedia();
+
+      if (getOrganizationId() !== orgId || sequence !== loadSequence) return;
 
       if (!isOnline()) {
         state.publicPublications = asArray(state.publicPublications);
         return;
       }
 
-      const cloudRecords = await loadCloudPublications();
+      const cloudRecords = await loadCloudPublications(orgId);
+
+      if (getOrganizationId() !== orgId || sequence !== loadSequence) return;
+
       state.publications = mergeRecords(localRecords, cloudRecords, orgId);
 
       await loadPublicPublications();
+
+      if (getOrganizationId() !== orgId || sequence !== loadSequence) return;
+
       writeLocal(state.publications, orgId);
     } catch (error) {
+      if (getOrganizationId() !== orgId || sequence !== loadSequence) return;
+
       state.error = error.message || 'Impossible de charger les publications.';
       const deletedSet = new Set(readDeletedIds(orgId));
-      state.publications = readLocal(orgId).filter(record => !deletedSet.has(String(record.id)));
+
+      state.publications = readLocal(orgId).filter(record =>
+        !deletedSet.has(String(record.id))
+      );
+
       console.error('Publications : chargement', error);
     } finally {
-      state.publications = asArray(state.publications);
-      state.projects = asArray(state.projects);
-      state.media = asArray(state.media);
-      state.publicPublications = asArray(state.publicPublications);
+      if (sequence === loadSequence) {
+        state.publications = asArray(state.publications);
+        state.projects = asArray(state.projects);
+        state.media = asArray(state.media);
+        state.publicPublications = asArray(state.publicPublications);
 
-      state.loading = false;
-      state.initialized = true;
-      refresh();
+        state.loading = false;
+        state.initialized = true;
+        refresh();
+      }
     }
   }
 
@@ -844,14 +998,25 @@
     if (!String(data.title || '').trim()) {
       errors.push('Le titre est obligatoire.');
     }
+
     if (!String(data.content || '').trim()) {
       errors.push('Le contenu est obligatoire.');
     }
+
     if (!TYPES.some(item => item.value === data.publication_type)) {
       errors.push('Le type de publication est invalide.');
     }
+
     if (!VISIBILITIES.some(item => item.value === data.visibility)) {
       errors.push('La visibilité est invalide.');
+    }
+
+    if (!isValidOrganizationId(data.organization_id)) {
+      errors.push('L’organisation de la publication est invalide.');
+    }
+
+    if (!getUserId()) {
+      errors.push('Session utilisateur invalide.');
     }
 
     return errors;
@@ -896,7 +1061,7 @@
       scheduled_at: formData.scheduled_at || existing?.scheduled_at || null,
       archived_at: existing?.archived_at || null,
       rejection_reason: existing?.rejection_reason || null,
-      featured_image_path: formData.featured_image_path || existing?.featured_image_path || null,
+      featured_image_path: existing?.featured_image_path || null,
       tags,
       metadata,
       created_at: existing?.created_at || now,
@@ -916,6 +1081,13 @@
     }
 
     const orgId = record.organization_id || getOrganizationId();
+
+    assertOrganization(orgId);
+
+    if (!belongsToOrganization(record, orgId)) {
+      throw new Error('Publication associée à une autre organisation.');
+    }
+
     const records = readLocal(orgId);
     const index = records.findIndex(item => item.id === record.id);
 
@@ -929,12 +1101,19 @@
       throw new Error('La publication n’a pas pu être enregistrée sur cet appareil.');
     }
 
-    state.publications = mergeRecords(records, [], orgId);
+    if (getOrganizationId() === orgId) {
+      state.publications = mergeRecords(records, [], orgId);
+    }
+
     return record;
   }
 
   function removeLocalRecord(id, organizationId = getOrganizationId()) {
-    const records = readLocal(organizationId).filter(item => item.id !== id);
+    assertOrganization(organizationId);
+
+    const records = readLocal(organizationId).filter(item =>
+      item.id !== id
+    );
 
     if (!writeLocal(records, organizationId)) {
       throw new Error('Impossible de supprimer la publication du stockage local.');
@@ -946,14 +1125,23 @@
 
   function cleanForCloud(record) {
     const copy = { ...record };
+
     delete copy._sync_pending;
     delete copy.media;
+
     copy.metadata = safeObject(copy.metadata);
+
     return copy;
   }
 
-  async function saveCloudRecord(record) {
+  async function saveCloudRecord(record, organizationId = getOrganizationId()) {
     const client = getSupabase();
+
+    assertOrganization(organizationId);
+
+    if (!belongsToOrganization(record, organizationId)) {
+      throw new Error('Publication hors de l’organisation active.');
+    }
 
     if (!client || !isOnline()) {
       throw new Error('Connexion Internet ou Supabase indisponible.');
@@ -968,8 +1156,15 @@
       .single();
 
     if (error) throw error;
+
+    assertOrganization(organizationId);
+
     if (!data) {
       throw new Error('Supabase n’a retourné aucune publication sauvegardée.');
+    }
+
+    if (data.organization_id !== organizationId) {
+      throw new Error('Supabase a retourné une publication d’une autre organisation.');
     }
 
     return data;
@@ -979,19 +1174,31 @@
      SYNCHRONISATION DE L'ÉTAT DES ASSOCIATIONS
      ============================================================ */
 
-  async function finalizeMediaAssociations(record) {
+  async function finalizeMediaAssociations(record, organizationId = getOrganizationId()) {
     if (!record || !record.id) return false;
+
+    assertOrganization(organizationId);
+
+    if (!belongsToOrganization(record, organizationId)) {
+      throw new Error('Publication hors de l’organisation active.');
+    }
 
     const metadata = safeObject(record.metadata);
     const mediaIds = normalizeMediaIds(metadata.media_ids);
 
-    const syncResult = await savePublicationMedia(record.id, mediaIds);
-    if (!syncResult.ok) {
-      return false;
-    }
+    const syncResult = await savePublicationMedia(record.id, mediaIds, organizationId);
 
-    const firstImage = syncResult.rows.find(r => r.file_type === 'image');
-    const nextFeaturedImage = firstImage ? firstImage.storage_path : null;
+    assertOrganization(organizationId);
+
+    if (!syncResult.ok) return false;
+
+    const firstImage = syncResult.rows.find(row =>
+      row.file_type === 'image'
+    );
+
+    const nextFeaturedImage = firstImage
+      ? firstImage.storage_path
+      : null;
 
     const updated = {
       ...record,
@@ -1009,7 +1216,9 @@
     saveLocalRecord(updated);
 
     try {
-      const cloud = await saveCloudRecord(updated);
+      const cloud = await saveCloudRecord(updated, organizationId);
+
+      assertOrganization(organizationId);
 
       const finalRecord = {
         ...cloud,
@@ -1026,14 +1235,16 @@
     } catch (error) {
       console.warn('Publications : état des associations non confirmé dans Supabase.', error);
 
-      saveLocalRecord({
-        ...updated,
-        metadata: {
-          ...safeObject(updated.metadata),
-          media_associations_pending: true
-        },
-        _sync_pending: false
-      });
+      if (getOrganizationId() === organizationId) {
+        saveLocalRecord({
+          ...updated,
+          metadata: {
+            ...safeObject(updated.metadata),
+            media_associations_pending: true
+          },
+          _sync_pending: false
+        });
+      }
 
       return false;
     }
@@ -1046,15 +1257,29 @@
     }
 
     const orgId = getOrganizationId();
-    if (!orgId) {
+
+    if (!isValidOrganizationId(orgId)) {
       notify('Sélectionne une organisation avant de continuer.', 'error');
       return null;
     }
 
-    const existing = asArray(state.publications).find(item => item.id === state.editingId) || null;
+    const existing = asArray(state.publications).find(item =>
+      item.id === state.editingId &&
+      belongsToOrganization(item, orgId)
+    ) || null;
 
-    if (existing && !isAdmin() && existing.created_by !== getUserId()) {
+    if (state.editingId && !existing) {
+      notify('Publication introuvable dans l’organisation active.', 'error');
+      return null;
+    }
+
+    if (existing && !canEdit(existing)) {
       notify('Tu ne peux pas modifier cette publication.', 'error');
+      return null;
+    }
+
+    if (existing && !['draft', 'rejected'].includes(existing.status) && !isAdmin()) {
+      notify('Cette publication n’est plus modifiable.', 'warning');
       return null;
     }
 
@@ -1063,6 +1288,11 @@
 
     if (errors.length) {
       notify(errors.join(' '), 'error');
+      return null;
+    }
+
+    if (record.organization_id !== orgId) {
+      notify('Organisation de publication invalide.', 'error');
       return null;
     }
 
@@ -1075,12 +1305,20 @@
     let mediaSaved = false;
 
     try {
-      savedRecord = { ...record, _sync_pending: true };
+      assertOrganization(orgId);
+
+      savedRecord = {
+        ...record,
+        _sync_pending: true
+      };
+
       saveLocalRecord(savedRecord);
 
       if (isOnline() && getSupabase()) {
         try {
-          const cloudRecord = await saveCloudRecord(savedRecord);
+          const cloudRecord = await saveCloudRecord(savedRecord, orgId);
+
+          assertOrganization(orgId);
 
           savedRecord = {
             ...cloudRecord,
@@ -1101,14 +1339,26 @@
 
       if (cloudSaved && isOnline() && getSupabase()) {
         await loadMedia();
-        mediaSaved = await finalizeMediaAssociations(savedRecord);
-        savedRecord = readLocal(orgId).find(item => item.id === savedRecord.id) || savedRecord;
+
+        assertOrganization(orgId);
+
+        mediaSaved = await finalizeMediaAssociations(savedRecord, orgId);
+
+        savedRecord = readLocal(orgId).find(item =>
+          item.id === savedRecord.id
+        ) || savedRecord;
       }
+
+      assertOrganization(orgId);
 
       state.editorOpen = false;
       state.editingId = null;
 
       await loadPublications();
+
+      if (getOrganizationId() !== orgId) {
+        return savedRecord;
+      }
 
       if (!cloudSaved) {
         notify('Publication enregistrée localement. Synchronisation en attente.', 'warning');
@@ -1133,20 +1383,29 @@
      SYNCHRONISATION DES SUPPRESSIONS
      ============================================================ */
 
-  async function syncPendingDeletions() {
-    const orgId = getOrganizationId();
+  async function syncPendingDeletions(organizationId = getOrganizationId()) {
+    const orgId = organizationId;
     const ids = readDeletedIds(orgId);
 
-    if (!isOnline()) return { success: 0, failed: ids.length };
+    if (!isOnline()) {
+      return { success: 0, failed: ids.length };
+    }
 
     const client = getSupabase();
-    if (!client || !orgId) return { success: 0, failed: ids.length };
+
+    if (!client || !orgId) {
+      return { success: 0, failed: ids.length };
+    }
+
+    assertOrganization(orgId);
 
     let success = 0;
     let failed = 0;
 
     for (const id of ids) {
       try {
+        assertOrganization(orgId);
+
         const { error } = await client
           .from(TABLE)
           .delete()
@@ -1155,14 +1414,19 @@
 
         if (error) throw error;
 
+        assertOrganization(orgId);
+
         if (!removeDeletedId(id, orgId)) {
           failed++;
           continue;
         }
+
         success++;
       } catch (error) {
         failed++;
         console.warn('Suppression cloud en attente :', id, error);
+
+        if (getOrganizationId() !== orgId) break;
       }
     }
 
@@ -1177,35 +1441,57 @@
     if (state.syncing || !isOnline()) return;
 
     const client = getSupabase();
+
     if (!client) {
       notify('Connexion Supabase indisponible.', 'error');
+      return;
+    }
+
+    const orgId = getOrganizationId();
+
+    if (!isValidOrganizationId(orgId)) {
+      notify('Sélectionne une organisation avant de synchroniser.', 'error');
       return;
     }
 
     state.syncing = true;
     refresh();
 
-    const orgId = getOrganizationId();
     let success = 0;
     let failed = 0;
     let mediaSuccess = 0;
     let mediaFailed = 0;
     let deletionSuccess = 0;
     let deletionFailed = 0;
+
     const processedMediaIds = new Set();
 
     try {
+      assertOrganization(orgId);
+
       await loadMedia();
 
-      const deletionResult = await syncPendingDeletions();
+      assertOrganization(orgId);
+
+      const deletionResult = await syncPendingDeletions(orgId);
+
       deletionSuccess = deletionResult.success;
       deletionFailed = deletionResult.failed;
 
-      const pending = readLocal(orgId).filter(record => record && record.id && record._sync_pending);
+      const pending = readLocal(orgId).filter(record =>
+        record &&
+        record.id &&
+        record._sync_pending &&
+        belongsToOrganization(record, orgId)
+      );
 
       for (const record of pending) {
         try {
-          const cloudRecord = await saveCloudRecord(record);
+          assertOrganization(orgId);
+
+          const cloudRecord = await saveCloudRecord(record, orgId);
+
+          assertOrganization(orgId);
 
           const syncedRecord = {
             ...cloudRecord,
@@ -1221,23 +1507,37 @@
           success++;
 
           const metadata = safeObject(syncedRecord.metadata);
+
           const needsMediaSync =
             metadata.media_associations_pending === true ||
             normalizeMediaIds(metadata.media_ids).length > 0;
 
           if (needsMediaSync) {
             processedMediaIds.add(syncedRecord.id);
-            const mediaDone = await finalizeMediaAssociations(syncedRecord);
+
+            const mediaDone = await finalizeMediaAssociations(
+              syncedRecord,
+              orgId
+            );
+
             if (mediaDone) mediaSuccess++;
             else mediaFailed++;
           }
         } catch (error) {
           failed++;
           console.error('Synchronisation publication :', record.id, error);
+
+          if (getOrganizationId() !== orgId) break;
         }
       }
 
-      const retryResult = await retryPendingMediaAssociations(processedMediaIds);
+      assertOrganization(orgId);
+
+      const retryResult = await retryPendingMediaAssociations(
+        processedMediaIds,
+        orgId
+      );
+
       mediaSuccess += retryResult.success;
       mediaFailed += retryResult.failed;
     } catch (error) {
@@ -1245,22 +1545,26 @@
       console.error('Publications : synchronisation générale', error);
     } finally {
       state.syncing = false;
-      await loadPublications();
 
-      const messages = [
-        `${success} publication(s) synchronisée(s)`,
-        `${failed} échec(s)`,
-        `${deletionSuccess} suppression(s) confirmée(s)`,
-        `${deletionFailed} suppression(s) en attente`,
-        `${mediaSuccess} association(s) média traitée(s)`,
-        `${mediaFailed} association(s) média en attente`
-      ];
+      if (getOrganizationId() === orgId) {
+        await loadPublications();
 
-      notify(
-        messages.join(' · '),
-        failed || deletionFailed || mediaFailed ? 'warning' : 'success'
-      );
-      refresh();
+        const messages = [
+          `${success} publication(s) synchronisée(s)`,
+          `${failed} échec(s)`,
+          `${deletionSuccess} suppression(s) confirmée(s)`,
+          `${deletionFailed} suppression(s) en attente`,
+          `${mediaSuccess} association(s) média traitée(s)`,
+          `${mediaFailed} association(s) média en attente`
+        ];
+
+        notify(
+          messages.join(' · '),
+          failed || deletionFailed || mediaFailed ? 'warning' : 'success'
+        );
+
+        refresh();
+      }
     }
   }
 
@@ -1268,10 +1572,26 @@
      GESTION DES MÉDIAS ASSOCIÉS
      ============================================================ */
 
-  async function savePublicationMedia(publicationId, selectedIds) {
+  async function savePublicationMedia(
+    publicationId,
+    selectedIds,
+    organizationId = getOrganizationId()
+  ) {
     const client = getSupabase();
 
     if (!client || !isOnline() || !publicationId) {
+      return { ok: false, rows: [] };
+    }
+
+    assertOrganization(organizationId);
+
+    const publication = readLocal(organizationId).find(item =>
+      item.id === publicationId &&
+      item.organization_id === organizationId
+    );
+
+    if (!publication) {
+      console.warn('Publication absente du stockage local de l’organisation.');
       return { ok: false, rows: [] };
     }
 
@@ -1281,17 +1601,23 @@
 
     ids.forEach(identifier => {
       const file = findMediaByIdentifier(identifier);
+
       if (!file) {
         unresolved.push(identifier);
         return;
       }
+
       if (!selected.includes(file)) {
         selected.push(file);
       }
     });
 
     if (unresolved.length) {
-      console.warn('Publications : médias non retrouvés dans la médiathèque.', unresolved);
+      console.warn(
+        'Publications : médias non retrouvés dans la médiathèque.',
+        unresolved
+      );
+
       return { ok: false, rows: [] };
     }
 
@@ -1302,7 +1628,11 @@
       const path = mediaPath(file);
 
       if (!path) {
-        console.info('Publications : média en attente de synchronisation.', mediaName(file));
+        console.info(
+          'Publications : média en attente de synchronisation.',
+          mediaName(file)
+        );
+
         return { ok: false, rows: [] };
       }
 
@@ -1315,10 +1645,13 @@
         mime_type: file.mime_type || file.type || null,
         file_size: Number(file.size || file.metadata?.size || 0),
         sort_order: index,
-        is_cover: index === 0,
+        is_cover: mediaType(file) === 'image' &&
+          !prepared.some(row => row.file_type === 'image'),
         created_by: getUserId()
       });
     }
+
+    assertOrganization(organizationId);
 
     const { data: existingRows, error: readError } = await client
       .from(MEDIA_TABLE)
@@ -1330,27 +1663,26 @@
       return { ok: false, rows: [] };
     }
 
+    assertOrganization(organizationId);
+
     const existing = asArray(existingRows);
-    const desiredPaths = new Set(prepared.map(row => row.storage_path));
-    const existingPaths = new Set(existing.map(row => row.storage_path).filter(Boolean));
 
-    const obsoletePaths = [...existingPaths].filter(path => !desiredPaths.has(path));
+    const desiredPaths = new Set(
+      prepared.map(row => row.storage_path)
+    );
 
-    for (const path of obsoletePaths) {
-      const { error } = await client
-        .from(MEDIA_TABLE)
-        .delete()
-        .eq('publication_id', publicationId)
-        .eq('storage_path', path);
+    const existingPaths = new Set(
+      existing.map(row => row.storage_path).filter(Boolean)
+    );
 
-      if (error) {
-        console.warn('Suppression d’une ancienne association impossible :', path, error);
-        return { ok: false, rows: [] };
-      }
-    }
+    const rowsToInsert = prepared.filter(row =>
+      !existingPaths.has(row.storage_path)
+    );
 
-    const rowsToInsert = prepared.filter(row => !existingPaths.has(row.storage_path));
-
+    /*
+     * Insérer les nouvelles associations avant de supprimer les anciennes.
+     * Cela évite de perdre les associations existantes si l'insertion échoue.
+     */
     if (rowsToInsert.length) {
       const { error } = await client
         .from(MEDIA_TABLE)
@@ -1362,40 +1694,95 @@
       }
     }
 
-    return { ok: true, rows: prepared };
+    assertOrganization(organizationId);
+
+    const obsoletePaths = [...existingPaths].filter(path =>
+      !desiredPaths.has(path)
+    );
+
+    for (const path of obsoletePaths) {
+      const { error } = await client
+        .from(MEDIA_TABLE)
+        .delete()
+        .eq('publication_id', publicationId)
+        .eq('storage_path', path);
+
+      if (error) {
+        console.warn(
+          'Suppression d’une ancienne association impossible :',
+          path,
+          error
+        );
+
+        return { ok: false, rows: [] };
+      }
+
+      assertOrganization(organizationId);
+    }
+
+    return {
+      ok: true,
+      rows: prepared
+    };
   }
 
-  async function retryPendingMediaAssociations(skipIds = new Set()) {
-    const result = { success: 0, failed: 0 };
+  async function retryPendingMediaAssociations(
+    skipIds = new Set(),
+    organizationId = getOrganizationId()
+  ) {
+    const result = {
+      success: 0,
+      failed: 0
+    };
 
-    if (!isOnline() || !getSupabase()) {
+    if (!isOnline() || !getSupabase() || !organizationId) {
       return result;
     }
 
+    assertOrganization(organizationId);
+
     await loadMedia();
 
-    const orgId = getOrganizationId();
-    const records = readLocal(orgId).filter(record =>
+    assertOrganization(organizationId);
+
+    const records = readLocal(organizationId).filter(record =>
       record &&
       record.id &&
       !record._sync_pending &&
-      !skipIds.has(record.id)
+      !skipIds.has(record.id) &&
+      belongsToOrganization(record, organizationId)
     );
 
     for (const record of records) {
       const metadata = safeObject(record.metadata);
       const mediaIds = normalizeMediaIds(metadata.media_ids);
-      const needsSync = metadata.media_associations_pending === true || mediaIds.length > 0;
+
+      const needsSync =
+        metadata.media_associations_pending === true ||
+        mediaIds.length > 0;
 
       if (!needsSync) continue;
 
       try {
-        const done = await finalizeMediaAssociations(record);
+        assertOrganization(organizationId);
+
+        const done = await finalizeMediaAssociations(
+          record,
+          organizationId
+        );
+
         if (done) result.success++;
         else result.failed++;
       } catch (error) {
         result.failed++;
-        console.warn('Nouvel essai d’association média impossible :', record.id, error);
+
+        console.warn(
+          'Nouvel essai d’association média impossible :',
+          record.id,
+          error
+        );
+
+        if (getOrganizationId() !== organizationId) break;
       }
     }
 
@@ -1404,6 +1791,7 @@
 
   async function getMediaURL(media) {
     const client = getSupabase();
+
     if (!client || !media?.storage_path) return null;
 
     const { data, error } = await client.storage
@@ -1423,10 +1811,33 @@
      ============================================================ */
 
   async function changeStatus(id, nextStatus, reason = '') {
-    const record = asArray(state.publications).find(item => item.id === id);
+    const orgId = getOrganizationId();
+
+    if (!isValidOrganizationId(orgId)) {
+      notify('Organisation active introuvable.', 'error');
+      return;
+    }
+
+    const record = asArray(state.publications).find(item =>
+      item.id === id &&
+      belongsToOrganization(item, orgId)
+    );
 
     if (!record) {
-      notify('Publication introuvable.', 'error');
+      notify('Publication introuvable dans l’organisation active.', 'error');
+      return;
+    }
+
+    const allowedStatuses = [
+      'submitted',
+      'approved',
+      'published',
+      'rejected',
+      'archived'
+    ];
+
+    if (!allowedStatuses.includes(nextStatus)) {
+      notify('Transition de statut non autorisée.', 'error');
       return;
     }
 
@@ -1434,10 +1845,16 @@
     const updated = { ...record };
 
     if (nextStatus === 'submitted') {
-      if (record.status !== 'draft' && record.status !== 'rejected') {
+      if (!canSubmit(record)) {
+        notify('Tu ne peux pas soumettre cette publication.', 'error');
+        return;
+      }
+
+      if (!['draft', 'rejected'].includes(record.status)) {
         notify('Cette publication ne peut pas être soumise dans son état actuel.', 'warning');
         return;
       }
+
       updated.submitted_by = getUserId();
       updated.submitted_at = now;
       updated.rejection_reason = null;
@@ -1448,10 +1865,12 @@
         notify('Seul un administrateur peut valider une publication.', 'error');
         return;
       }
+
       if (record.status !== 'submitted') {
         notify('Seule une publication soumise peut être validée.', 'warning');
         return;
       }
+
       updated.approved_by = getUserId();
       updated.approved_at = now;
       updated.rejection_reason = null;
@@ -1462,10 +1881,12 @@
         notify('Seul un administrateur peut publier.', 'error');
         return;
       }
+
       if (record.status !== 'approved') {
         notify('La publication doit d’abord être validée.', 'warning');
         return;
       }
+
       updated.published_by = getUserId();
       updated.published_at = now;
     }
@@ -1475,10 +1896,17 @@
         notify('Seul un administrateur peut rejeter une publication.', 'error');
         return;
       }
+
+      if (record.status !== 'submitted') {
+        notify('Seule une publication soumise peut être rejetée.', 'warning');
+        return;
+      }
+
       if (!String(reason || '').trim()) {
         notify('Le motif du rejet est obligatoire.', 'warning');
         return;
       }
+
       updated.rejection_reason = String(reason).trim();
       updated.approved_by = null;
       updated.approved_at = null;
@@ -1489,6 +1917,12 @@
         notify('Seul un administrateur peut archiver une publication.', 'error');
         return;
       }
+
+      if (record.status !== 'published') {
+        notify('Seule une publication publiée peut être archivée.', 'warning');
+        return;
+      }
+
       updated.archived_at = now;
     }
 
@@ -1497,11 +1931,16 @@
     updated._sync_pending = true;
 
     try {
+      assertOrganization(orgId);
+
       saveLocalRecord(updated);
 
       if (isOnline() && getSupabase()) {
         try {
-          const cloud = await saveCloudRecord(updated);
+          const cloud = await saveCloudRecord(updated, orgId);
+
+          assertOrganization(orgId);
+
           saveLocalRecord({
             ...cloud,
             metadata: {
@@ -1513,14 +1952,27 @@
           });
         } catch (error) {
           console.warn('Modification cloud différée :', error);
-          notify('Modification enregistrée localement. Synchronisation en attente.', 'warning');
-          refresh();
+
+          if (getOrganizationId() === orgId) {
+            notify(
+              'Modification enregistrée localement. Synchronisation en attente.',
+              'warning'
+            );
+
+            refresh();
+          }
+
           return;
         }
       }
 
+      assertOrganization(orgId);
+
       await loadPublications();
-      notify(`Statut modifié : ${statusLabel(nextStatus)}.`, 'success');
+
+      if (getOrganizationId() === orgId) {
+        notify(`Statut modifié : ${statusLabel(nextStatus)}.`, 'success');
+      }
     } catch (error) {
       console.error('Modification du statut impossible :', error);
       notify(error.message || 'Modification impossible.', 'error');
@@ -1532,8 +1984,22 @@
      ============================================================ */
 
   async function deletePublication(id) {
-    const record = asArray(state.publications).find(item => item.id === id);
-    if (!record) return;
+    const orgId = getOrganizationId();
+
+    if (!isValidOrganizationId(orgId)) {
+      notify('Organisation active introuvable.', 'error');
+      return;
+    }
+
+    const record = asArray(state.publications).find(item =>
+      item.id === id &&
+      belongsToOrganization(item, orgId)
+    );
+
+    if (!record) {
+      notify('Publication introuvable.', 'error');
+      return;
+    }
 
     if (!canDelete(record)) {
       notify('Tu ne peux pas supprimer cette publication.', 'error');
@@ -1544,38 +2010,51 @@
       return;
     }
 
-    const orgId = record.organization_id || getOrganizationId();
-
-    if (!addDeletedId(id, orgId)) {
-      notify('Impossible de conserver la demande de suppression. La publication est conservée.', 'error');
-      return;
-    }
-
     try {
-      removeLocalRecord(id, orgId);
-    } catch (error) {
-      removeDeletedId(id, orgId);
-      notify(error.message || 'Suppression locale impossible.', 'error');
-      return;
-    }
+      assertOrganization(orgId);
 
-    if (isOnline() && getSupabase()) {
-      const deletionResult = await syncPendingDeletions();
-      if (deletionResult.failed > 0) {
-        await loadPublications();
-        notify('Publication supprimée de cet appareil. Suppression cloud en attente de synchronisation.', 'warning');
+      if (!addDeletedId(id, orgId)) {
+        notify(
+          'Impossible de conserver la demande de suppression. La publication est conservée.',
+          'error'
+        );
+
         return;
       }
+
+      removeLocalRecord(id, orgId);
+
+      if (isOnline() && getSupabase()) {
+        const deletionResult = await syncPendingDeletions(orgId);
+
+        if (getOrganizationId() !== orgId) return;
+
+        if (deletionResult.failed > 0) {
+          await loadPublications();
+
+          notify(
+            'Publication supprimée de cet appareil. Suppression cloud en attente de synchronisation.',
+            'warning'
+          );
+
+          return;
+        }
+      }
+
+      await loadPublications();
+
+      if (getOrganizationId() !== orgId) return;
+
+      notify(
+        isOnline()
+          ? 'Publication supprimée.'
+          : 'Publication supprimée localement. La suppression sera synchronisée au retour de la connexion.',
+        isOnline() ? 'success' : 'warning'
+      );
+    } catch (error) {
+      console.error('Suppression publication :', error);
+      notify(error.message || 'Suppression impossible.', 'error');
     }
-
-    await loadPublications();
-
-    notify(
-      isOnline()
-        ? 'Publication supprimée.'
-        : 'Publication supprimée localement. La suppression sera synchronisée au retour de la connexion.',
-      isOnline() ? 'success' : 'warning'
-    );
   }
 
   /* ============================================================
@@ -1586,16 +2065,25 @@
     let records = [...asArray(state.publications)];
 
     if (state.activeTab !== 'all') {
-      records = records.filter(item => item.status === state.activeTab);
+      records = records.filter(item =>
+        item.status === state.activeTab
+      );
     }
+
     if (state.statusFilter !== 'all') {
-      records = records.filter(item => item.status === state.statusFilter);
+      records = records.filter(item =>
+        item.status === state.statusFilter
+      );
     }
+
     if (state.typeFilter !== 'all') {
-      records = records.filter(item => item.publication_type === state.typeFilter);
+      records = records.filter(item =>
+        item.publication_type === state.typeFilter
+      );
     }
 
     const query = String(state.search || '').trim().toLowerCase();
+
     if (query) {
       records = records.filter(item => {
         const text = [
@@ -1605,6 +2093,7 @@
           item.author_name,
           ...asArray(item.tags)
         ].join(' ').toLowerCase();
+
         return text.includes(query);
       });
     }
@@ -1624,7 +2113,9 @@
       rejected: records.filter(item => item.status === 'rejected').length,
       archived: records.filter(item => item.status === 'archived').length,
       pendingSync: records.filter(item => item._sync_pending).length,
-      pendingMedia: records.filter(item => safeObject(item.metadata).media_associations_pending === true).length,
+      pendingMedia: records.filter(item =>
+        safeObject(item.metadata).media_associations_pending === true
+      ).length,
       pendingDeletion: readDeletedIds().length
     };
   }
@@ -1757,26 +2248,43 @@
   }
 
   function renderCard(record) {
-    const canEdit = isAdmin() || record.created_by === getUserId();
-    const editButton = canEdit && ['draft', 'rejected'].includes(record.status)
+    const canEditRecord = canEdit(record);
+
+    const editButton = canEditRecord &&
+      ['draft', 'rejected'].includes(record.status)
       ? `<button type="button" data-pub-action="edit" data-id="${escapeHTML(record.id)}">Modifier</button>`
       : '';
 
     let workflow = '';
-    if (record.status === 'draft' || record.status === 'rejected') {
-      workflow += `<button type="button" data-pub-action="submit" data-id="${escapeHTML(record.id)}">Soumettre</button>`;
+
+    if (
+      ['draft', 'rejected'].includes(record.status) &&
+      canSubmit(record)
+    ) {
+      workflow += `
+        <button type="button" data-pub-action="submit" data-id="${escapeHTML(record.id)}">
+          Soumettre
+        </button>
+      `;
     }
+
     if (record.status === 'submitted' && canManageValidation()) {
       workflow += `
         <button type="button" data-pub-action="approve" data-id="${escapeHTML(record.id)}">Valider</button>
         <button type="button" data-pub-action="reject" data-id="${escapeHTML(record.id)}">Rejeter</button>
       `;
     }
+
     if (record.status === 'approved' && canManageValidation()) {
-      workflow += `<button type="button" data-pub-action="publish" data-id="${escapeHTML(record.id)}">Publier</button>`;
+      workflow += `
+        <button type="button" data-pub-action="publish" data-id="${escapeHTML(record.id)}">Publier</button>
+      `;
     }
+
     if (record.status === 'published' && canManageValidation()) {
-      workflow += `<button type="button" data-pub-action="archive" data-id="${escapeHTML(record.id)}">Archiver</button>`;
+      workflow += `
+        <button type="button" data-pub-action="archive" data-id="${escapeHTML(record.id)}">Archiver</button>
+      `;
     }
 
     const deleteButton = canDelete(record)
@@ -1814,7 +2322,9 @@
 
   function renderEditor(record = null) {
     const item = record || {};
-    const selectedMedia = normalizeMediaIds(safeObject(item.metadata).media_ids);
+    const selectedMedia = normalizeMediaIds(
+      safeObject(item.metadata).media_ids
+    );
 
     return `
       <section class="um-pub-editor" id="um-pub-editor">
@@ -1889,7 +2399,10 @@
      ============================================================ */
 
   function closeDetail() {
+    detailRequestSequence++;
+
     document.getElementById('um-pub-detail')?.remove();
+
     if (detailKeydownHandler) {
       document.removeEventListener('keydown', detailKeydownHandler);
       detailKeydownHandler = null;
@@ -1898,7 +2411,10 @@
 
   function openDetail(record) {
     if (!record) return;
+
     closeDetail();
+
+    const requestId = ++detailRequestSequence;
 
     const modal = document.createElement('div');
     modal.id = 'um-pub-detail';
@@ -1922,7 +2438,10 @@
     document.body.appendChild(modal);
 
     modal.addEventListener('click', event => {
-      if (event.target === modal || event.target.closest('[data-pub-detail-close]')) {
+      if (
+        event.target === modal ||
+        event.target.closest('[data-pub-detail-close]')
+      ) {
         closeDetail();
       }
     });
@@ -1930,17 +2449,20 @@
     detailKeydownHandler = event => {
       if (event.key === 'Escape') closeDetail();
     };
+
     document.addEventListener('keydown', detailKeydownHandler);
 
-    loadDetailMedia(record);
+    loadDetailMedia(record, requestId);
   }
 
-  async function loadDetailMedia(record) {
+  async function loadDetailMedia(record, requestId) {
     const container = document.getElementById('um-pub-detail-media');
+
     if (!container || !record.id) return;
 
     try {
       const client = getSupabase();
+
       if (!client || !isOnline()) return;
 
       const { data, error } = await client
@@ -1950,23 +2472,63 @@
         .order('sort_order');
 
       if (error) throw error;
+
+      if (
+        requestId !== detailRequestSequence ||
+        !document.getElementById('um-pub-detail')
+      ) {
+        return;
+      }
+
       if (!asArray(data).length) return;
 
       const cards = [];
+
       for (const media of asArray(data)) {
+        if (requestId !== detailRequestSequence) return;
+
         const url = await getMediaURL(media);
+
+        if (
+          requestId !== detailRequestSequence ||
+          !document.getElementById('um-pub-detail')
+        ) {
+          return;
+        }
+
         if (!url) continue;
 
         if (media.file_type === 'image') {
-          cards.push(`<img src="${escapeHTML(url)}" alt="${escapeHTML(media.alt_text || media.file_name || '')}" style="max-width:100%;max-height:350px;border-radius:9px;margin:8px 0">`);
+          cards.push(`
+            <img
+              src="${escapeHTML(url)}"
+              alt="${escapeHTML(media.alt_text || media.file_name || '')}"
+              style="max-width:100%;max-height:350px;border-radius:9px;margin:8px 0">
+          `);
         } else if (media.file_type === 'video') {
-          cards.push(`<video controls playsinline src="${escapeHTML(url)}" style="width:100%;max-height:350px;margin:8px 0"></video>`);
+          cards.push(`
+            <video
+              controls
+              playsinline
+              src="${escapeHTML(url)}"
+              style="width:100%;max-height:350px;margin:8px 0">
+            </video>
+          `);
         } else {
-          cards.push(`<p><a href="${escapeHTML(url)}" target="_blank" rel="noopener">${escapeHTML(media.file_name || 'Ouvrir le fichier')}</a></p>`);
+          cards.push(`
+            <p>
+              <a href="${escapeHTML(url)}" target="_blank" rel="noopener">
+                ${escapeHTML(media.file_name || 'Ouvrir le fichier')}
+              </a>
+            </p>
+          `);
         }
       }
 
-      if (container.isConnected) {
+      if (
+        requestId === detailRequestSequence &&
+        container.isConnected
+      ) {
         container.innerHTML = cards.join('');
       }
     } catch (error) {
@@ -1990,25 +2552,44 @@
       return;
     }
 
+    const orgId = getOrganizationId();
+
+    if (!isValidOrganizationId(orgId)) {
+      notify('Sélectionne une organisation avant de continuer.', 'error');
+      return;
+    }
+
     state.editingId = null;
     state.editorOpen = true;
     state.error = null;
 
     await loadProjects();
     await loadMedia();
+
+    if (getOrganizationId() !== orgId) return;
+
     render();
 
-    document.getElementById('um-pub-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('um-pub-editor')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
   }
 
-  function editPublication(id) {
-    const record = asArray(state.publications).find(item => item.id === id);
+  async function editPublication(id) {
+    const orgId = getOrganizationId();
+
+    const record = asArray(state.publications).find(item =>
+      item.id === id &&
+      belongsToOrganization(item, orgId)
+    );
+
     if (!record) {
       notify('Publication introuvable.', 'error');
       return;
     }
 
-    if (!isAdmin() && record.created_by !== getUserId()) {
+    if (!canEdit(record)) {
       notify('Tu ne peux pas modifier cette publication.', 'error');
       return;
     }
@@ -2020,14 +2601,26 @@
 
     state.editingId = id;
     state.editorOpen = true;
+
+    await loadProjects();
+    await loadMedia();
+
+    if (getOrganizationId() !== orgId) return;
+
     render();
 
-    document.getElementById('um-pub-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('um-pub-editor')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
   }
 
   function collectFormData(form) {
     const formData = new FormData(form);
-    const selectedMedia = Array.from(form.querySelectorAll('input[name="media_ids"]:checked')).map(input => input.value);
+
+    const selectedMedia = Array.from(
+      form.querySelectorAll('input[name="media_ids"]:checked')
+    ).map(input => input.value);
 
     return {
       title: formData.get('title'),
@@ -2045,6 +2638,7 @@
 
   function renderPublicPage() {
     const records = asArray(state.publicPublications);
+
     if (!records.length) {
       return `
         <div class="um-pub-empty">
@@ -2070,18 +2664,28 @@
   }
 
   async function openPublicDetail(id) {
-    const record = asArray(state.publicPublications).find(item => item.id === id);
+    const record = asArray(state.publicPublications).find(item =>
+      item.id === id
+    );
+
     if (record) {
       openDetail(record);
       return;
     }
 
     const client = getSupabase();
+
     if (!client || !isOnline()) return;
 
     try {
-      const { data, error } = await client.from(PUBLIC_VIEW).select('*').eq('id', id).maybeSingle();
+      const { data, error } = await client
+        .from(PUBLIC_VIEW)
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+
       if (error) throw error;
+
       if (data) openDetail(data);
     } catch (_) {
       notify('Impossible de consulter cette publication.', 'error');
@@ -2095,7 +2699,10 @@
   function render() {
     if (!rootElement || !rootElement.isConnected) return;
 
-    const editorRecord = state.editingId ? state.publications.find(item => item.id === state.editingId) : null;
+    const editorRecord = state.editingId
+      ? state.publications.find(item => item.id === state.editingId)
+      : null;
+
     const isPublicTab = state.activeTab === 'public';
     const records = getFilteredPublications();
 
@@ -2155,10 +2762,13 @@
     if (!rootElement) return;
 
     const form = rootElement.querySelector('#um-pub-form');
+
     if (form) {
       form.addEventListener('submit', async event => {
         event.preventDefault();
+
         if (state.saving) return;
+
         await savePublication(collectFormData(form));
       });
     }
@@ -2173,9 +2783,13 @@
 
     rootElement.querySelector('#um-pub-search')?.addEventListener('input', event => {
       state.search = event.target.value;
+
       const position = event.target.selectionStart;
+
       render();
+
       const input = rootElement.querySelector('#um-pub-search');
+
       if (input) {
         input.focus();
         input.setSelectionRange(position, position);
@@ -2198,34 +2812,71 @@
         const id = button.dataset.id;
 
         switch (action) {
-          case 'new': await openNewPublication(); break;
-          case 'cancel': closeEditor(); break;
-          case 'edit':
-            await loadProjects();
-            await loadMedia();
-            editPublication(id);
+          case 'new':
+            await openNewPublication();
             break;
+
+          case 'cancel':
+            closeEditor();
+            break;
+
+          case 'edit':
+            await editPublication(id);
+            break;
+
           case 'view': {
-            const record = asArray(state.publications).find(item => item.id === id);
+            const orgId = getOrganizationId();
+
+            const record = asArray(state.publications).find(item =>
+              item.id === id &&
+              belongsToOrganization(item, orgId)
+            );
+
             if (record) openDetail(record);
             break;
           }
-          case 'submit': await changeStatus(id, 'submitted'); break;
-          case 'approve': await changeStatus(id, 'approved'); break;
-          case 'publish': await changeStatus(id, 'published'); break;
-          case 'archive': await changeStatus(id, 'archived'); break;
+
+          case 'submit':
+            await changeStatus(id, 'submitted');
+            break;
+
+          case 'approve':
+            await changeStatus(id, 'approved');
+            break;
+
+          case 'publish':
+            await changeStatus(id, 'published');
+            break;
+
+          case 'archive':
+            await changeStatus(id, 'archived');
+            break;
+
           case 'reject': {
             const reason = window.prompt('Motif du rejet :');
-            if (reason !== null) await changeStatus(id, 'rejected', reason);
+
+            if (reason !== null) {
+              await changeStatus(id, 'rejected', reason);
+            }
+
             break;
           }
-          case 'delete': await deletePublication(id); break;
-          case 'sync': await syncPending(); break;
+
+          case 'delete':
+            await deletePublication(id);
+            break;
+
+          case 'sync':
+            await syncPending();
+            break;
+
           case 'public':
             state.activeTab = 'public';
             state.editorOpen = false;
             state.editingId = null;
+
             await loadPublicPublications();
+
             render();
             break;
         }
@@ -2233,7 +2884,9 @@
     });
 
     rootElement.querySelectorAll('[data-pub-public-view]').forEach(button => {
-      button.addEventListener('click', () => openPublicDetail(button.dataset.pubPublicView));
+      button.addEventListener('click', () =>
+        openPublicDetail(button.dataset.pubPublicView)
+      );
     });
   }
 
@@ -2248,6 +2901,7 @@
     }
 
     rootElement = container;
+
     injectStyles();
 
     state.online = isOnline();
@@ -2256,25 +2910,40 @@
     state.notice = null;
 
     await loadPublications();
+
     render();
   }
 
   window.addEventListener('online', async () => {
     state.online = true;
+
     await loadMedia();
-    await syncPending();
+
+    if (isOnline()) {
+      await syncPending();
+    }
   });
 
   window.addEventListener('offline', () => {
     state.online = false;
-    notify('Connexion Internet interrompue. Les données locales restent accessibles.', 'warning');
+
+    notify(
+      'Connexion Internet interrompue. Les données locales restent accessibles.',
+      'warning'
+    );
   });
 
   window.addEventListener('um:mediaSyncCompleted', async () => {
+    const orgId = getOrganizationId();
+
     await loadMedia();
+
+    if (getOrganizationId() !== orgId) return;
+
     if (isOnline()) {
-      await retryPendingMediaAssociations();
+      await retryPendingMediaAssociations(new Set(), orgId);
     }
+
     refresh();
   });
 
@@ -2283,32 +2952,68 @@
 
   UM.publications = {
     version: VERSION,
+
     getAll: () => [...asArray(state.publications)],
+
     getPublications: () => [...asArray(state.publications)],
+
     getPublic: () => [...asArray(state.publicPublications)],
+
     getStatistics,
+
     getTypes: () => [...TYPES],
+
     getStatuses: () => [...STATUSES],
+
     getVisibilities: () => [...VISIBILITIES],
+
     refresh: loadPublications,
+
     sync: syncPending,
+
     create: async data => {
       state.editingId = null;
       state.editorOpen = false;
       return savePublication(data);
     },
+
     update: async (id, data) => {
+      const orgId = getOrganizationId();
+
+      const exists = asArray(state.publications).some(item =>
+        item.id === id &&
+        belongsToOrganization(item, orgId)
+      );
+
+      if (!exists) {
+        notify('Publication introuvable dans l’organisation active.', 'error');
+        return null;
+      }
+
       state.editingId = id;
       state.editorOpen = false;
+
       return savePublication(data);
     },
+
     changeStatus,
+
     delete: deletePublication,
+
     isLocalVersion: false,
+
     isOnline,
-    getPendingCount: () => readLocal().filter(item => item._sync_pending).length,
-    getPendingMediaCount: () => readLocal().filter(item => safeObject(item.metadata).media_associations_pending === true).length,
-    getPendingDeletionCount: () => readDeletedIds().length
+
+    getPendingCount: () =>
+      readLocal().filter(item => item._sync_pending).length,
+
+    getPendingMediaCount: () =>
+      readLocal().filter(item =>
+        safeObject(item.metadata).media_associations_pending === true
+      ).length,
+
+    getPendingDeletionCount: () =>
+      readDeletedIds().length
   };
 
   console.info(`U-MEAL PRO Publications ${VERSION} chargé.`);
