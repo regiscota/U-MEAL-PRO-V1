@@ -4,15 +4,14 @@
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.3.0
- * Compatible : core.js v7.3.6+
- *              pages.js et responsabilites.js v1.9.7
+ * VERSION : 3.4.0
+ * Compatible : core.js v7.3.6+ / ui.js v2.2.1
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.3.0';
+  const APP_VERSION = '3.4.0';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
 
   const state = {
@@ -22,7 +21,8 @@
     mountToken: 0,
     activeRoute: 'accueil',
     containerId: 'app-root',
-    lastError: null
+    lastError: null,
+    authRenderPromise: null
   };
 
   function getUM() {
@@ -50,11 +50,7 @@
   }
 
   function notify(message, type) {
-    const um = getUM();
-
-    if (typeof um?.toast === 'function') {
-      um.toast(message, type || 'info');
-    }
+    getUM()?.toast?.(message, type || 'info');
   }
 
   function applyThemeTokens() {
@@ -66,6 +62,10 @@
     root.style.setProperty('--umeal-brown', '#79502F');
     root.style.setProperty('--umeal-burgundy', '#713C45');
   }
+
+  // ============================================================
+  // CONTENEURS
+  // ============================================================
 
   function resolveContainer(target) {
     if (target && target.nodeType === 1) return target;
@@ -87,6 +87,39 @@
     );
   }
 
+  function resolveShellContainer() {
+    return document.getElementById('um-shell-root');
+  }
+
+  function renderShell() {
+    const ui = window.UMUI || getUM()?.modules?.ui;
+    const shell = resolveShellContainer();
+
+    if (
+      shell &&
+      typeof ui?.renderShell === 'function'
+    ) {
+      ui.renderShell(shell, state.activeRoute);
+    }
+  }
+
+  function clearShell() {
+    const ui = window.UMUI || getUM()?.modules?.ui;
+
+    if (typeof ui?.clearShell === 'function') {
+      ui.clearShell();
+      return;
+    }
+
+    const shell = resolveShellContainer();
+
+    if (shell) shell.innerHTML = '';
+  }
+
+  // ============================================================
+  // ROUTES
+  // ============================================================
+
   function persistRoute(route) {
     try {
       localStorage.setItem(ROUTE_STORAGE_KEY, route);
@@ -104,9 +137,14 @@
   function getAvailableRoutes() {
     const pages = getUM()?.pages || {};
 
-    return Object.keys(pages).filter(key =>
-      typeof pages[key]?.render === 'function'
-    );
+    return Object.keys(pages).filter(key => {
+      const page = pages[key];
+
+      return (
+        typeof page === 'function' ||
+        typeof page?.render === 'function'
+      );
+    });
   }
 
   function resolveHomeRoute() {
@@ -124,15 +162,16 @@
 
   function resolvePage(route) {
     const pages = getUM()?.pages || {};
+    const page = pages[route];
 
     if (
-      pages[route] &&
-      typeof pages[route].render === 'function'
+      page &&
+      (
+        typeof page === 'function' ||
+        typeof page.render === 'function'
+      )
     ) {
-      return {
-        key: route,
-        page: pages[route]
-      };
+      return { key: route, page };
     }
 
     const home = resolveHomeRoute();
@@ -146,6 +185,10 @@
 
     return null;
   }
+
+  // ============================================================
+  // AFFICHAGE DE SECOURS
+  // ============================================================
 
   function renderFallback(container, title, message) {
     if (!container) return;
@@ -164,6 +207,7 @@
         <h3 style="margin:0 0 10px;color:#713C45;">
           ${escapeHtml(title)}
         </h3>
+
         <p style="margin:0;color:#4b5563;font-size:14px;">
           ${escapeHtml(message)}
         </p>
@@ -172,11 +216,13 @@
   }
 
   // ============================================================
-  // ÉCRAN DE CONNEXION
+  // CONNEXION
   // ============================================================
 
   function renderLogin(container, errorMessage) {
     if (!container) return;
+
+    clearShell();
 
     container.innerHTML = `
       <section style="
@@ -196,6 +242,7 @@
           padding:28px;
           box-shadow:0 8px 30px rgba(0,0,0,.07);
         ">
+
           <div style="text-align:center;margin-bottom:25px;">
             <div style="
               width:58px;
@@ -225,6 +272,7 @@
           </div>
 
           <form id="um-login-form">
+
             <label style="
               display:block;
               margin-bottom:7px;
@@ -299,6 +347,7 @@
                 cursor:pointer;
               "
             >Se connecter</button>
+
           </form>
 
           <p style="
@@ -306,7 +355,10 @@
             color:#9ca3af;
             font-size:11px;
             margin:22px 0 0;
-          ">U-MEAL PRO — Suivi, Évaluation, Redevabilité et Apprentissage</p>
+          ">
+            U-MEAL PRO — Suivi, Évaluation, Redevabilité et Apprentissage
+          </p>
+
         </div>
       </section>
     `;
@@ -323,14 +375,16 @@
       const password =
         container.querySelector('#um-login-password')?.value || '';
 
-      const button = container.querySelector('#um-login-submit');
-      const errorBox = container.querySelector('#um-login-error');
+      const button =
+        container.querySelector('#um-login-submit');
 
-      if (!email || !password) return;
+      const errorBox =
+        container.querySelector('#um-login-error');
+
+      if (!email || !password || !button || !errorBox) return;
 
       button.disabled = true;
       button.textContent = 'Connexion en cours...';
-
       errorBox.style.display = 'none';
 
       try {
@@ -356,9 +410,7 @@
         const message =
           error?.message || 'Échec de la connexion.';
 
-        const currentContainer = resolveContainer();
-
-        renderLogin(currentContainer, message);
+        renderLogin(resolveContainer(), message);
 
       } finally {
         const currentButton =
@@ -373,17 +425,43 @@
   }
 
   // ============================================================
-  // ÉTAT D'ORGANISATION
+  // ORGANISATIONS
   // ============================================================
+
+  function getOrganizations() {
+    const um = getUM();
+
+    if (typeof um?.organizations === 'function') {
+      const result = um.organizations();
+
+      if (Array.isArray(result)) return result;
+    }
+
+    return Array.isArray(um?.state?.organizations)
+      ? um.state.organizations
+      : [];
+  }
+
+  function getActiveOrganization() {
+    const um = getUM();
+
+    if (typeof um?.organization === 'function') {
+      return um.organization();
+    }
+
+    return um?.state?.organization || null;
+  }
 
   function renderOrganizationState(container) {
     const um = getUM();
 
     if (!container || !um) return;
 
+    renderShell();
+
     const loading = um.state?.organizationLoading;
     const error = um.state?.organizationLoadError;
-    const organizations = um.organizations?.() || [];
+    const organizations = getOrganizations();
 
     if (loading) {
       renderFallback(
@@ -398,7 +476,7 @@
       renderFallback(
         container,
         'Chargement des organisations impossible',
-        error + ' Vérifiez vos appartenances et les permissions Supabase.'
+        `${error} Vérifiez vos appartenances et les permissions Supabase.`
       );
       return;
     }
@@ -414,13 +492,29 @@
 
     renderFallback(
       container,
-      'Aucune organisation active',
-      'Sélectionnez une organisation accessible, puis actualisez votre espace.'
+      'Sélectionnez votre organisation',
+      'Votre compte est connecté. Choisissez une organisation dans le sélecteur situé en haut de la page pour ouvrir votre espace de travail.'
     );
   }
 
+  async function ensureOrganizationContext() {
+    const um = getUM();
+
+    if (!um?.user()) return false;
+
+    if (getActiveOrganization()) return true;
+
+    if (um.state?.organizationLoading) return false;
+
+    if (typeof um.loadUserOrganizations === 'function') {
+      await um.loadUserOrganizations();
+    }
+
+    return Boolean(getActiveOrganization());
+  }
+
   // ============================================================
-  // RENDU DES PAGES
+  // NAVIGATION
   // ============================================================
 
   async function navigate(route, targetContainer) {
@@ -438,19 +532,10 @@
       return true;
     }
 
-    if (um.state?.organizationLoading) {
-      renderOrganizationState(container);
-      return true;
-    }
-
-    if (um.state?.organizationLoadError) {
-      renderOrganizationState(container);
-      return true;
-    }
-
     if (
-      typeof um.organization === 'function' &&
-      !um.organization()
+      um.state?.organizationLoading ||
+      um.state?.organizationLoadError ||
+      !getActiveOrganization()
     ) {
       renderOrganizationState(container);
       return true;
@@ -465,6 +550,8 @@
 
     if (!resolved) {
       state.lastError = 'Aucun module applicatif enregistré.';
+
+      renderShell();
 
       renderFallback(
         container,
@@ -481,7 +568,10 @@
     state.lastError = null;
 
     try {
-      const result = resolved.page.render(container);
+      const result =
+        typeof resolved.page === 'function'
+          ? resolved.page(container)
+          : resolved.page.render(container);
 
       if (result && typeof result.then === 'function') {
         await result;
@@ -491,6 +581,9 @@
 
       state.activeRoute = resolved.key;
       persistRoute(resolved.key);
+
+      // Le shell est rendu après confirmation du montage de la page.
+      renderShell();
 
       return true;
 
@@ -503,6 +596,7 @@
 
       state.lastError = message;
 
+      renderShell();
       notify(message, 'error');
 
       renderFallback(
@@ -520,29 +614,44 @@
     }
   }
 
+  // ============================================================
+  // APPLICATION AUTHENTIFIÉE
+  // ============================================================
+
   async function renderAuthenticatedApplication() {
-    const um = getUM();
-
-    if (!um?.user()) {
-      return renderLogin(resolveContainer());
+    if (state.authRenderPromise) {
+      return state.authRenderPromise;
     }
 
-    if (typeof um.loadUserOrganizations === 'function') {
-      await um.loadUserOrganizations();
+    state.authRenderPromise = (async () => {
+      const um = getUM();
+
+      if (!um?.user()) {
+        renderLogin(resolveContainer());
+        return false;
+      }
+
+      const container = resolveContainer();
+
+      if (!container) return false;
+
+      const hasOrganization = await ensureOrganizationContext();
+
+      if (!hasOrganization) {
+        renderOrganizationState(container);
+        return false;
+      }
+
+      const home = resolveHomeRoute();
+
+      return navigate(home || 'responsabilites', container);
+    })();
+
+    try {
+      return await state.authRenderPromise;
+    } finally {
+      state.authRenderPromise = null;
     }
-
-    const container = resolveContainer();
-
-    if (!container) return false;
-
-    if (!um.organization?.()) {
-      renderOrganizationState(container);
-      return false;
-    }
-
-    const home = resolveHomeRoute();
-
-    return navigate(home || 'responsabilites', container);
   }
 
   // ============================================================
@@ -550,103 +659,102 @@
   // ============================================================
 
   function bindEvents() {
-    if (window.__umAppBound330) return;
+    if (window.__umAppBound340) return;
 
-    window.__umAppBound330 = true;
+    window.__umAppBound340 = true;
 
-    window.addEventListener(
-      'um:authChanged',
-      event => {
-        const um = getUM();
+    window.addEventListener('um:authChanged', event => {
+      const um = getUM();
 
-        if (event.detail?.event === 'SIGNED_OUT' || !um?.user()) {
-          state.mountToken++;
-          renderLogin(resolveContainer());
-          return;
-        }
+      if (
+        event.detail?.event === 'SIGNED_OUT' ||
+        !um?.user()
+      ) {
+        state.mountToken++;
+        state.activeRoute = 'accueil';
+        renderLogin(resolveContainer());
+        return;
+      }
 
-        if (
-          event.detail?.event === 'SIGNED_IN' ||
-          event.detail?.event === 'USER_UPDATED'
-        ) {
-          renderAuthenticatedApplication().catch(error => {
-            notify(error.message, 'error');
-          });
+      if (
+        event.detail?.event === 'SIGNED_IN' ||
+        event.detail?.event === 'USER_UPDATED'
+      ) {
+        renderAuthenticatedApplication().catch(error => {
+          notify(error?.message || 'Erreur après authentification.', 'error');
+        });
+      }
+    });
+
+    window.addEventListener('um:organizationsLoaded', () => {
+      const um = getUM();
+
+      if (!um?.user()) return;
+
+      const container = resolveContainer();
+
+      if (!container) return;
+
+      renderShell();
+
+      if (getActiveOrganization()) {
+        navigate(state.activeRoute || 'accueil', container).catch(() => {});
+      } else {
+        renderOrganizationState(container);
+      }
+    });
+
+    window.addEventListener('um:organizationChanged', () => {
+      const um = getUM();
+
+      if (!um?.user()) return;
+
+      navigate(state.activeRoute || 'accueil').catch(() => {});
+    });
+
+    window.addEventListener('um:connectivityChanged', event => {
+      const um = getUM();
+      const online = Boolean(event?.detail?.online);
+
+      notify(
+        online
+          ? 'Connexion rétablie — synchronisation en cours.'
+          : 'Mode hors connexion activé — brouillons locaux conservés.',
+        online ? 'info' : 'warn'
+      );
+
+      renderShell();
+
+      if (online) {
+        const saveModule = um?.modules?.sauvegarde;
+
+        if (typeof saveModule?.flushQueue === 'function') {
+          saveModule.flushQueue().catch(() => {});
         }
       }
-    );
+    });
 
-    window.addEventListener(
-      'um:organizationsLoaded',
-      () => {
-        const um = getUM();
+    window.addEventListener('um:syncFlushed', event => {
+      const flushed = Number(event?.detail?.flushed || 0);
 
-        if (!um?.user()) return;
-
-        const container = resolveContainer();
-
-        if (!container) return;
-
-        if (um.organization?.()) {
-          navigate(state.activeRoute, container).catch(() => {});
-        } else {
-          renderOrganizationState(container);
-        }
-      }
-    );
-
-    window.addEventListener(
-      'um:organizationChanged',
-      () => {
-        const um = getUM();
-
-        if (!um?.user()) return;
-
-        navigate(state.activeRoute).catch(() => {});
-      }
-    );
-
-    window.addEventListener(
-      'um:connectivityChanged',
-      event => {
-        const um = getUM();
-        const online = Boolean(event?.detail?.online);
-
+      if (flushed > 0) {
         notify(
-          online
-            ? 'Connexion rétablie — synchronisation en cours.'
-            : 'Mode hors connexion activé — brouillons locaux conservés.',
-          online ? 'info' : 'warn'
+          `${flushed} opération(s) synchronisée(s) avec Supabase.`,
+          'success'
         );
-
-        if (online) {
-          const saveModule = um?.modules?.sauvegarde;
-
-          if (typeof saveModule?.flushQueue === 'function') {
-            saveModule.flushQueue().catch(() => {});
-          }
-        }
       }
-    );
 
-    window.addEventListener(
-      'um:syncFlushed',
-      event => {
-        const flushed = Number(event?.detail?.flushed || 0);
+      renderShell();
+    });
 
-        if (flushed > 0) {
-          notify(
-            `${flushed} opération(s) synchronisée(s) avec Supabase.`,
-            'success'
-          );
-        }
-      }
-    );
-
+    // Navigation des liens hors du shell.
+    // Les clics dans le shell sont déjà traités par ui.js.
     document.addEventListener('click', event => {
       const link = event.target?.closest?.('[data-um-route]');
 
       if (!link) return;
+
+      if (link.closest('#um-shell-root')) return;
 
       event.preventDefault();
 
@@ -676,6 +784,7 @@
     }
 
     state.initializing = true;
+    state.initialized = false;
 
     try {
       applyThemeTokens();
@@ -690,7 +799,7 @@
 
       if (!um) {
         throw new Error(
-          'Le noyau U-MEAL PRO est introuvable. Vérifiez le chargement de core.js.'
+          'Le noyau U-MEAL PRO est introuvable. Vérifiez core.js.'
         );
       }
 
@@ -700,16 +809,14 @@
 
       if (!container) {
         throw new Error(
-          `Conteneur "${state.containerId}" introuvable dans la page HTML.`
+          `Conteneur "${state.containerId}" introuvable dans index.html.`
         );
       }
 
-      // Initialisation du noyau et restauration de la session.
       if (typeof um.init === 'function') {
         await um.init(opts.supabaseClient || null);
       }
 
-      // Pas de session : afficher directement la connexion.
       if (!um.user()) {
         renderLogin(container);
 
@@ -723,13 +830,12 @@
         };
       }
 
-      // Attendre que les organisations soient chargées.
-      if (typeof um.loadUserOrganizations === 'function') {
-        await um.loadUserOrganizations();
-      }
+      // core.init() charge normalement déjà les organisations.
+      // On ne relance la récupération que si aucune organisation
+      // active n'est disponible.
+      const hasOrganization = await ensureOrganizationContext();
 
-      // Compte connecté, mais aucune organisation utilisable.
-      if (!um.organization?.()) {
+      if (!hasOrganization) {
         renderOrganizationState(container);
 
         state.initialized = true;
@@ -738,19 +844,22 @@
           version: APP_VERSION,
           initialized: true,
           authenticated: true,
-          organization: null
+          organization: null,
+          routes: getAvailableRoutes()
         };
       }
 
       const home = resolveHomeRoute();
 
+      // L'accueil est prioritaire au démarrage.
+      // opts.route permet toutefois de demander explicitement une page.
       const requestedRoute =
         clean(opts.route) ||
-        restoreRoute() ||
-        home;
+        home ||
+        restoreRoute();
 
       const rendered = await navigate(
-        requestedRoute || home,
+        requestedRoute || 'responsabilites',
         container
       );
 
@@ -767,6 +876,7 @@
         version: APP_VERSION,
         initialized: true,
         authenticated: true,
+        organization: getActiveOrganization()?.id || null,
         activeRoute: state.activeRoute,
         routes: getAvailableRoutes()
       };
@@ -776,6 +886,8 @@
         error?.message || 'Erreur d’initialisation.';
 
       const container = resolveContainer();
+
+      clearShell();
 
       renderFallback(
         container,
@@ -821,9 +933,11 @@
 
   window.UMApp = {
     version: APP_VERSION,
+    state,
     init,
     navigate,
-    getAvailableRoutes
+    getAvailableRoutes,
+    renderAuthenticatedApplication
   };
 
   registerApp();
