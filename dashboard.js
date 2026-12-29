@@ -1,21 +1,26 @@
 
 
-
 /* =========================================================
    U-MEAL PRO
    TABLEAU DE BORD PROFESSIONNEL MEAL
-   Version 1.3
-   Compatible avec core.js 7.1
-   Compatible avec pages.js 5.1
+   Version 1.4.0
 
-   CORRECTIONS :
-   - Filtrage correct des projets par leur propre ID
-   - Filtrage des données liées au projet sélectionné
-   - Actualisation des filtres sans recharger les données
-   - Comptages présentés comme des enregistrements
-   - Gestion plus claire des données indisponibles
-   - Conservation des raccourcis de navigation
-   - Conservation du tableau de bord sans emblème
+   Compatible avec core.js 7.3.x
+   Compatible avec pages.js 5.1+
+
+   CORRECTIONS V1.4.0 :
+   - Isolation stricte des données par organisation
+   - Normalisation des identifiants d'organisation
+   - Protection contre les changements d'organisation
+     pendant le chargement
+   - Protection du cache entre organisations
+   - Réinitialisation des filtres lors d'un changement
+     d'organisation
+   - Protection contre les chargements concurrents
+   - Validation des périodes de dates
+   - Prise en compte des indicateurs dans les zones
+   - Actualisation des graphiques sans rechargement
+   - Conservation des KPI, tableaux et raccourcis
    - Adaptation ordinateur et téléphone
    ========================================================= */
 
@@ -30,6 +35,8 @@
     );
   }
 
+  const VERSION = '1.4.0';
+
   const COLORS = {
     green: '#356B35',
     brown: '#79502F',
@@ -43,7 +50,7 @@
     orange: '#C18436'
   };
 
-  const STYLE_ID = 'umeal-dashboard-style-v1';
+  const STYLE_ID = 'umeal-dashboard-style-v140';
 
   let dashboardData = {
     projects: [],
@@ -54,6 +61,9 @@
 
   let dashboardLoadErrors = [];
 
+  let dashboardOrganizationId = null;
+  let dashboardOrganization = null;
+
   let activeFilters = {
     project: 'all',
     region: 'all',
@@ -62,6 +72,7 @@
   };
 
   let renderToken = 0;
+  let loadSequence = 0;
 
   /* =====================================================
      1. OUTILS GENERAUX
@@ -73,8 +84,10 @@
     Object.entries(attributes || {}).forEach(([key, value]) => {
       if (key === 'className') {
         node.className = value;
+
       } else if (key === 'textContent') {
         node.textContent = value;
+
       } else if (
         key.startsWith('on') &&
         typeof value === 'function'
@@ -83,6 +96,7 @@
           key.slice(2).toLowerCase(),
           value
         );
+
       } else if (
         value !== null &&
         value !== undefined
@@ -94,6 +108,7 @@
     (children || []).forEach(child => {
       if (child instanceof Node) {
         node.appendChild(child);
+
       } else if (
         child !== null &&
         child !== undefined
@@ -125,10 +140,69 @@
     );
   }
 
+  function normalizeId(value) {
+    if (
+      value === null ||
+      value === undefined ||
+      value === ''
+    ) {
+      return null;
+    }
+
+    return String(value).trim();
+  }
+
+  function sameId(a, b) {
+    const first = normalizeId(a);
+    const second = normalizeId(b);
+
+    return (
+      first !== null &&
+      second !== null &&
+      first === second
+    );
+  }
+
+  function getActiveOrganization() {
+    if (typeof UM.organization !== 'function') {
+      return null;
+    }
+
+    try {
+      return UM.organization() || null;
+
+    } catch (error) {
+      console.error(
+        'U-MEAL PRO : impossible de récupérer l’organisation active.',
+        error
+      );
+
+      return null;
+    }
+  }
+
+  function getActiveOrganizationId() {
+    const organization = getActiveOrganization();
+
+    return organization
+      ? normalizeId(organization.id)
+      : null;
+  }
+
+  function isSameActiveOrganization(organizationId) {
+    return sameId(
+      getActiveOrganizationId(),
+      organizationId
+    );
+  }
+
   function dateValue(row) {
     return (
       row.start_date ||
       row.startDate ||
+      row.activity_date ||
+      row.activityDate ||
+      row.date ||
       row.created_at ||
       row.createdAt ||
       ''
@@ -136,18 +210,26 @@
   }
 
   function rowOrganizationId(row) {
+    if (!row || typeof row !== 'object') {
+      return null;
+    }
+
     return (
-      row.organization_id ||
-      row.organizationId ||
-      row.orgId ||
+      row.organization_id ??
+      row.organizationId ??
+      row.orgId ??
       null
     );
   }
 
   function rowProjectId(row) {
+    if (!row || typeof row !== 'object') {
+      return null;
+    }
+
     return (
-      row.project_id ||
-      row.projectId ||
+      row.project_id ??
+      row.projectId ??
       null
     );
   }
@@ -163,8 +245,9 @@
   }
 
   function belongsToOrganization(row, organizationId) {
-    return (
-      rowOrganizationId(row) === organizationId
+    return sameId(
+      rowOrganizationId(row),
+      organizationId
     );
   }
 
@@ -195,16 +278,45 @@
     )].sort((a, b) => a.localeCompare(b, 'fr'));
   }
 
-  function normalizeLabel(value) {
-    return String(value || '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
+  function resetFilters() {
+    activeFilters = {
+      project: 'all',
+      region: 'all',
+      from: '',
+      to: ''
+    };
+  }
+
+  function clearDashboardCache() {
+    dashboardData = {
+      projects: [],
+      beneficiaries: [],
+      activities: [],
+      indicators: []
+    };
+
+    dashboardLoadErrors = [];
+
+    dashboardOrganizationId = null;
+    dashboardOrganization = null;
+
+    resetFilters();
+  }
+
+  function getDateFilterError() {
+    if (
+      activeFilters.from &&
+      activeFilters.to &&
+      activeFilters.from > activeFilters.to
+    ) {
+      return 'La date de début doit être antérieure ou égale à la date de fin.';
+    }
+
+    return '';
   }
 
   /* =====================================================
-     2. IDENTITE VISUELLE DU TABLEAU DE BORD
+     2. IDENTITE VISUELLE
      ===================================================== */
 
   function addStyles() {
@@ -281,6 +393,12 @@
         background: #FFFFFF;
         color: ${COLORS.text};
         font-size: 12px;
+      }
+
+      .um-dash-field select:focus,
+      .um-dash-field input:focus {
+        outline: 2px solid rgba(53,107,53,.18);
+        border-color: ${COLORS.green};
       }
 
       .um-dash-reset {
@@ -482,6 +600,12 @@
         margin: 6px 0 0;
       }
 
+      .um-dash-notice-error {
+        background: #FFF1F0;
+        border-color: #E7B7B3;
+        color: #913D35;
+      }
+
       .um-dash-coverage {
         display: flex;
         flex-wrap: wrap;
@@ -550,14 +674,24 @@
   }
 
   /* =====================================================
-     3. CHARGEMENT DES DONNEES
+     3. CHARGEMENT SECURISE DES DONNEES
      ===================================================== */
 
   async function loadStore(store, organizationId) {
     try {
       const rows = await UM.all(store);
 
-      return (rows || []).filter(row =>
+      if (!Array.isArray(rows)) {
+        return [];
+      }
+
+      /*
+       * Isolation stricte :
+       * aucune ligne sans identifiant d'organisation
+       * correspondant n'est intégrée au tableau de bord.
+       */
+
+      return rows.filter(row =>
         belongsToOrganization(row, organizationId)
       );
 
@@ -572,18 +706,36 @@
   }
 
   async function loadDashboardData() {
-    const organization =
-      typeof UM.organization === 'function'
-        ? UM.organization()
-        : null;
+    const organization = getActiveOrganization();
 
-    if (!organization || !organization.id) {
+    const organizationId = organization
+      ? normalizeId(organization.id)
+      : null;
+
+    if (!organizationId) {
+      clearDashboardCache();
+
       throw new Error(
         'Aucune organisation active. Sélectionnez une organisation.'
       );
     }
 
-    const organizationId = organization.id;
+    /*
+     * Si l'organisation change, les anciennes données
+     * et les anciens filtres sont immédiatement invalidés.
+     */
+
+    if (
+      dashboardOrganizationId &&
+      !sameId(
+        dashboardOrganizationId,
+        organizationId
+      )
+    ) {
+      clearDashboardCache();
+    }
+
+    const currentLoad = ++loadSequence;
 
     const stores = [
       'projects',
@@ -597,6 +749,28 @@
         loadStore(store, organizationId)
       )
     );
+
+    /*
+     * Une autre demande de chargement a pu commencer
+     * pendant l'attente.
+     */
+
+    if (currentLoad !== loadSequence) {
+      return null;
+    }
+
+    /*
+     * Vérification de l'organisation active après
+     * la fin de toutes les lectures.
+     */
+
+    if (!isSameActiveOrganization(organizationId)) {
+      clearDashboardCache();
+
+      throw new Error(
+        'L’organisation active a changé pendant le chargement. Veuillez actualiser le tableau de bord.'
+      );
+    }
 
     dashboardLoadErrors = [];
 
@@ -612,6 +786,9 @@
       activities: results[2] || [],
       indicators: results[3] || []
     };
+
+    dashboardOrganizationId = organizationId;
+    dashboardOrganization = organization;
 
     return organization;
   }
@@ -642,7 +819,10 @@
         activeFilters.from + 'T00:00:00'
       );
 
-      if (date < start) {
+      if (
+        Number.isNaN(start.getTime()) ||
+        date < start
+      ) {
         return false;
       }
     }
@@ -652,7 +832,10 @@
         activeFilters.to + 'T23:59:59.999'
       );
 
-      if (date > end) {
+      if (
+        Number.isNaN(end.getTime()) ||
+        date > end
+      ) {
         return false;
       }
     }
@@ -663,7 +846,8 @@
   function matchesCommonFilters(row) {
     if (
       activeFilters.region !== 'all' &&
-      String(rowRegion(row)) !== String(activeFilters.region)
+      String(rowRegion(row)).trim() !==
+        String(activeFilters.region).trim()
     ) {
       return false;
     }
@@ -680,21 +864,25 @@
       return true;
     }
 
-    return String(rowProjectId(row)) ===
-      String(activeFilters.project);
+    return sameId(
+      rowProjectId(row),
+      activeFilters.project
+    );
   }
 
   function filteredData() {
     /*
-     * CORRECTION IMPORTANTE :
-     * Pour les projets, on compare leur propre ID.
-     * Pour les autres tables, on compare project_id.
+     * Les projets sont filtrés par leur propre ID.
+     * Les autres tables utilisent leur project_id.
      */
 
     const projects = dashboardData.projects.filter(project => {
       if (
         activeFilters.project !== 'all' &&
-        String(project.id) !== String(activeFilters.project)
+        !sameId(
+          project.id,
+          activeFilters.project
+        )
       ) {
         return false;
       }
@@ -764,11 +952,13 @@
           { className: 'um-dash-kpi-label' },
           [symbol + ' ' + label]
         ),
+
         element(
           'strong',
           { className: 'um-dash-kpi-value' },
           [number(value)]
         ),
+
         element(
           'div',
           { className: 'um-dash-kpi-note' },
@@ -810,6 +1000,7 @@
 
     const width = 600;
     const rowHeight = 43;
+
     const height = Math.max(
       100,
       visibleItems.length * rowHeight + 15
@@ -831,6 +1022,7 @@
     );
 
     svg.setAttribute('role', 'img');
+
     svg.setAttribute(
       'aria-label',
       'Graphique en barres'
@@ -881,6 +1073,7 @@
       value.setAttribute('font-size', '12');
       value.setAttribute('font-weight', '700');
       value.setAttribute('fill', COLORS.text);
+
       value.textContent = number(item.value);
 
       svg.append(label, bar, value);
@@ -928,6 +1121,7 @@
 
     svg.setAttribute('viewBox', '0 0 220 180');
     svg.setAttribute('role', 'img');
+
     svg.setAttribute(
       'aria-label',
       'Graphique circulaire'
@@ -988,6 +1182,7 @@
     center.setAttribute('font-size', '21');
     center.setAttribute('font-weight', '800');
     center.setAttribute('fill', COLORS.green);
+
     center.textContent = number(total);
 
     svg.appendChild(center);
@@ -1012,6 +1207,7 @@
                   palette[index % palette.length]
               }
             ),
+
             text(item.label) +
               ' : ' +
               number(item.value)
@@ -1062,6 +1258,7 @@
           select
         ]
       ),
+
       input: select
     };
   }
@@ -1072,6 +1269,7 @@
         value: 'all',
         label: 'Tous les projets'
       },
+
       ...dashboardData.projects.map(project => ({
         value: project.id,
         label: text(
@@ -1081,10 +1279,16 @@
       }))
     ];
 
+    /*
+     * Les indicateurs sont également pris en compte
+     * dans les zones géographiques disponibles.
+     */
+
     const regions = uniqueValues([
       ...dashboardData.beneficiaries.map(rowRegion),
       ...dashboardData.activities.map(rowRegion),
-      ...dashboardData.projects.map(rowRegion)
+      ...dashboardData.projects.map(rowRegion),
+      ...dashboardData.indicators.map(rowRegion)
     ]);
 
     const regionOptions = [
@@ -1092,6 +1296,7 @@
         value: 'all',
         label: 'Toutes les zones'
       },
+
       ...regions.map(region => ({
         value: region,
         label: region
@@ -1156,13 +1361,7 @@
         type: 'button',
         className: 'um-dash-reset',
         onclick: () => {
-          activeFilters = {
-            project: 'all',
-            region: 'all',
-            from: '',
-            to: ''
-          };
-
+          resetFilters();
           refresh();
         }
       },
@@ -1262,7 +1461,8 @@
     const locations = uniqueValues([
       ...data.projects.map(rowRegion),
       ...data.beneficiaries.map(rowRegion),
-      ...data.activities.map(rowRegion)
+      ...data.activities.map(rowRegion),
+      ...data.indicators.map(rowRegion)
     ]);
 
     if (!locations.length) {
@@ -1317,6 +1517,7 @@
           {
             type: 'button',
             className: 'um-dash-shortcut',
+
             onclick: () => {
               if (
                 UM.pages &&
@@ -1378,6 +1579,7 @@
                 {},
                 ['Tableau de bord MEAL']
               ),
+
               element(
                 'p',
                 {},
@@ -1406,27 +1608,104 @@
     try {
       let organization;
 
-      if (useCache) {
-        organization =
-          typeof UM.organization === 'function'
-            ? UM.organization()
-            : null;
+      const currentOrganization = getActiveOrganization();
 
-        if (!organization || !organization.id) {
-          throw new Error(
-            'Aucune organisation active.'
-          );
-        }
+      const currentOrganizationId = currentOrganization
+        ? normalizeId(currentOrganization.id)
+        : null;
+
+      if (!currentOrganizationId) {
+        clearDashboardCache();
+
+        throw new Error(
+          'Aucune organisation active. Sélectionnez une organisation.'
+        );
+      }
+
+      /*
+       * Le cache ne peut être utilisé que s'il correspond
+       * exactement à l'organisation actuellement active.
+       */
+
+      const cacheIsValid = (
+        useCache &&
+        sameId(
+          dashboardOrganizationId,
+          currentOrganizationId
+        ) &&
+        dashboardOrganization !== null
+      );
+
+      if (cacheIsValid) {
+        organization = currentOrganization;
 
       } else {
+        /*
+         * En cas de changement d'organisation,
+         * invalidation immédiate des anciennes données.
+         */
+
+        if (
+          dashboardOrganizationId &&
+          !sameId(
+            dashboardOrganizationId,
+            currentOrganizationId
+          )
+        ) {
+          clearDashboardCache();
+        }
+
         organization = await loadDashboardData();
+
+        if (!organization) {
+          return;
+        }
       }
+
+      /*
+       * Protection contre un changement d'organisation
+       * intervenu pendant le chargement.
+       */
 
       if (
         currentToken !== renderToken ||
         !root.isConnected
       ) {
         return;
+      }
+
+      if (
+        !isSameActiveOrganization(
+          currentOrganizationId
+        ) ||
+        !sameId(
+          dashboardOrganizationId,
+          currentOrganizationId
+        )
+      ) {
+        clearDashboardCache();
+
+        throw new Error(
+          'L’organisation active a changé. Veuillez actualiser le tableau de bord.'
+        );
+      }
+
+      /*
+       * Vérification des filtres après le chargement.
+       * Un ancien filtre de projet ne doit pas être conservé
+       * s'il ne correspond plus à l'organisation active.
+       */
+
+      if (
+        activeFilters.project !== 'all' &&
+        !dashboardData.projects.some(project =>
+          sameId(
+            project.id,
+            activeFilters.project
+          )
+        )
+      ) {
+        activeFilters.project = 'all';
       }
 
       const data = filteredData();
@@ -1447,6 +1726,7 @@
                   {},
                   ['Tableau de bord MEAL']
                 ),
+
                 element(
                   'p',
                   {},
@@ -1489,10 +1769,26 @@
 
       /*
        * Les filtres réutilisent les données déjà chargées.
-       * Ils ne relancent donc pas les quatre lectures UM.all().
+       * Ils ne relancent pas les lectures UM.all().
        */
 
       const refresh = () => {
+        /*
+         * Contrôle supplémentaire avant réutilisation
+         * du cache.
+         */
+
+        if (
+          !isSameActiveOrganization(
+            dashboardOrganizationId
+          )
+        ) {
+          clearDashboardCache();
+
+          renderDashboard(container, false);
+          return;
+        }
+
         renderDashboard(container, true);
       };
 
@@ -1500,7 +1796,34 @@
         renderFilters(refresh)
       );
 
-      const filtered = filteredData();
+      const dateError = getDateFilterError();
+
+      if (dateError) {
+        const dateNotice = element(
+          'div',
+          {
+            className:
+              'um-dash-notice um-dash-notice-error'
+          },
+          [dateError]
+        );
+
+        root.appendChild(dateNotice);
+      }
+
+      /*
+       * En cas de période incorrecte, aucune donnée
+       * n'est affichée avec un filtre incohérent.
+       */
+
+      const filtered = dateError
+        ? {
+            projects: [],
+            beneficiaries: [],
+            activities: [],
+            indicators: []
+          }
+        : filteredData();
 
       /* KPI */
 
@@ -1516,6 +1839,7 @@
               COLORS.green,
               '▰'
             ),
+
             makeKpi(
               'Bénéficiaires',
               filtered.beneficiaries.length,
@@ -1523,6 +1847,7 @@
               COLORS.brown,
               '♙'
             ),
+
             makeKpi(
               'Activités',
               filtered.activities.length,
@@ -1530,6 +1855,7 @@
               COLORS.burgundy,
               '▦'
             ),
+
             makeKpi(
               'Indicateurs',
               filtered.indicators.length,
@@ -1597,6 +1923,7 @@
               'Projets de l’organisation',
               makeTable(
                 ['Projet', 'Code', 'Statut'],
+
                 filtered.projects.slice(0, 8).map(project => [
                   text(project.name),
                   text(project.code),
@@ -1614,8 +1941,13 @@
         ...filtered.activities
       ]
         .sort((a, b) => {
-          const dateA = new Date(dateValue(a) || 0).getTime();
-          const dateB = new Date(dateValue(b) || 0).getTime();
+          const dateA = new Date(
+            dateValue(a) || 0
+          ).getTime();
+
+          const dateB = new Date(
+            dateValue(b) || 0
+          ).getTime();
 
           return dateB - dateA;
         })
@@ -1624,8 +1956,10 @@
       root.appendChild(
         panel(
           'Activités récentes',
+
           makeTable(
             ['Activité', 'Zone', 'Date', 'Statut'],
+
             recentActivities.map(activity => [
               text(activity.title),
               text(rowRegion(activity)),
@@ -1648,6 +1982,7 @@
               {},
               ['Accès rapide aux modules']
             ),
+
             makeShortcuts()
           ]
         )
@@ -1672,7 +2007,10 @@
         error
       );
 
-      if (currentToken !== renderToken) {
+      if (
+        currentToken !== renderToken ||
+        !root.isConnected
+      ) {
         return;
       }
 
@@ -1686,6 +2024,7 @@
               {},
               ['Tableau de bord indisponible']
             ),
+
             element(
               'p',
               {},
@@ -1696,11 +2035,13 @@
                 )
               ]
             ),
+
             element(
               'button',
               {
                 type: 'button',
                 className: 'um-dash-reset',
+
                 onclick: () => {
                   renderDashboard(container, false);
                 }
@@ -1726,7 +2067,9 @@
   };
 
   console.info(
-    'U-MEAL PRO : tableau de bord MEAL version 1.3 chargé.'
+    'U-MEAL PRO : tableau de bord MEAL version ' +
+    VERSION +
+    ' chargé.'
   );
 
 })();
