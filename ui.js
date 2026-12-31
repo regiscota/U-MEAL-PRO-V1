@@ -1,26 +1,26 @@
 
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * SHELL UI, NAVIGATION, SELECTEUR D'ORGANISATION & INDICATEURS
  * Fichier : ui.js
- * VERSION : 2.2.2
- * Compatible : core.js v7.3.7+ / app.js v3.4.1+
+ * VERSION : 2.2.3
+ * Compatible : core.js v7.3.8+ / app.js v3.4.1+
  *
- * CORRECTIONS V2.2.2 :
- * - Sélecteur d'organisation renforcé
- * - Vérification effective du changement d'organisation
- * - Protection contre les doubles synchronisations
- * - Gestion des résultats et erreurs de synchronisation
- * - Navigation et actualisation renforcées
- * - Accessibilité et affichage mobile améliorés
- * - Préservation de l'identité visuelle U-MEAL PRO
+ * CORRECTIONS V2.2.3 :
+ * - Ajout du bouton Se déconnecter
+ * - Déconnexion sécurisée via UM.logout()
+ * - Protection contre les doubles déconnexions
+ * - Effacement du shell après déconnexion
+ * - Masquage du shell sans session utilisateur
+ * - Conservation des fonctions de la version 2.2.2
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const UI_VERSION = '2.2.2';
+  const UI_VERSION = '2.2.3';
 
   const ROUTE_LABELS = {
     accueil: 'Accueil',
@@ -58,6 +58,7 @@
 
   let organizationChangeRunning = false;
   let syncRunning = false;
+  let logoutRunning = false;
 
   function getUM() {
     return window.UM || null;
@@ -197,11 +198,7 @@
   function getPageTitle(route) {
     const page = getUM()?.pages?.[route];
 
-    return (
-      ROUTE_LABELS[route] ||
-      page?.title ||
-      route
-    );
+    return ROUTE_LABELS[route] || page?.title || route;
   }
 
   function isPageAvailable(route) {
@@ -399,6 +396,10 @@
 
         .um-btn.sec{
           background:var(--b);
+        }
+
+        .um-btn.logout{
+          background:var(--r);
         }
 
         .um-btn:hover:not(:disabled){
@@ -743,6 +744,63 @@
   }
 
   // ============================================================
+  // DÉCONNEXION
+  // ============================================================
+
+  async function handleLogout(button) {
+    const um = getUM();
+
+    if (logoutRunning) return;
+
+    if (typeof um?.logout !== 'function') {
+      notify(
+        'La fonction de déconnexion UM.logout() est indisponible.',
+        'error'
+      );
+      return;
+    }
+
+    const confirmed = typeof um.confirm === 'function'
+      ? await Promise.resolve(
+          um.confirm('Voulez-vous vraiment vous déconnecter ?')
+        )
+      : window.confirm('Voulez-vous vraiment vous déconnecter ?');
+
+    if (!confirmed) return;
+
+    logoutRunning = true;
+
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Déconnexion…';
+      button.setAttribute('aria-busy', 'true');
+    }
+
+    try {
+      await Promise.resolve(um.logout());
+
+      /*
+       * Le noyau émet normalement um:authChanged
+       * avec SIGNED_OUT. L'application affiche alors
+       * son écran de connexion.
+       */
+      clearShell();
+
+    } catch (error) {
+      console.error('[U-MEAL PRO] Déconnexion :', error);
+
+      notify(
+        error?.message || 'La déconnexion a échoué.',
+        'error'
+      );
+
+    } finally {
+      logoutRunning = false;
+      refreshShell();
+    }
+  }
+
+  // ============================================================
   // ÉVÉNEMENTS DU SHELL
   // ============================================================
 
@@ -764,6 +822,16 @@
     });
 
     shellContainer.addEventListener('click', event => {
+      const logoutButton = event.target?.closest?.(
+        '[data-um-logout]'
+      );
+
+      if (logoutButton) {
+        event.preventDefault();
+        handleLogout(logoutButton);
+        return;
+      }
+
       const syncButton = event.target?.closest?.(
         '[data-um-sync-now]'
       );
@@ -806,9 +874,19 @@
       return;
     }
 
+    const currentUser = getCurrentUser();
+
+    /*
+     * Ne jamais afficher le shell authentifié
+     * lorsque la session utilisateur est absente.
+     */
+    if (!currentUser) {
+      clearShell();
+      return;
+    }
+
     const orgs = getOrganizations();
     const activeOrg = getActiveOrganization();
-    const currentUser = getCurrentUser();
     const pages = getAvailablePages();
     const badge = getSyncBadge();
 
@@ -881,6 +959,16 @@
               ${syncDisabled ? 'disabled' : ''}
             >
               ${syncRunning ? 'Synchronisation…' : 'Synchroniser'}
+            </button>
+
+            <button
+              type="button"
+              class="um-btn logout"
+              data-um-logout
+              ${logoutRunning ? 'disabled' : ''}
+              aria-label="Se déconnecter de U-MEAL PRO"
+            >
+              ${logoutRunning ? 'Déconnexion…' : 'Se déconnecter'}
             </button>
 
           </div>
@@ -956,9 +1044,9 @@
 
   if (
     typeof window !== 'undefined' &&
-    !window.__umUiBound222
+    !window.__umUiBound223
   ) {
-    window.__umUiBound222 = true;
+    window.__umUiBound223 = true;
 
     [
       'um:organizationChanged',
@@ -988,7 +1076,8 @@
     navigateTo,
     getAvailablePages,
     getOrganizations,
-    getActiveOrganization
+    getActiveOrganization,
+    handleLogout
   };
 
   if (um) {
@@ -1003,4 +1092,3 @@
   );
 
 })();
-
