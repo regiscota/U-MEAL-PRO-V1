@@ -1,26 +1,25 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.3
+ * VERSION : 3.4.4
  * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
  *
- * CORRECTIONS V3.4.3 :
- * - Affichage du logo officiel AP2MD-DOUKÉ sur l'écran de connexion.
- * - Utilisation de l'image existante ./ap2md-logo.png.
- * - Fallback visuel si le logo est momentanément indisponible.
- * - Conservation de la restauration de la dernière route.
- * - Conservation de l'authentification et de la déconnexion.
- * - Conservation de toutes les fonctionnalités v3.4.2.
+ * CORRECTIONS V3.4.4 :
+ * - Intégration de l'icône officielle U-MEAL PRO sur l'écran de connexion.
+ * - Chargement de umeal-pro-logo.webp depuis le dossier racine.
+ * - Affichage de secours si l'image est indisponible.
+ * - Conservation de toutes les fonctionnalités de la version 3.4.2.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.3';
+  const APP_VERSION = '3.4.4';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound343';
+  const EVENT_BIND_KEY = '__umAppBound344';
 
   const state = {
     initialized: false,
@@ -274,44 +273,36 @@
 
           <div style="text-align:center;margin-bottom:25px;">
 
-            <div style="
-              width:110px;
-              height:110px;
-              margin:0 auto 16px;
-              display:flex;
-              align-items:center;
-              justify-content:center;
-              background:#ffffff;
-              border-radius:14px;
-              overflow:hidden;
-            ">
-              <img
-                id="um-login-logo"
-                src="./ap2md-logo.png"
-                alt="Logo officiel de l'ONG AP2MD-DOUKÉ"
-                style="
-                  display:block;
-                  width:100%;
-                  height:100%;
-                  object-fit:contain;
-                "
-              >
-              <span
-                id="um-login-logo-fallback"
-                style="
-                  display:none;
-                  width:58px;
-                  height:58px;
-                  border-radius:14px;
-                  background:#356B35;
-                  color:#ffffff;
-                  align-items:center;
-                  justify-content:center;
-                  font-size:25px;
-                  font-weight:800;
-                "
-              >U</span>
-            </div>
+            <img
+              id="um-login-logo"
+              src="./umeal-pro-logo.webp"
+              alt="Icône officielle U-MEAL PRO"
+              style="
+                display:block;
+                width:140px;
+                height:140px;
+                max-width:100%;
+                margin:0 auto 16px;
+                object-fit:contain;
+              "
+            >
+
+            <div
+              id="um-login-logo-fallback"
+              style="
+                display:none;
+                width:70px;
+                height:70px;
+                margin:0 auto 16px;
+                border-radius:14px;
+                background:#356B35;
+                color:white;
+                align-items:center;
+                justify-content:center;
+                font-size:30px;
+                font-weight:800;
+              "
+            >U</div>
 
             <h2 style="
               color:#356B35;
@@ -418,22 +409,22 @@
       </section>
     `;
 
-    // Gestion du logo et de son affichage de secours.
-    const loginLogo = container.querySelector('#um-login-logo');
+    // Gestion du logo.
+    const logo = container.querySelector('#um-login-logo');
     const logoFallback = container.querySelector(
       '#um-login-logo-fallback'
     );
 
-    if (loginLogo) {
-      loginLogo.addEventListener('error', function () {
-        loginLogo.style.display = 'none';
+    if (logo) {
+      logo.addEventListener('error', () => {
+        logo.style.display = 'none';
 
         if (logoFallback) {
           logoFallback.style.display = 'flex';
         }
 
         console.error(
-          '[U-MEAL PRO] Logo introuvable : ./ap2md-logo.png'
+          '[U-MEAL PRO] Impossible de charger ./umeal-pro-logo.webp'
         );
       });
     }
@@ -1088,4 +1079,3 @@
   );
 
 })();
-
