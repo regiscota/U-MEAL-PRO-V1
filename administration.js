@@ -2,7 +2,7 @@
 /* =========================================================
    U-MEAL PRO V1
    MODULE D'ADMINISTRATION GENERALE
-   VERSION 1.4.4
+   VERSION 1.4.5
 
    Compatible :
    - core.js 7.3.5+
@@ -19,6 +19,12 @@
    - Gestion sécurisée de l'affichage des identifiants
    - Conservation des fonctionnalités existantes
 
+   Corrections 1.4.5 :
+   - Fusion du profil UM.state.profile et de UM.user()
+   - Récupération fiable du rôle global super_admin
+   - Récupération des appartenances depuis les organisations accessibles
+   - Normalisation de l'affichage du statut des organisations
+
    IMPORTANT :
    - Ne modifie jamais UM.pages.importation
    - Ne modifie jamais UM.importEngine
@@ -34,7 +40,7 @@
     return;
   }
 
-  const VERSION = '1.4.4';
+  const VERSION = '1.4.5';
   const EDGE_FUNCTION = 'super-api';
 
   UM.pages = UM.pages || {};
@@ -66,9 +72,36 @@
 
   function getUser() {
     try {
-      return typeof UM.user === 'function'
+      const state = UM.state || {};
+
+      const sessionUser = typeof UM.user === 'function'
         ? UM.user()
-        : null;
+        : {};
+
+      const profile = state.profile || {};
+
+      return {
+        ...(sessionUser || {}),
+        ...profile,
+
+        id:
+          profile.id ||
+          (sessionUser && sessionUser.id) ||
+          null,
+
+        full_name:
+          profile.full_name ||
+          profile.name ||
+          (sessionUser && sessionUser.full_name) ||
+          (sessionUser && sessionUser.name) ||
+          '',
+
+        global_role:
+          profile.global_role ||
+          (sessionUser && sessionUser.global_role) ||
+          'user'
+      };
+
     } catch (_) {
       return null;
     }
@@ -91,29 +124,82 @@
         : [];
 
       return Array.isArray(result) ? result : [];
+
     } catch (_) {
       return [];
     }
   }
 
   function getMemberships() {
-    return UM.state && Array.isArray(UM.state.memberships)
-      ? UM.state.memberships
-      : [];
+    const state = UM.state || {};
+
+    if (
+      Array.isArray(state.memberships) &&
+      state.memberships.length > 0
+    ) {
+      return state.memberships;
+    }
+
+    // Repli sur les appartenances déjà exposées par les organisations
+    // accessibles, sans requête supplémentaire.
+    return getOrganizations()
+      .filter(org =>
+        org && (
+          org.membership_role ||
+          org.organization_role ||
+          org.role
+        )
+      )
+      .map(org => ({
+        organization_id:
+          org.id ||
+          org.organization_id ||
+          null,
+
+        role:
+          org.membership_role ||
+          org.organization_role ||
+          org.role,
+
+        active: org.active !== false
+      }));
   }
 
   function isSuperAdmin() {
+    const user = getUser();
+
+    if (
+      user &&
+      String(user.global_role || '').toLowerCase() === 'super_admin'
+    ) {
+      return true;
+    }
+
     try {
       return typeof UM.isSuper === 'function' &&
         UM.isSuper() === true;
+
     } catch (_) {
       return false;
     }
   }
 
+  function getOrganizationStatus(org) {
+    if (!org) return 'Non renseigné';
+
+    if (org.status) return String(org.status);
+
+    if (org.active === true) return 'Actif';
+
+    if (org.active === false) return 'Inactif';
+
+    return 'Non renseigné';
+  }
+
   function getSupabaseClient() {
     if (typeof UM.getSupabase === 'function') {
       const client = UM.getSupabase();
+
       if (client) return client;
     }
 
@@ -248,6 +334,7 @@
               body.message ||
               body.msg ||
               message;
+
           } else if (
             typeof body === 'string' &&
             body.trim()
@@ -259,10 +346,12 @@
             message =
               'HTTP ' + response.status + ' : ' + message;
           }
+
         } else if (context.status) {
           message =
             'HTTP ' + context.status + ' : ' + message;
         }
+
       } catch (parseError) {
         console.warn(
           '[U-MEAL PRO] Impossible de lire la réponse Edge Function.',
@@ -769,6 +858,7 @@
       profiles:Array.isArray(profilesResult.data)
         ? profilesResult.data
         : [],
+
       memberships:Array.isArray(membershipsResult.data)
         ? membershipsResult.data
         : []
@@ -778,6 +868,7 @@
   function buildUserRows(data) {
     return data.profiles.map(profile => ({
       ...profile,
+
       memberships:data.memberships.filter(item =>
         String(item.user_id) === String(profile.id)
       )
@@ -933,6 +1024,7 @@
           : 'Compte créé. Aucun mot de passe temporaire retourné.',
         'success'
       );
+
       return;
     }
 
@@ -992,6 +1084,7 @@
     `;
 
     modal.querySelector('#adm-created-email').value = email;
+
     modal.querySelector('#adm-created-password').value = password;
 
     document.body.appendChild(modal);
@@ -1017,7 +1110,9 @@
             typeof navigator.clipboard.writeText === 'function'
           ) {
             await navigator.clipboard.writeText(password);
+
             button.textContent = 'Copié !';
+
           } else {
             throw new Error('Presse-papiers indisponible.');
           }
@@ -1329,6 +1424,7 @@
     setSuccessMessage('Statut du compte mis à jour.');
 
     await refreshCurrentPage();
+
     displayPendingMessage();
   }
 
@@ -1372,6 +1468,7 @@
     setSuccessMessage('Compte supprimé.');
 
     await refreshCurrentPage();
+
     displayPendingMessage();
   }
 
@@ -1495,6 +1592,7 @@
     setSuccessMessage('Appartenance supprimée.');
 
     await refreshCurrentPage();
+
     displayPendingMessage();
   }
 
@@ -2012,6 +2110,7 @@
         .addEventListener('click', async () => {
           try {
             await refreshCurrentPage();
+
           } catch (error) {
             notify(
               error.message || 'Actualisation impossible.',
@@ -2085,6 +2184,7 @@
     if (!container) return;
 
     currentContainer = container;
+
     ++renderSequence;
 
     const user = getUser();
@@ -2198,7 +2298,7 @@
 
               <p>
                 <strong>Statut :</strong>
-                ${escapeHTML(organization.status || 'Non renseigné')}
+                ${escapeHTML(getOrganizationStatus(organization))}
               </p>
             `
             : `
@@ -2245,7 +2345,7 @@
 
                         <td>
                           ${escapeHTML(
-                            org.status || 'Non renseigné'
+                            getOrganizationStatus(org)
                           )}
                         </td>
                       </tr>
