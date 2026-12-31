@@ -1,25 +1,24 @@
 
-
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.4
+ * VERSION : 3.4.5
  * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
  *
- * CORRECTIONS V3.4.4 :
- * - Intégration de l'icône officielle U-MEAL PRO sur l'écran de connexion.
- * - Chargement de umeal-pro-logo.webp depuis le dossier racine.
+ * CORRECTIONS V3.4.5 :
+ * - Intégration de l'icône officielle icon-pnd.192.png.
+ * - Affichage du logo sur l'écran de connexion.
  * - Affichage de secours si l'image est indisponible.
- * - Conservation de toutes les fonctionnalités de la version 3.4.2.
+ * - Conservation des fonctionnalités de la version 3.4.2.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.4';
+  const APP_VERSION = '3.4.5';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound344';
+  const EVENT_BIND_KEY = '__umAppBound345';
 
   const state = {
     initialized: false,
@@ -275,8 +274,8 @@
 
             <img
               id="um-login-logo"
-              src="./umeal-pro-logo.webp"
-              alt="Icône officielle U-MEAL PRO"
+              src="./icon-pnd.192.png"
+              alt="Logo officiel U-MEAL PRO"
               style="
                 display:block;
                 width:140px;
@@ -409,7 +408,7 @@
       </section>
     `;
 
-    // Gestion du logo.
+    // Gestion du logo et de son affichage de secours.
     const logo = container.querySelector('#um-login-logo');
     const logoFallback = container.querySelector(
       '#um-login-logo-fallback'
@@ -424,7 +423,7 @@
         }
 
         console.error(
-          '[U-MEAL PRO] Impossible de charger ./umeal-pro-logo.webp'
+          '[U-MEAL PRO] Logo introuvable : ./icon-pnd.192.png'
         );
       });
     }
@@ -1079,3 +1078,5 @@
   );
 
 })();
+
+
