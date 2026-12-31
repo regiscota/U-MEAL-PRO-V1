@@ -1,18 +1,29 @@
 
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.0
- * Compatible : core.js v7.3.6+ / ui.js v2.2.1
+ * VERSION : 3.4.1
+ * Compatible : core.js v7.3.7+ / ui.js v2.2.1+
+ *
+ * CORRECTIONS V3.4.1 :
+ * - Attente effective du chargement des organisations.
+ * - Protection contre les rendus déclenchés en double.
+ * - Vérification du contexte utilisateur et organisation après montage.
+ * - Restauration de la dernière route valide.
+ * - Synchronisation hors ligne avec l'organisation active.
+ * - Écouteurs compatibles avec cette version.
+ * - Conservation des fonctionnalités existantes.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.0';
+  const APP_VERSION = '3.4.1';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
+  const EVENT_BIND_KEY = '__umAppBound341';
 
   const state = {
     initialized: false,
@@ -184,6 +195,27 @@
     }
 
     return null;
+  }
+
+  function resolveInitialRoute(options) {
+    const opts = options || {};
+    const routes = getAvailableRoutes();
+
+    if (opts.route) {
+      const requested = clean(opts.route);
+
+      if (routes.includes(requested)) {
+        return requested;
+      }
+    }
+
+    const stored = restoreRoute();
+
+    if (stored && routes.includes(stored)) {
+      return stored;
+    }
+
+    return resolveHomeRoute() || 'responsabilites';
   }
 
   // ============================================================
@@ -502,15 +534,39 @@
 
     if (!um?.user()) return false;
 
-    if (getActiveOrganization()) return true;
-
-    if (um.state?.organizationLoading) return false;
-
-    if (typeof um.loadUserOrganizations === 'function') {
-      await um.loadUserOrganizations();
+    if (
+      um.state?.organizationReady === true &&
+      um.state?.organizationLoadError
+    ) {
+      return false;
     }
 
-    return Boolean(getActiveOrganization());
+    if (getActiveOrganization()) return true;
+
+    // Si le chargement est déjà en cours, attendre
+    // sa promesse plutôt que de retourner immédiatement.
+    if (um.state?.organizationLoading) {
+      const pending = um.state?._organizationLoadPromise;
+
+      if (pending && typeof pending.then === 'function') {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+    } else if (
+      typeof um.loadUserOrganizations === 'function'
+    ) {
+      try {
+        await um.loadUserOrganizations();
+      } catch (_) {}
+    }
+
+    return Boolean(
+      um.user() &&
+      um.state?.organizationReady === true &&
+      !um.state?.organizationLoadError &&
+      getActiveOrganization()
+    );
   }
 
   // ============================================================
@@ -528,6 +584,7 @@
     const um = getUM();
 
     if (!um?.user()) {
+      state.mountToken++;
       renderLogin(container);
       return true;
     }
@@ -535,6 +592,7 @@
     if (
       um.state?.organizationLoading ||
       um.state?.organizationLoadError ||
+      !um.state?.organizationReady ||
       !getActiveOrganization()
     ) {
       renderOrganizationState(container);
@@ -563,6 +621,8 @@
     }
 
     const token = ++state.mountToken;
+    const initialUserId = um.user()?.id || null;
+    const initialOrgId = getActiveOrganization()?.id || null;
 
     state.mounting = true;
     state.lastError = null;
@@ -579,10 +639,18 @@
 
       if (token !== state.mountToken) return false;
 
+      // Le contexte doit rester identique pendant le montage.
+      if (
+        !um.user() ||
+        um.user()?.id !== initialUserId ||
+        getActiveOrganization()?.id !== initialOrgId
+      ) {
+        return false;
+      }
+
       state.activeRoute = resolved.key;
       persistRoute(resolved.key);
 
-      // Le shell est rendu après confirmation du montage de la page.
       renderShell();
 
       return true;
@@ -644,7 +712,10 @@
 
       const home = resolveHomeRoute();
 
-      return navigate(home || 'responsabilites', container);
+      return navigate(
+        home || 'responsabilites',
+        container
+      );
     })();
 
     try {
@@ -659,9 +730,9 @@
   // ============================================================
 
   function bindEvents() {
-    if (window.__umAppBound340) return;
+    if (window[EVENT_BIND_KEY]) return;
 
-    window.__umAppBound340 = true;
+    window[EVENT_BIND_KEY] = true;
 
     window.addEventListener('um:authChanged', event => {
       const um = getUM();
@@ -671,7 +742,10 @@
         !um?.user()
       ) {
         state.mountToken++;
+        state.mounting = false;
         state.activeRoute = 'accueil';
+        state.authRenderPromise = null;
+
         renderLogin(resolveContainer());
         return;
       }
@@ -681,7 +755,10 @@
         event.detail?.event === 'USER_UPDATED'
       ) {
         renderAuthenticatedApplication().catch(error => {
-          notify(error?.message || 'Erreur après authentification.', 'error');
+          notify(
+            error?.message || 'Erreur après authentification.',
+            'error'
+          );
         });
       }
     });
@@ -697,8 +774,21 @@
 
       renderShell();
 
+      // Ne pas afficher un faux état "aucune organisation"
+      // pendant un chargement ou après un événement provisoire.
+      if (
+        um.state?.organizationLoading ||
+        um.state?.organizationReady !== true
+      ) {
+        renderOrganizationState(container);
+        return;
+      }
+
       if (getActiveOrganization()) {
-        navigate(state.activeRoute || 'accueil', container).catch(() => {});
+        navigate(
+          state.activeRoute || resolveHomeRoute(),
+          container
+        ).catch(() => {});
       } else {
         renderOrganizationState(container);
       }
@@ -709,7 +799,13 @@
 
       if (!um?.user()) return;
 
-      navigate(state.activeRoute || 'accueil').catch(() => {});
+      // Invalide tout montage en cours dans l'ancien contexte.
+      state.mountToken++;
+      state.mounting = false;
+
+      navigate(
+        state.activeRoute || resolveHomeRoute()
+      ).catch(() => {});
     });
 
     window.addEventListener('um:connectivityChanged', event => {
@@ -727,9 +823,19 @@
 
       if (online) {
         const saveModule = um?.modules?.sauvegarde;
+        const organizationId =
+          getActiveOrganization()?.id || null;
 
-        if (typeof saveModule?.flushQueue === 'function') {
-          saveModule.flushQueue().catch(() => {});
+        if (
+          organizationId &&
+          typeof saveModule?.flushQueue === 'function'
+        ) {
+          saveModule.flushQueue(organizationId).catch(error => {
+            console.error(
+              '[U-MEAL PRO] Synchronisation différée :',
+              error
+            );
+          });
         }
       }
     });
@@ -830,10 +936,8 @@
         };
       }
 
-      // core.init() charge normalement déjà les organisations.
-      // On ne relance la récupération que si aucune organisation
-      // active n'est disponible.
-      const hasOrganization = await ensureOrganizationContext();
+      const hasOrganization =
+        await ensureOrganizationContext();
 
       if (!hasOrganization) {
         renderOrganizationState(container);
@@ -849,17 +953,10 @@
         };
       }
 
-      const home = resolveHomeRoute();
-
-      // L'accueil est prioritaire au démarrage.
-      // opts.route permet toutefois de demander explicitement une page.
-      const requestedRoute =
-        clean(opts.route) ||
-        home ||
-        restoreRoute();
+      const requestedRoute = resolveInitialRoute(opts);
 
       const rendered = await navigate(
-        requestedRoute || 'responsabilites',
+        requestedRoute,
         container
       );
 
