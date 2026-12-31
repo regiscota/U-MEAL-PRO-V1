@@ -1,26 +1,22 @@
-
-
-
 /* ============================================================================
  * U-MEAL PRO V1
  * SHELL UI, NAVIGATION, SELECTEUR D'ORGANISATION & INDICATEURS
  * Fichier : ui.js
- * VERSION : 2.2.3
- * Compatible : core.js v7.3.8+ / app.js v3.4.1+
+ * VERSION : 2.2.4
+ * Compatible : core.js v7.3.8+ / app.js v3.4.2+
  *
- * CORRECTIONS V2.2.3 :
- * - Ajout du bouton Se déconnecter
- * - Déconnexion sécurisée via UM.logout()
- * - Protection contre les doubles déconnexions
- * - Effacement du shell après déconnexion
- * - Masquage du shell sans session utilisateur
- * - Conservation des fonctions de la version 2.2.2
+ * CORRECTIONS V2.2.4 :
+ * - Sécurisation contre les confirmations multiples de déconnexion
+ * - Verrouillage immédiat du bouton avant confirmation
+ * - Gestion des erreurs de confirmation
+ * - Aucun rafraîchissement du shell après déconnexion réussie
+ * - Conservation de toutes les fonctions de la version 2.2.3
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const UI_VERSION = '2.2.3';
+  const UI_VERSION = '2.2.4';
 
   const ROUTE_LABELS = {
     accueil: 'Accueil',
@@ -744,12 +740,17 @@
   }
 
   // ============================================================
-  // DÉCONNEXION
+  // DÉCONNEXION SÉCURISÉE
   // ============================================================
 
   async function handleLogout(button) {
     const um = getUM();
 
+    /*
+     * Le verrou est activé immédiatement.
+     * Cela empêche plusieurs confirmations
+     * en cas de double clic.
+     */
     if (logoutRunning) return;
 
     if (typeof um?.logout !== 'function') {
@@ -760,29 +761,44 @@
       return;
     }
 
-    const confirmed = typeof um.confirm === 'function'
-      ? await Promise.resolve(
-          um.confirm('Voulez-vous vraiment vous déconnecter ?')
-        )
-      : window.confirm('Voulez-vous vraiment vous déconnecter ?');
-
-    if (!confirmed) return;
-
     logoutRunning = true;
 
     if (button) {
       button.disabled = true;
-      button.textContent = 'Déconnexion…';
+      button.textContent = 'Vérification…';
       button.setAttribute('aria-busy', 'true');
     }
 
+    let logoutSucceeded = false;
+
     try {
+      const confirmed = typeof um.confirm === 'function'
+        ? await Promise.resolve(
+            um.confirm('Voulez-vous vraiment vous déconnecter ?')
+          )
+        : window.confirm(
+            'Voulez-vous vraiment vous déconnecter ?'
+          );
+
+      if (!confirmed) {
+        return;
+      }
+
+      if (button) {
+        button.textContent = 'Déconnexion…';
+      }
+
       await Promise.resolve(um.logout());
+
+      logoutSucceeded = true;
 
       /*
        * Le noyau émet normalement um:authChanged
-       * avec SIGNED_OUT. L'application affiche alors
-       * son écran de connexion.
+       * avec SIGNED_OUT.
+       *
+       * Le shell est effacé immédiatement.
+       * Aucun nouveau rendu du shell authentifié
+       * ne doit être déclenché dans le finally.
        */
       clearShell();
 
@@ -796,7 +812,10 @@
 
     } finally {
       logoutRunning = false;
-      refreshShell();
+
+      if (!logoutSucceeded) {
+        refreshShell();
+      }
     }
   }
 
@@ -1044,9 +1063,9 @@
 
   if (
     typeof window !== 'undefined' &&
-    !window.__umUiBound223
+    !window.__umUiBound224
   ) {
-    window.__umUiBound223 = true;
+    window.__umUiBound224 = true;
 
     [
       'um:organizationChanged',
@@ -1092,3 +1111,5 @@
   );
 
 })();
+
+
