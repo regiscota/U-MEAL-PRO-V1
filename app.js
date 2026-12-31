@@ -1,24 +1,27 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.5
+ * VERSION : 3.4.6
  * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
  *
- * CORRECTIONS V3.4.5 :
- * - Intégration de l'icône officielle icon-pnd.192.png.
+ * CORRECTIONS V3.4.6 :
+ * - Correction du chemin de l'icône officielle.
+ * - Icône : ./icon/icon-pnd.192.png.
  * - Affichage du logo sur l'écran de connexion.
  * - Affichage de secours si l'image est indisponible.
- * - Conservation des fonctionnalités de la version 3.4.2.
+ * - Conservation des fonctionnalités de la version 3.4.5.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.5';
+  const APP_VERSION = '3.4.6';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound345';
+  const EVENT_BIND_KEY = '__umAppBound346';
+  const LOGIN_LOGO_PATH = './icon/icon-pnd.192.png';
 
   const state = {
     initialized: false,
@@ -274,7 +277,7 @@
 
             <img
               id="um-login-logo"
-              src="./icon-pnd.192.png"
+              src="${LOGIN_LOGO_PATH}"
               alt="Logo officiel U-MEAL PRO"
               style="
                 display:block;
@@ -423,9 +426,14 @@
         }
 
         console.error(
-          '[U-MEAL PRO] Logo introuvable : ./icon-pnd.192.png'
+          `[U-MEAL PRO] Logo introuvable : ${LOGIN_LOGO_PATH}`
         );
       });
+
+      // Vérification supplémentaire après insertion dans le DOM.
+      if (logo.complete && logo.naturalWidth === 0) {
+        logo.dispatchEvent(new Event('error'));
+      }
     }
 
     const form = container.querySelector('#um-login-form');
@@ -1073,8 +1081,8 @@
     );
   }
 
- const APP_VERSION = '3.4.6'; 
+  console.info(
+    `[U-MEAL PRO] App v${APP_VERSION} chargé.`
+  );
 
 })();
-
-
