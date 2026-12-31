@@ -1,29 +1,29 @@
 
-
-
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.1
- * Compatible : core.js v7.3.7+ / ui.js v2.2.1+
+ * VERSION : 3.4.2
+ * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
  *
- * CORRECTIONS V3.4.1 :
- * - Attente effective du chargement des organisations.
+ * CORRECTIONS V3.4.2 :
+ * - Restauration de la dernière route valide après connexion.
+ * - Conservation de la route active lors du changement d'organisation.
  * - Protection contre les rendus déclenchés en double.
+ * - Attente du chargement des organisations.
  * - Vérification du contexte utilisateur et organisation après montage.
- * - Restauration de la dernière route valide.
+ * - Protection contre les montages obsolètes.
+ * - Gestion de la connexion et de la déconnexion.
  * - Synchronisation hors ligne avec l'organisation active.
- * - Écouteurs compatibles avec cette version.
  * - Conservation des fonctionnalités existantes.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.1';
+  const APP_VERSION = '3.4.2';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound341';
+  const EVENT_BIND_KEY = '__umAppBound342';
 
   const state = {
     initialized: false,
@@ -543,8 +543,6 @@
 
     if (getActiveOrganization()) return true;
 
-    // Si le chargement est déjà en cours, attendre
-    // sa promesse plutôt que de retourner immédiatement.
     if (um.state?.organizationLoading) {
       const pending = um.state?._organizationLoadPromise;
 
@@ -585,6 +583,7 @@
 
     if (!um?.user()) {
       state.mountToken++;
+      state.mounting = false;
       renderLogin(container);
       return true;
     }
@@ -639,7 +638,6 @@
 
       if (token !== state.mountToken) return false;
 
-      // Le contexte doit rester identique pendant le montage.
       if (
         !um.user() ||
         um.user()?.id !== initialUserId ||
@@ -710,10 +708,12 @@
         return false;
       }
 
-      const home = resolveHomeRoute();
+      // Restaurer la dernière route valide après connexion.
+      // Si elle n'existe plus, revenir à la page d'accueil.
+      const initialRoute = resolveInitialRoute();
 
       return navigate(
-        home || 'responsabilites',
+        initialRoute || resolveHomeRoute() || 'responsabilites',
         container
       );
     })();
@@ -774,8 +774,6 @@
 
       renderShell();
 
-      // Ne pas afficher un faux état "aucune organisation"
-      // pendant un chargement ou après un événement provisoire.
       if (
         um.state?.organizationLoading ||
         um.state?.organizationReady !== true
@@ -786,7 +784,7 @@
 
       if (getActiveOrganization()) {
         navigate(
-          state.activeRoute || resolveHomeRoute(),
+          state.activeRoute || resolveInitialRoute(),
           container
         ).catch(() => {});
       } else {
@@ -799,12 +797,11 @@
 
       if (!um?.user()) return;
 
-      // Invalide tout montage en cours dans l'ancien contexte.
       state.mountToken++;
       state.mounting = false;
 
       navigate(
-        state.activeRoute || resolveHomeRoute()
+        state.activeRoute || resolveInitialRoute()
       ).catch(() => {});
     });
 
@@ -1052,3 +1049,6 @@
   );
 
 })();
+
+
+
