@@ -1,29 +1,29 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & CONTRATS
  * Fichier : core.js
- * VERSION : 7.3.6
- * Compatible : responsabilites.js v1.9.7 / super-api v1.9.4+
- * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * VERSION : 7.3.7
  *
- * CORRECTIONS V7.3.6 :
- * - Ajout UM.organizations() et UM.switchOrg() pour compatibilité.
- * - Synchronisation renforcée de l'organisation active.
- * - État organizationReady pour distinguer chargement et absence d'organisation.
- * - Protection contre les réponses asynchrones d'un ancien utilisateur.
- * - Gestion des relations organizations sous forme objet ou tableau.
- * - Événements explicites de chargement et de synchronisation.
- * - Revalidation de l'organisation restaurée depuis localStorage.
- * - Réinitialisation propre lors des changements de compte.
- * - Vérification de l'organisation pour les appels super-api.
- * - Conservation des fonctions publiques existantes.
+ * Compatible : responsabilites.js v1.9.7 / super-api v1.9.4+
+ *
+ * CORRECTIONS V7.3.7 :
+ * - Alias UM.getSupabase() et UM.supabase() vers UM.getClient().
+ * - Nettoyage de l'ancien écouteur Auth lors du changement de client.
+ * - Réinitialisation du profil lors d'un changement de compte.
+ * - Protection contre la réutilisation d'un ancien profil.
+ * - Réinitialisation du contexte après erreur de session.
+ * - Conservation des fonctions publiques de la version 7.3.6.
+ *
+ * Charte :
+ * Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const CORE_VERSION = '7.3.6';
+  const CORE_VERSION = '7.3.7';
   const STORAGE_BUCKET = 'umeal-media';
   const ORG_STORAGE_KEY = 'umeal_v1_active_org';
 
@@ -71,6 +71,7 @@
 
       _networkBound: false,
       _authSubscription: null,
+      _authClient: null,
       _initPromise: null,
       _organizationLoadPromise: null,
       _organizationLoadUserId: null,
@@ -179,6 +180,26 @@
     return null;
   }
 
+  function unsubscribeAuth() {
+    const subscription = UM.state._authSubscription;
+
+    UM.state._authSubscription = null;
+    UM.state._authClient = null;
+
+    if (!subscription) return;
+
+    try {
+      if (typeof subscription.unsubscribe === 'function') {
+        subscription.unsubscribe();
+      }
+    } catch (error) {
+      console.warn(
+        '[U-MEAL PRO] Nettoyage de l’écouteur Auth impossible :',
+        error
+      );
+    }
+  }
+
   function setClient(client) {
     if (
       client &&
@@ -192,13 +213,23 @@
       );
     }
 
-    if (
-      client &&
-      UM.state.supabase &&
-      UM.state.supabase !== client
-    ) {
+    const previousClient = UM.state.supabase ||
+      window.supabaseClient ||
+      null;
+
+    if (previousClient !== client) {
+      unsubscribeAuth();
+
       UM.state.initialized = false;
-      invalidateOrganizationLoad();
+
+      UM.state.session = null;
+      UM.state.user = null;
+      UM.state.profile = null;
+      UM.state.sessionError = null;
+
+      clearOrganizationContext({
+        silent: true
+      });
     }
 
     UM.state.supabase = client || null;
@@ -404,7 +435,7 @@
         return null;
       }
 
-      // Cette organisation reste provisoire jusqu'à validation
+      // Organisation provisoire : elle sera validée
       // par la liste des appartenances de l'utilisateur.
       UM.state.organization = next;
 
@@ -453,6 +484,8 @@
   // ============================================================
 
   function ensureToastContainer() {
+    if (typeof document === 'undefined') return null;
+
     let element = document.getElementById(
       'um-toast-container'
     );
@@ -508,6 +541,9 @@
 
     const color = colors[type || 'info'] || colors.info;
     const container = ensureToastContainer();
+
+    if (!container) return;
+
     const item = document.createElement('div');
 
     item.style.cssText =
@@ -539,9 +575,21 @@
   // ============================================================
 
   function applySession(session) {
-    UM.state.session = session || null;
-
     const authUser = session?.user || null;
+    const previousUserId =
+      UM.state.user?.id ||
+      UM.state.session?.user?.id ||
+      null;
+
+    const nextUserId = authUser?.id || null;
+
+    // Un profil ne doit jamais être réutilisé
+    // pour un autre utilisateur.
+    if (previousUserId !== nextUserId) {
+      UM.state.profile = null;
+    }
+
+    UM.state.session = session || null;
 
     if (!authUser) {
       UM.state.user = null;
@@ -604,6 +652,8 @@
     } catch (error) {
       UM.state.session = null;
       UM.state.user = null;
+      UM.state.profile = null;
+
       UM.state.sessionError = getErrorMessage(
         error,
         'Impossible de récupérer la session Supabase.'
@@ -626,10 +676,22 @@
 
     if (
       !client?.auth ||
-      typeof client.auth.onAuthStateChange !== 'function' ||
-      UM.state._authSubscription
+      typeof client.auth.onAuthStateChange !== 'function'
     ) {
       return;
+    }
+
+    // Ne pas réutiliser un abonnement provenant
+    // d'un ancien client Supabase.
+    if (
+      UM.state._authSubscription &&
+      UM.state._authClient === client
+    ) {
+      return;
+    }
+
+    if (UM.state._authSubscription) {
+      unsubscribeAuth();
     }
 
     try {
@@ -673,8 +735,8 @@
             );
 
           if (mustReload) {
-            // Évite les opérations Supabase directement dans
-            // le callback synchrone onAuthStateChange.
+            // Évite les opérations Supabase directement
+            // dans le callback synchrone onAuthStateChange.
             setTimeout(() => {
               loadUserOrganizations({
                 force: true
@@ -691,6 +753,8 @@
 
       UM.state._authSubscription =
         result?.data?.subscription || null;
+
+      UM.state._authClient = client;
 
     } catch (error) {
       console.error(
@@ -747,6 +811,9 @@
       applySession(data.session);
 
       UM.state.profile = null;
+
+      // Reconstituer l'objet utilisateur sans ancien profil.
+      applySession(data.session);
 
       clearOrganizationContext({
         silent: true
@@ -1120,7 +1187,6 @@
           finalOrganizations[0] || null;
       }
 
-      // Mise à jour sans événement intermédiaire.
       setOrganization(selectedOrganization, {
         silent: true
       });
@@ -1224,11 +1290,12 @@
       const activeOrganizationId =
         requireOrganization();
 
-      if (body.organization_id === undefined ||
-          body.organization_id === null ||
-          body.organization_id === '') {
-        body.organization_id =
-          activeOrganizationId;
+      if (
+        body.organization_id === undefined ||
+        body.organization_id === null ||
+        body.organization_id === ''
+      ) {
+        body.organization_id = activeOrganizationId;
       } else {
         const requestedOrganizationId =
           clean(body.organization_id);
@@ -1419,6 +1486,10 @@
     getClient,
     setClient,
 
+    // Compatibilité avec les modules existants
+    getSupabase: getClient,
+    supabase: getClient,
+
     // Utilisateur
     user,
 
@@ -1429,7 +1500,7 @@
     setOrganization,
     switchOrganization,
 
-    // Compatibilité avec les anciens modules
+    // Compatibilité anciens modules
     switchOrg: switchOrganization,
 
     // État de synchronisation
@@ -1460,4 +1531,3 @@
   );
 
 })();
-
