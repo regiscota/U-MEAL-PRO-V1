@@ -4,15 +4,26 @@
  * U-MEAL PRO V1
  * ORCHESTRATEUR DE SYNCHRONISATION HORS LIGNE / SUPABASE
  * Fichier : synchro.js
- * VERSION : 2.2.0
- * Compatible : core.js v7.3.5 / sauvegarde.js v2.2.0 / ui.js v2.2.0
+ * VERSION : 2.2.1
+ * Compatible : core.js v7.3.5+ / sauvegarde.js v2.2.1 / ui.js v2.2.0+
  * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ *
+ * CORRECTIONS V2.2.1
+ * - Vérification stricte du résultat de flushQueue()
+ * - Détection des retours de synchronisation incomplets
+ * - Prise en compte des opérations encore présentes dans la file
+ * - Conservation des compteurs par organisation
+ * - Conservation des conflits lors des changements d'organisation
+ * - Protection contre les synchronisations concurrentes
+ * - Protection contre les changements d'organisation pendant un flush
+ * - Gestion renforcée des nouvelles tentatives
+ * - Aucun lancement concurrent au retour du réseau
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const SYNCHRO_VERSION = '2.2.0';
+  const SYNCHRO_VERSION = '2.2.1';
   const MAX_AUTO_RETRIES = 3;
   const BASE_RETRY_DELAY = 2000;
   const MAX_RETRY_DELAY = 30000;
@@ -26,8 +37,13 @@
     lastRunAt: null,
     lastSuccessAt: null,
     lastError: null,
+    lastErrorByOrg: Object.create(null),
     conflictsByOrg: Object.create(null)
   };
+
+  /* ----------------------------------------------------------
+     1. OUTILS
+     ---------------------------------------------------------- */
 
   function getUM() {
     return window.UM || null;
@@ -67,6 +83,12 @@
     return Array.isArray(organizations) ? organizations : [];
   }
 
+  function isActiveOrganization(orgId) {
+    const um = getUM();
+
+    return clean(um?.state?.organization?.id) === clean(orgId);
+  }
+
   function resolveOrgId(overrideOrgId) {
     const um = getUM();
     const requestedId = clean(overrideOrgId);
@@ -74,9 +96,9 @@
     if (requestedId) {
       if (!isValidUuid(requestedId)) return null;
 
-      const activeId = clean(um?.state?.organization?.id);
-
-      if (activeId === requestedId) return requestedId;
+      if (isActiveOrganization(requestedId)) {
+        return requestedId;
+      }
 
       const accessible = getAccessibleOrganizations().some(
         (org) => clean(org?.id) === requestedId
@@ -100,10 +122,12 @@
     return isValidUuid(activeId) ? activeId : null;
   }
 
-  function isActiveOrganization(orgId) {
-    const um = getUM();
+  function emit(name, detail) {
+    if (typeof window === 'undefined') return;
 
-    return clean(um?.state?.organization?.id) === clean(orgId);
+    window.dispatchEvent(
+      new CustomEvent(name, { detail })
+    );
   }
 
   function getRetryCount(orgId) {
@@ -113,11 +137,68 @@
   function setRetryCount(orgId, count) {
     if (!orgId) return;
 
-    state.retryCounts[orgId] = Math.max(0, Number(count) || 0);
+    state.retryCounts[orgId] = Math.max(
+      0,
+      Number(count) || 0
+    );
+  }
+
+  function getSaveModule() {
+    const um = getUM();
+
+    return um?.modules?.sauvegarde || null;
+  }
+
+  function getQueueStatus(orgId) {
+    const saveMod = getSaveModule();
+
+    if (
+      !orgId ||
+      !saveMod ||
+      typeof saveMod.getSyncStatus !== 'function'
+    ) {
+      return null;
+    }
+
+    try {
+      const result = saveMod.getSyncStatus(orgId);
+
+      if (!result || typeof result !== 'object') {
+        return null;
+      }
+
+      return result;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getQueue(orgId) {
+    const saveMod = getSaveModule();
+
+    if (
+      !orgId ||
+      !saveMod ||
+      typeof saveMod.getQueue !== 'function'
+    ) {
+      return [];
+    }
+
+    try {
+      const queue = saveMod.getQueue(orgId);
+
+      return Array.isArray(queue) ? queue : [];
+    } catch (_) {
+      return [];
+    }
   }
 
   function clearRetryTimer(orgId) {
-    if (orgId && state.retryOrgId && state.retryOrgId !== orgId) {
+    if (
+      orgId &&
+      state.retryOrgId &&
+      state.retryOrgId !== orgId
+    ) {
       return;
     }
 
@@ -129,50 +210,33 @@
     state.retryOrgId = null;
   }
 
-  function emit(name, detail) {
-    if (typeof window === 'undefined') return;
-
-    window.dispatchEvent(
-      new CustomEvent(name, { detail })
-    );
-  }
-
   /* ----------------------------------------------------------
-     1. CONFLITS ET ÉCHECS
+     2. CONFLITS ET ÉCHECS
      ---------------------------------------------------------- */
 
   function recordConflictsFromQueue(orgId) {
-    const um = getUM();
-    const saveMod = um?.modules?.sauvegarde;
+    if (!orgId) return [];
 
-    if (
-      !orgId ||
-      !saveMod ||
-      typeof saveMod.getQueue !== 'function'
-    ) {
-      return [];
-    }
-
-    const queue = saveMod.getQueue(orgId) || [];
-
-    const failed = queue
-      .filter(
-        (item) =>
-          item &&
-          item.organization_id === orgId &&
-          item.status === 'failed'
+    const failed = getQueue(orgId)
+      .filter((item) =>
+        item &&
+        clean(item.organization_id) === clean(orgId) &&
+        item.status === 'failed'
       )
       .map((item) => ({
         id: item.id,
         organization_id: orgId,
-        label: item.label ||
+        label:
+          item.label ||
           item.payload?.action ||
           'Opération',
         action: item.payload?.action || null,
         attempts: Number(item.attempts || 0),
-        error: item.last_error ||
+        error:
+          item.last_error ||
           'Échec de synchronisation.',
-        updated_at: item.updated_at ||
+        updated_at:
+          item.updated_at ||
           new Date().toISOString()
       }));
 
@@ -190,36 +254,37 @@
   }
 
   /* ----------------------------------------------------------
-     2. ÉTAT DE SYNCHRONISATION
+     3. ÉTAT DE SYNCHRONISATION
      ---------------------------------------------------------- */
 
   function getStatus(orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
-    const um = getUM();
-    const saveMod = um?.modules?.sauvegarde;
 
-    const queueStatus =
-      orgId &&
-      saveMod &&
-      typeof saveMod.getSyncStatus === 'function'
-        ? saveMod.getSyncStatus(orgId)
-        : {
-            pending: 0,
-            failed: 0,
-            total: 0,
-            online: isOnline()
-          };
+    const queueStatus = orgId
+      ? getQueueStatus(orgId)
+      : null;
 
     const conflicts = orgId
       ? recordConflictsFromQueue(orgId)
       : [];
 
     const online = isOnline();
-    const running = state.running &&
+
+    const running =
+      state.running &&
       (!orgId || state.runningOrgId === orgId);
 
-    const pending = Number(queueStatus.pending || 0);
-    const failed = Number(queueStatus.failed || 0);
+    const pending = Number(
+      queueStatus?.pending || 0
+    );
+
+    const failed = Number(
+      queueStatus?.failed || 0
+    );
+
+    const total = Number(
+      queueStatus?.total ?? pending + failed
+    );
 
     let status = 'synced';
 
@@ -242,22 +307,30 @@
       running,
       pending,
       failed,
-      total: Number(queueStatus.total || pending + failed),
+      total,
       conflicts_count: conflicts.length,
-      retry_count: orgId ? getRetryCount(orgId) : 0,
+      retry_count: orgId
+        ? getRetryCount(orgId)
+        : 0,
       last_run_at: state.lastRunAt,
       last_success_at: state.lastSuccessAt,
-      last_error: state.lastError,
+      last_error: orgId
+        ? state.lastErrorByOrg[orgId] || null
+        : state.lastError,
       status
     };
   }
 
   /* ----------------------------------------------------------
-     3. PLANIFICATION DES NOUVELLES TENTATIVES
+     4. PLANIFICATION DES NOUVELLES TENTATIVES
      ---------------------------------------------------------- */
 
   function scheduleRetry(orgId) {
-    if (!orgId || !isActiveOrganization(orgId) || !isOnline()) {
+    if (
+      !orgId ||
+      !isActiveOrganization(orgId) ||
+      !isOnline()
+    ) {
       return false;
     }
 
@@ -271,7 +344,7 @@
 
     const delayMs = Math.min(
       MAX_RETRY_DELAY,
-      BASE_RETRY_DELAY * Math.pow(2, retryCount)
+      BASE_RETRY_DELAY * Math.pow(2, retryCount - 1)
     );
 
     state.retryOrgId = orgId;
@@ -280,16 +353,26 @@
       state.retryTimer = null;
       state.retryOrgId = null;
 
-      if (!isActiveOrganization(orgId) || !isOnline()) {
+      if (
+        !isActiveOrganization(orgId) ||
+        !isOnline()
+      ) {
         return;
       }
 
       syncNow({
         organizationId: orgId,
         automatic: true
-      }).catch((err) => {
-        state.lastError = clean(err?.message) ||
+      }).catch((error) => {
+        const message =
+          clean(error?.message) ||
           'Erreur pendant la nouvelle tentative.';
+
+        state.lastErrorByOrg[orgId] = message;
+
+        if (isActiveOrganization(orgId)) {
+          state.lastError = message;
+        }
       });
     }, delayMs);
 
@@ -297,11 +380,95 @@
   }
 
   /* ----------------------------------------------------------
-     4. SYNCHRONISATION MANUELLE OU AUTOMATIQUE
+     5. VALIDATION DU RÉSULTAT DE FLUSHQUEUE
+     ---------------------------------------------------------- */
+
+  function normalizeFlushResult(result, orgId) {
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      Array.isArray(result)
+    ) {
+      return {
+        valid: false,
+        error: 'Réponse invalide du module de sauvegarde.'
+      };
+    }
+
+    if (
+      result.ok === false ||
+      result.success === false
+    ) {
+      return {
+        valid: false,
+        error:
+          clean(result.error || result.message) ||
+          'Le module de sauvegarde a signalé un échec.'
+      };
+    }
+
+    if (result.error) {
+      return {
+        valid: false,
+        error:
+          clean(
+            typeof result.error === 'string'
+              ? result.error
+              : result.error.message
+          ) ||
+          'Erreur de synchronisation.'
+      };
+    }
+
+    const queueStatus = getQueueStatus(orgId);
+
+    const hasResultRemaining =
+      Number.isFinite(Number(result.remaining));
+
+    const hasQueueCounts =
+      queueStatus &&
+      Number.isFinite(Number(queueStatus.pending)) &&
+      Number.isFinite(Number(queueStatus.failed));
+
+    if (!hasResultRemaining && !hasQueueCounts) {
+      return {
+        valid: false,
+        error:
+          'Impossible de vérifier les opérations restantes dans la file.'
+      };
+    }
+
+    const remaining = hasResultRemaining
+      ? Number(result.remaining)
+      : Number(queueStatus.pending || 0) +
+        Number(queueStatus.failed || 0);
+
+    const flushed = Number.isFinite(Number(result.flushed))
+      ? Number(result.flushed)
+      : 0;
+
+    if (remaining < 0 || flushed < 0) {
+      return {
+        valid: false,
+        error: 'Les compteurs de synchronisation sont invalides.'
+      };
+    }
+
+    return {
+      valid: true,
+      flushed,
+      remaining,
+      error: null
+    };
+  }
+
+  /* ----------------------------------------------------------
+     6. SYNCHRONISATION MANUELLE OU AUTOMATIQUE
      ---------------------------------------------------------- */
 
   async function syncNow(options) {
     const opts = options || {};
+
     const orgId = resolveOrgId(opts.organizationId);
 
     if (!orgId) {
@@ -336,8 +503,7 @@
       };
     }
 
-    const um = getUM();
-    const saveMod = um?.modules?.sauvegarde;
+    const saveMod = getSaveModule();
 
     if (
       !saveMod ||
@@ -362,47 +528,53 @@
       at: state.lastRunAt
     });
 
-    let result = null;
     let shouldRetry = false;
 
     try {
-      result = await saveMod.flushQueue(orgId);
+      const rawResult = await saveMod.flushQueue(orgId);
 
       /*
-       * Si l'organisation a changé pendant l'opération,
-       * ne pas modifier l'état de la nouvelle organisation.
+       * Ne jamais annoncer le succès si l'organisation
+       * a changé pendant l'opération.
        */
       if (!isActiveOrganization(orgId)) {
         return {
           ok: false,
           reason: 'organization_changed',
-          flushed: Number(result?.flushed || 0),
+          flushed: Number(rawResult?.flushed || 0),
           status: getStatus()
         };
       }
 
+      const normalized = normalizeFlushResult(
+        rawResult,
+        orgId
+      );
+
+      if (!normalized.valid) {
+        throw new Error(normalized.error);
+      }
+
+      const flushed = normalized.flushed;
+      const remaining = normalized.remaining;
+
       const conflicts = recordConflictsFromQueue(orgId);
-      const flushed = Number(result?.flushed || 0);
-      const remaining = Number(result?.remaining || 0);
 
-      const hasError = Boolean(result?.error);
-
-      if (
-        hasError ||
-        conflicts.length > 0 ||
-        remaining > 0
-      ) {
-        state.lastError =
-          result?.error ||
+      if (remaining > 0 || conflicts.length > 0) {
+        const message =
           conflicts[0]?.error ||
-          result?.lastError ||
           'Certaines opérations restent en attente.';
 
-        const nextRetryCount = getRetryCount(orgId) + 1;
+        state.lastError = message;
+        state.lastErrorByOrg[orgId] = message;
+
+        const nextRetryCount =
+          getRetryCount(orgId) + 1;
 
         setRetryCount(orgId, nextRetryCount);
 
-        shouldRetry = nextRetryCount <= MAX_AUTO_RETRIES &&
+        shouldRetry =
+          nextRetryCount <= MAX_AUTO_RETRIES &&
           !opts.noRetry;
 
         emit('um:syncError', {
@@ -410,7 +582,7 @@
           flushed,
           remaining,
           conflicts,
-          error: state.lastError,
+          error: message,
           retryCount: nextRetryCount
         });
 
@@ -419,7 +591,7 @@
           flushed,
           remaining,
           conflicts,
-          error: state.lastError,
+          error: message,
           retryScheduled: shouldRetry,
           status: getStatus(orgId)
         };
@@ -429,6 +601,7 @@
 
       state.lastSuccessAt = new Date().toISOString();
       state.lastError = null;
+      state.lastErrorByOrg[orgId] = null;
 
       emit('um:syncCompleted', {
         organizationId: orgId,
@@ -444,47 +617,69 @@
         conflicts: [],
         status: getStatus(orgId)
       };
+
     } catch (error) {
-      const msg = clean(error?.message) ||
+      /*
+       * Une erreur provenant d'une ancienne organisation
+       * ne doit pas polluer l'état de la nouvelle.
+       */
+      if (!isActiveOrganization(orgId)) {
+        return {
+          ok: false,
+          reason: 'organization_changed',
+          status: getStatus()
+        };
+      }
+
+      const message =
+        clean(error?.message) ||
         'Erreur de synchronisation.';
 
-      state.lastError = msg;
+      state.lastError = message;
+      state.lastErrorByOrg[orgId] = message;
 
-      const nextRetryCount = getRetryCount(orgId) + 1;
+      const nextRetryCount =
+        getRetryCount(orgId) + 1;
 
       setRetryCount(orgId, nextRetryCount);
 
-      shouldRetry = nextRetryCount <= MAX_AUTO_RETRIES &&
+      shouldRetry =
+        nextRetryCount <= MAX_AUTO_RETRIES &&
         !opts.noRetry;
 
       emit('um:syncError', {
         organizationId: orgId,
-        error: msg,
+        error: message,
         retryCount: nextRetryCount
       });
 
       return {
         ok: false,
-        error: msg,
+        error: message,
         retryScheduled: shouldRetry,
         status: getStatus(orgId)
       };
+
     } finally {
       state.running = false;
       state.runningOrgId = null;
 
       /*
-       * Le timer est créé après la fin effective
-       * de l'opération pour éviter une synchronisation concurrente.
+       * Le prochain essai est programmé uniquement après
+       * la fin effective de la synchronisation.
        */
-      if (shouldRetry && isActiveOrganization(orgId) && isOnline()) {
+      if (
+        shouldRetry &&
+        isActiveOrganization(orgId) &&
+        isOnline()
+      ) {
         scheduleRetry(orgId);
       }
     }
   }
 
   /* ----------------------------------------------------------
-     5. NETTOYAGE DES CONFLITS
+     7. NETTOYAGE DES CONFLITS
      ---------------------------------------------------------- */
 
   function clearConflicts(orgIdOverride) {
@@ -493,8 +688,9 @@
     if (!orgId) return false;
 
     /*
-     * Ne supprime pas les opérations en échec dans la file.
-     * Le prochain rafraîchissement les réaffichera.
+     * Cette action vide uniquement l'affichage en mémoire.
+     * Elle ne supprime aucune opération de la file locale.
+     * Les échecs réapparaîtront au prochain rafraîchissement.
      */
     state.conflictsByOrg[orgId] = [];
 
@@ -502,7 +698,7 @@
   }
 
   /* ----------------------------------------------------------
-     6. ÉVÉNEMENTS
+     8. ÉVÉNEMENTS
      ---------------------------------------------------------- */
 
   if (
@@ -512,73 +708,99 @@
     window.__umSynchroBound = true;
 
     /*
-     * sauvegarde.js gère déjà le déclenchement de la file
-     * au retour du réseau. On évite ici un second flush concurrent.
+     * Le module sauvegarde.js gère le déclenchement
+     * de la file au retour du réseau.
+     * Ici, on évite un deuxième flush concurrent.
      */
     window.addEventListener('online', () => {
       const orgId = resolveOrgId();
 
       if (orgId) {
         setRetryCount(orgId, 0);
-        clearRetryTimer();
       }
-    });
 
-    window.addEventListener('um:connectivityChanged', (ev) => {
-      if (ev?.detail?.online) {
-        const orgId = resolveOrgId();
-
-        if (orgId) {
-          setRetryCount(orgId, 0);
-        }
-
-        clearRetryTimer();
-      } else {
-        clearRetryTimer();
-      }
-    });
-
-    window.addEventListener('um:organizationChanged', (ev) => {
       clearRetryTimer();
-
-      const previousId = clean(ev?.detail?.previousId);
-      const nextOrgId = clean(
-        ev?.detail?.organizationId ||
-        ev?.detail?.currentId
-      );
-
-      if (previousId) {
-        delete state.conflictsByOrg[previousId];
-        delete state.retryCounts[previousId];
-      }
-
-      state.lastError = null;
-
-      if (isValidUuid(nextOrgId)) {
-        recordConflictsFromQueue(nextOrgId);
-      }
     });
 
-    window.addEventListener('um:syncFlushed', (ev) => {
-      const orgId = clean(ev?.detail?.organizationId);
+    window.addEventListener(
+      'um:connectivityChanged',
+      (event) => {
+        if (event?.detail?.online) {
+          const orgId = resolveOrgId();
 
-      if (!orgId || !isValidUuid(orgId)) return;
+          if (orgId) {
+            setRetryCount(orgId, 0);
+          }
 
-      recordConflictsFromQueue(orgId);
-
-      if (Number(ev?.detail?.remaining || 0) === 0) {
-        setRetryCount(orgId, 0);
-
-        if (Number(ev?.detail?.flushed || 0) > 0) {
-          state.lastSuccessAt = new Date().toISOString();
-          state.lastError = null;
+          clearRetryTimer();
+        } else {
+          clearRetryTimer();
         }
       }
-    });
+    );
+
+    window.addEventListener(
+      'um:organizationChanged',
+      (event) => {
+        clearRetryTimer();
+
+        const nextOrgId = clean(
+          event?.detail?.organizationId ||
+          event?.detail?.currentId
+        );
+
+        /*
+         * Les états des anciennes organisations sont conservés.
+         * Aucun compteur ni conflit n'est supprimé ici.
+         */
+        state.lastError = null;
+
+        if (isValidUuid(nextOrgId)) {
+          recordConflictsFromQueue(nextOrgId);
+        }
+      }
+    );
+
+    window.addEventListener(
+      'um:syncFlushed',
+      (event) => {
+        const orgId = clean(
+          event?.detail?.organizationId
+        );
+
+        if (!orgId || !isValidUuid(orgId)) return;
+
+        recordConflictsFromQueue(orgId);
+
+        const remaining = Number(
+          event?.detail?.remaining
+        );
+
+        if (
+          Number.isFinite(remaining) &&
+          remaining === 0
+        ) {
+          setRetryCount(orgId, 0);
+
+          if (
+            Number(event?.detail?.flushed || 0) > 0
+          ) {
+            state.lastSuccessAt =
+              new Date().toISOString();
+
+            state.lastErrorByOrg[orgId] = null;
+
+            if (isActiveOrganization(orgId)) {
+              state.lastError = null;
+            }
+          }
+        }
+      }
+    );
   }
 
   /* ----------------------------------------------------------
-     7. EXPOSITION DU MODULE
+     9. EXPOSITION DU MODULE
      ---------------------------------------------------------- */
 
   const um = getUM();
@@ -599,4 +821,5 @@
   if (typeof window !== 'undefined') {
     window.UMSynchro = api;
   }
+
 })();
