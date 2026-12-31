@@ -1,9 +1,8 @@
 
-
 /* =========================================================
    U-MEAL PRO
    MODULE PARAMÈTRES
-   Version 1.0.2
+   Version 1.0.3
 
    Compatible avec :
    - core.js 7.3.8+
@@ -16,14 +15,15 @@
    - Isolation stricte par organisation
    - Accès IndexedDB direct, sans UM.all() ni UM.save()
 
-   CORRECTIONS V1.0.2 :
-   - Suppression des dépendances UM.all() / UM.save()
-   - Accès direct à la base IndexedDB existante
-   - Aucune modification du schéma de la base
+   CORRECTIONS V1.0.3 :
+   - Suppression de l'abandon volontaire de la transaction
+     onupgradeneeded qui provoquait AbortError
    - Vérification de l'existence du magasin settings
+   - Nettoyage uniquement de la base nouvellement créée
+     si elle ne possède aucun magasin
+   - Aucune suppression ou modification d'une base existante
    - Conservation des préférences et de l'isolation organisationnelle
-   - Protection contre les chargements asynchrones obsolètes
-   - Prévention des doubles soumissions
+   - Conservation des fonctions du module v1.0.2
    ========================================================= */
 
 (function () {
@@ -32,13 +32,13 @@
   const UM = window.UM;
 
   if (!UM) {
-    console.error('[U-MEAL PRO] UM indisponible pour parametres.js');
+    console.error('[U-MEAL PRO] UM indisponible pour settings.js');
     return;
   }
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '1.0.2';
+  const VERSION = '1.0.3';
   const DATABASE_NAME = 'UMEAL_PRO_DATABASE';
   const STORE = 'settings';
   const SETTING_KEY = 'application_preferences';
@@ -196,6 +196,40 @@
      2. ACCÈS INDEXEDDB
      ===================================================== */
 
+  function deleteNewEmptyDatabase() {
+    return new Promise((resolve, reject) => {
+      let request;
+
+      try {
+        request = indexedDB.deleteDatabase(DATABASE_NAME);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+
+      request.onsuccess = function () {
+        resolve();
+      };
+
+      request.onerror = function () {
+        reject(
+          request.error ||
+          new Error(
+            'Impossible de nettoyer la nouvelle base IndexedDB vide.'
+          )
+        );
+      };
+
+      request.onblocked = function () {
+        reject(
+          new Error(
+            'Nettoyage de la nouvelle base bloqué par un autre onglet.'
+          )
+        );
+      };
+    });
+  }
+
   function openDatabase() {
     if (!window.indexedDB) {
       return Promise.reject(
@@ -209,36 +243,74 @@
 
     databasePromise = new Promise((resolve, reject) => {
       let request;
+      let newlyCreatedDatabase = false;
+      let settled = false;
+
+      function fail(error) {
+        if (settled) return;
+
+        settled = true;
+        databasePromise = null;
+        reject(error);
+      }
 
       try {
         /*
-         * Aucun numéro de version n'est imposé :
-         * la version existante de la base est conservée.
+         * Ouverture sans numéro de version :
+         * la version d'une base existante n'est jamais imposée.
          */
         request = indexedDB.open(DATABASE_NAME);
       } catch (error) {
-        reject(error);
+        fail(error);
         return;
       }
 
       request.onupgradeneeded = function (event) {
         /*
-         * Ne pas créer une nouvelle base vide par erreur.
-         * Une base inexistante ne doit pas être initialisée
-         * ici avec un schéma incomplet.
+         * Cette situation signifie que la base n'existait pas.
+         *
+         * IMPORTANT :
+         * Ne pas interrompre la transaction ici.
+         * L'abandon volontaire provoquait AbortError.
+         *
+         * On laisse IndexedDB terminer normalement,
+         * puis on vérifie le magasin dans onsuccess.
          */
         if (event.oldVersion === 0) {
-          request.transaction.abort();
+          newlyCreatedDatabase = true;
         }
       };
 
-      request.onsuccess = function () {
+      request.onsuccess = async function () {
         const db = request.result;
 
+        if (settled) {
+          db.close();
+          return;
+        }
+
+        /*
+         * Une base nouvellement créée sans magasin settings
+         * n'est pas utilisable par ce module.
+         *
+         * On ferme et nettoie uniquement cette nouvelle base.
+         * Une base préexistante n'est jamais supprimée.
+         */
         if (!db.objectStoreNames.contains(STORE)) {
           db.close();
 
-          reject(
+          if (newlyCreatedDatabase) {
+            try {
+              await deleteNewEmptyDatabase();
+            } catch (error) {
+              console.warn(
+                '[U-MEAL PRO] Nettoyage de la base vide :',
+                error
+              );
+            }
+          }
+
+          fail(
             new Error(
               'Le magasin IndexedDB "settings" est absent de la base ' +
               DATABASE_NAME +
@@ -254,22 +326,19 @@
           databasePromise = null;
         };
 
+        settled = true;
         resolve(db);
       };
 
       request.onerror = function () {
-        databasePromise = null;
-
-        reject(
+        fail(
           request.error ||
           new Error('Impossible d’ouvrir la base IndexedDB.')
         );
       };
 
       request.onblocked = function () {
-        databasePromise = null;
-
-        reject(
+        fail(
           new Error(
             'Ouverture IndexedDB bloquée par un autre onglet. Fermez les autres sessions de U-MEAL PRO.'
           )
@@ -339,8 +408,6 @@
         try {
           /*
            * Respecte la clé primaire existante du magasin.
-           * Si le magasin utilise une clé externe, l'identifiant
-           * du paramètre est fourni explicitement.
            */
           if (objectStore.keyPath === null) {
             request = objectStore.put(record, record.id);
@@ -984,3 +1051,5 @@
   );
 
 })();
+
+
