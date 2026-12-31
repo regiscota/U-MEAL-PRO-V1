@@ -321,11 +321,11 @@
        4. NOYAU ET SERVICES
   ========================================================== -->
 
-  <script defer src="./core.js?v=7.3.4"
+  <script defer src="./core.js?v=7.3.8"
     onload="window.__UMEAL_TRACK_SCRIPT('core.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('core.js')"></script>
 
-  <script defer src="./sauvegarde.js?v=2.1.0"
+  <script defer src="./sauvegarde.js?v=2.2.1"
     onload="window.__UMEAL_TRACK_SCRIPT('sauvegarde.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('sauvegarde.js')"></script>
 
@@ -333,11 +333,11 @@
     onload="window.__UMEAL_TRACK_SCRIPT('synchro.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('synchro.js')"></script>
 
-  <script defer src="./ui.js?v=2.1.0"
+  <script defer src="./ui.js?v=2.2.3"
     onload="window.__UMEAL_TRACK_SCRIPT('ui.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('ui.js')"></script>
 
-  <script defer src="./pages.js?v=2.1.0"
+  <script defer src="./pages.js?v=2.2.0"
     onload="window.__UMEAL_TRACK_SCRIPT('pages.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('pages.js')"></script>
 
@@ -373,9 +373,9 @@
     onload="window.__UMEAL_TRACK_SCRIPT('administration.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('administration.js')"></script>
 
-  <script defer src="./settings.js?v=1.0.0"
-    onload="window.__UMEAL_TRACK_SCRIPT('settings.js')"
-    onerror="window.__UMEAL_SCRIPT_ERROR('settings.js')"></script>
+  <script defer src="./parametres.js?v=1.0.2"
+    onload="window.__UMEAL_TRACK_SCRIPT('parametres.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('parametres.js')"></script>
 
   <script defer src="./mediatheque.js?v=2.0.0"
     onload="window.__UMEAL_TRACK_SCRIPT('mediatheque.js')"
@@ -401,7 +401,7 @@
        7. APPLICATION PRINCIPALE
   ========================================================== -->
 
-  <script defer src="./app.js?v=3.2.0"
+  <script defer src="./app.js?v=3.4.1"
     onload="window.__UMEAL_TRACK_SCRIPT('app.js')"
     onerror="window.__UMEAL_SCRIPT_ERROR('app.js')"></script>
 
@@ -461,9 +461,13 @@
           );
         }
 
-        if (window.UM?.setClient) {
-          window.UM.setClient(window.supabaseClient);
+        if (!window.UM?.setClient) {
+          throw new Error(
+            "UM.setClient est indisponible. Vérifier core.js."
+          );
         }
+
+        window.UM.setClient(window.supabaseClient);
 
         if (!window.UMApp || typeof window.UMApp.init !== "function") {
           throw new Error(
@@ -484,6 +488,8 @@
 
       } catch (err) {
 
+        const errorMessage = String(err?.message || err);
+
         window.__UMEAL_ERRORS.push({
           type: "AppInit",
           message: String(err?.stack || err)
@@ -497,33 +503,38 @@
         const root = document.getElementById("app-root");
 
         if (root) {
-          root.innerHTML = `
-            <div style="
-              max-width:650px;
-              margin:35px auto;
-              padding:22px;
-              background:#fff;
-              border:1px solid #fca5a5;
-              border-radius:10px;
-              font-family:Arial,sans-serif;
-            ">
-              <h2 style="color:#713C45;">Initialisation impossible</h2>
-              <p>U-MEAL PRO n'a pas pu démarrer correctement.</p>
-              <pre style="
-                white-space:pre-wrap;
-                color:#991b1b;
-                font-size:12px;
-              ">${String(err?.message || err)}</pre>
-              <button onclick="location.reload()" style="
-                padding:10px 16px;
-                background:#356B35;
-                color:white;
-                border:0;
-                border-radius:6px;
-                cursor:pointer;
-              ">Réessayer</button>
-            </div>
-          `;
+          root.replaceChildren();
+
+          const container = document.createElement("div");
+          container.style.cssText =
+            "max-width:650px;margin:35px auto;padding:22px;" +
+            "background:#fff;border:1px solid #fca5a5;" +
+            "border-radius:10px;font-family:Arial,sans-serif;";
+
+          const heading = document.createElement("h2");
+          heading.textContent = "Initialisation impossible";
+          heading.style.color = "#713C45";
+
+          const paragraph = document.createElement("p");
+          paragraph.textContent =
+            "U-MEAL PRO n'a pas pu démarrer correctement.";
+
+          const error = document.createElement("pre");
+          error.textContent = errorMessage;
+          error.style.cssText =
+            "white-space:pre-wrap;color:#991b1b;font-size:12px;";
+
+          const retry = document.createElement("button");
+          retry.textContent = "Réessayer";
+          retry.style.cssText =
+            "padding:10px 16px;background:#356B35;color:white;" +
+            "border:0;border-radius:6px;cursor:pointer;";
+          retry.addEventListener("click", function () {
+            location.reload();
+          });
+
+          container.append(heading, paragraph, error, retry);
+          root.appendChild(container);
         }
 
       }
@@ -582,6 +593,10 @@
           nombre_pages_enregistrees: pageNames.length,
           pages_enregistrees: pageNames,
 
+          module_parametres: !!pages.parametres,
+          version_module_parametres:
+            pages.parametres?.version || null,
+
           module_responsabilites: !!pages.responsabilites,
           fonction_render_responsabilites:
             typeof pages.responsabilites?.render,
@@ -615,10 +630,14 @@
         }
 
         panel.classList.toggle("has-errors", hasErrors);
+        panel.replaceChildren();
 
-        panel.textContent =
+        const diagnosticText = document.createTextNode(
           "DIAGNOSTIC U-MEAL PRO\n\n" +
-          JSON.stringify(diagnostic, null, 2);
+          JSON.stringify(diagnostic, null, 2)
+        );
+
+        panel.appendChild(diagnosticText);
 
         const closeButton = document.createElement("button");
         closeButton.textContent = "Fermer le diagnostic";
@@ -658,4 +677,3 @@
 
 </body>
 </html>
-
