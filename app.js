@@ -3,27 +3,24 @@
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION & ROUTAGE
  * Fichier : app.js
- * VERSION : 3.4.2
+ * VERSION : 3.4.3
  * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
  *
- * CORRECTIONS V3.4.2 :
- * - Restauration de la dernière route valide après connexion.
- * - Conservation de la route active lors du changement d'organisation.
- * - Protection contre les rendus déclenchés en double.
- * - Attente du chargement des organisations.
- * - Vérification du contexte utilisateur et organisation après montage.
- * - Protection contre les montages obsolètes.
- * - Gestion de la connexion et de la déconnexion.
- * - Synchronisation hors ligne avec l'organisation active.
- * - Conservation des fonctionnalités existantes.
+ * CORRECTIONS V3.4.3 :
+ * - Affichage du logo officiel AP2MD-DOUKÉ sur l'écran de connexion.
+ * - Utilisation de l'image existante ./ap2md-logo.png.
+ * - Fallback visuel si le logo est momentanément indisponible.
+ * - Conservation de la restauration de la dernière route.
+ * - Conservation de l'authentification et de la déconnexion.
+ * - Conservation de toutes les fonctionnalités v3.4.2.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.2';
+  const APP_VERSION = '3.4.3';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound342';
+  const EVENT_BIND_KEY = '__umAppBound343';
 
   const state = {
     initialized: false,
@@ -276,19 +273,45 @@
         ">
 
           <div style="text-align:center;margin-bottom:25px;">
+
             <div style="
-              width:58px;
-              height:58px;
-              margin:0 auto 14px;
-              border-radius:14px;
-              background:#356B35;
-              color:white;
+              width:110px;
+              height:110px;
+              margin:0 auto 16px;
               display:flex;
               align-items:center;
               justify-content:center;
-              font-size:25px;
-              font-weight:800;
-            ">U</div>
+              background:#ffffff;
+              border-radius:14px;
+              overflow:hidden;
+            ">
+              <img
+                id="um-login-logo"
+                src="./ap2md-logo.png"
+                alt="Logo officiel de l'ONG AP2MD-DOUKÉ"
+                style="
+                  display:block;
+                  width:100%;
+                  height:100%;
+                  object-fit:contain;
+                "
+              >
+              <span
+                id="um-login-logo-fallback"
+                style="
+                  display:none;
+                  width:58px;
+                  height:58px;
+                  border-radius:14px;
+                  background:#356B35;
+                  color:#ffffff;
+                  align-items:center;
+                  justify-content:center;
+                  font-size:25px;
+                  font-weight:800;
+                "
+              >U</span>
+            </div>
 
             <h2 style="
               color:#356B35;
@@ -394,6 +417,26 @@
         </div>
       </section>
     `;
+
+    // Gestion du logo et de son affichage de secours.
+    const loginLogo = container.querySelector('#um-login-logo');
+    const logoFallback = container.querySelector(
+      '#um-login-logo-fallback'
+    );
+
+    if (loginLogo) {
+      loginLogo.addEventListener('error', function () {
+        loginLogo.style.display = 'none';
+
+        if (logoFallback) {
+          logoFallback.style.display = 'flex';
+        }
+
+        console.error(
+          '[U-MEAL PRO] Logo introuvable : ./ap2md-logo.png'
+        );
+      });
+    }
 
     const form = container.querySelector('#um-login-form');
 
@@ -708,8 +751,6 @@
         return false;
       }
 
-      // Restaurer la dernière route valide après connexion.
-      // Si elle n'existe plus, revenir à la page d'accueil.
       const initialRoute = resolveInitialRoute();
 
       return navigate(
@@ -850,8 +891,6 @@
       renderShell();
     });
 
-    // Navigation des liens hors du shell.
-    // Les clics dans le shell sont déjà traités par ui.js.
     document.addEventListener('click', event => {
       const link = event.target?.closest?.('[data-um-route]');
 
@@ -1049,6 +1088,4 @@
   );
 
 })();
-
-
 
