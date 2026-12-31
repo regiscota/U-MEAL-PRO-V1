@@ -1,17 +1,28 @@
 
+
 /* ============================================================================
  * U-MEAL PRO V1
  * SAUVEGARDE LOCALE, BROUILLONS, SNAPSHOTS & FILE DE SYNCHRONISATION
  * Fichier : sauvegarde.js
- * VERSION : 2.2.0
- * Compatible : core.js v7.3.5 / responsabilites.js v1.9.6 / super-api v1.9.4
- * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
+ * VERSION : 2.2.1
+ * Compatible : core.js v7.3.7+ / app.js v3.4.1+
+ *
+ * CORRECTIONS V2.2.1 :
+ * - Résolution des organisations via l'API publique du Core.
+ * - Isolation stricte par utilisateur et organisation.
+ * - Conservation des champs supplémentaires des brouillons.
+ * - Validation renforcée des opérations de synchronisation.
+ * - Retrait immédiat des opérations confirmées par le serveur.
+ * - Conservation des opérations en cas de changement d'organisation.
+ * - Gestion des erreurs et des tentatives de synchronisation.
+ * - Conservation des snapshots lors d'un changement d'organisation.
+ * - Aucun effacement automatique des données locales.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const SAVE_VERSION = '2.2.0';
+  const SAVE_VERSION = '2.2.1';
   const MAX_DRAFTS_PER_ORG = 100;
   const MAX_QUEUE_PER_ORG = 250;
 
@@ -49,7 +60,8 @@
       return um.state.online;
     }
 
-    return typeof navigator === 'undefined' || navigator.onLine !== false;
+    return typeof navigator === 'undefined' ||
+      navigator.onLine !== false;
   }
 
   function getStorage(kind) {
@@ -71,11 +83,32 @@
     }
   }
 
+  // ============================================================
+  // CONTEXTE UTILISATEUR ET ORGANISATION
+  // ============================================================
+
   function getAccessibleOrganizations() {
     const um = getUM();
-    const organizations = um?.state?.organizations;
 
-    return Array.isArray(organizations) ? organizations : [];
+    if (typeof um?.organizations === 'function') {
+      const result = um.organizations();
+
+      if (Array.isArray(result)) return result;
+    }
+
+    return Array.isArray(um?.state?.organizations)
+      ? um.state.organizations
+      : [];
+  }
+
+  function getActiveOrganization() {
+    const um = getUM();
+
+    if (typeof um?.organization === 'function') {
+      return um.organization();
+    }
+
+    return um?.state?.organization || null;
   }
 
   function resolveOrgId(overrideOrgId) {
@@ -85,18 +118,20 @@
     if (requestedId) {
       if (!isValidUuid(requestedId)) return null;
 
-      const activeId = clean(um?.state?.organization?.id);
+      const activeId = clean(
+        getActiveOrganization()?.id
+      );
 
       if (activeId === requestedId) return requestedId;
 
       const accessible = getAccessibleOrganizations().some(
-        (org) => clean(org?.id) === requestedId
+        org => clean(org?.id) === requestedId
       );
 
       return accessible ? requestedId : null;
     }
 
-    if (um && typeof um.requireOrganization === 'function') {
+    if (typeof um?.requireOrganization === 'function') {
       try {
         const id = um.requireOrganization();
 
@@ -106,30 +141,44 @@
       }
     }
 
-    const activeId = clean(um?.state?.organization?.id);
+    const activeId = clean(
+      getActiveOrganization()?.id
+    );
 
     return isValidUuid(activeId) ? activeId : null;
   }
 
   function isActiveOrganization(orgId) {
-    const um = getUM();
-
-    return clean(um?.state?.organization?.id) === clean(orgId);
+    return clean(getActiveOrganization()?.id) === clean(orgId);
   }
 
   function resolveUserId() {
     const um = getUM();
 
-    const uid = um?.state?.user?.id ||
-      (typeof um?.user === 'function' ? um.user()?.id : null) ||
-      'anon';
+    const uid =
+      um?.state?.user?.id ||
+      (typeof um?.user === 'function'
+        ? um.user()?.id
+        : null);
 
-    return clean(uid) || 'anon';
+    return clean(uid);
   }
 
   function scopedKey(orgId, suffix) {
-    return `umeal_v1_save_${orgId}_${resolveUserId()}_${suffix}`;
+    const userId = resolveUserId();
+
+    if (!userId) {
+      throw new Error(
+        'Utilisateur non authentifié : stockage personnel indisponible.'
+      );
+    }
+
+    return `umeal_v1_save_${orgId}_${userId}_${suffix}`;
   }
+
+  // ============================================================
+  // STOCKAGE JSON
+  // ============================================================
 
   function readJson(store, key, fallback) {
     if (!store) return fallback;
@@ -168,30 +217,42 @@
     }
   }
 
-  /* ----------------------------------------------------------
-     1. BROUILLONS
-     ---------------------------------------------------------- */
+  function createId(prefix) {
+    return `${prefix}_${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 9)}`;
+  }
+
+  // ============================================================
+  // 1. BROUILLONS
+  // ============================================================
 
   function listDrafts(orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
 
-    if (!orgId) return [];
+    if (!orgId || !resolveUserId()) return [];
 
-    const ls = getStorage('local');
+    let key;
+
+    try {
+      key = scopedKey(orgId, 'drafts');
+    } catch (_) {
+      return [];
+    }
 
     const items = readJson(
-      ls,
-      scopedKey(orgId, 'drafts'),
+      getStorage('local'),
+      key,
       []
     );
 
     if (!Array.isArray(items)) return [];
 
-    return items.filter(
-      (item) =>
-        item &&
-        typeof item === 'object' &&
-        item.organization_id === orgId
+    return items.filter(item =>
+      item &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      clean(item.organization_id) === orgId
     );
   }
 
@@ -204,18 +265,27 @@
       );
     }
 
-    if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+    if (!resolveUserId()) {
+      throw new Error(
+        'Utilisateur non authentifié : impossible d’enregistrer le brouillon.'
+      );
+    }
+
+    if (
+      !draft ||
+      typeof draft !== 'object' ||
+      Array.isArray(draft)
+    ) {
       throw new Error('Contenu du brouillon invalide.');
     }
 
-    const ls = getStorage('local');
     const now = new Date().toISOString();
     const existing = listDrafts(orgId);
 
-    const id = clean(draft.id) ||
-      `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const id = clean(draft.id) || createId('draft');
 
-    const record = {
+    // Conserver les champs spécifiques des modules.
+    const record = Object.assign({}, draft, {
       id,
       organization_id: orgId,
       module: clean(draft.module) || 'responsabilites',
@@ -225,16 +295,16 @@
       sync_status: 'local_only',
       updated_at: now,
       created_at: clean(draft.created_at) || now
-    };
+    });
 
     const filtered = existing.filter(
-      (item) => item.id !== id
+      item => clean(item.id) !== id
     );
 
     filtered.unshift(record);
 
     writeJson(
-      ls,
+      getStorage('local'),
       scopedKey(orgId, 'drafts'),
       filtered.slice(0, MAX_DRAFTS_PER_ORG)
     );
@@ -247,43 +317,47 @@
 
     if (!orgId || !clean(draftId)) return false;
 
-    const ls = getStorage('local');
-
     const next = listDrafts(orgId).filter(
-      (item) => item.id !== draftId
+      item => clean(item.id) !== clean(draftId)
     );
 
     return writeJson(
-      ls,
+      getStorage('local'),
       scopedKey(orgId, 'drafts'),
       next
     );
   }
 
-  /* ----------------------------------------------------------
-     2. FILE DE SYNCHRONISATION
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 2. FILE DE SYNCHRONISATION
+  // ============================================================
 
   function getQueue(orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
 
-    if (!orgId) return [];
+    if (!orgId || !resolveUserId()) return [];
 
-    const ls = getStorage('local');
+    let key;
+
+    try {
+      key = scopedKey(orgId, 'queue');
+    } catch (_) {
+      return [];
+    }
 
     const items = readJson(
-      ls,
-      scopedKey(orgId, 'queue'),
+      getStorage('local'),
+      key,
       []
     );
 
     if (!Array.isArray(items)) return [];
 
-    return items.filter(
-      (item) =>
-        item &&
-        typeof item === 'object' &&
-        item.organization_id === orgId
+    return items.filter(item =>
+      item &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      clean(item.organization_id) === orgId
     );
   }
 
@@ -291,11 +365,21 @@
     const orgId = resolveOrgId(orgIdOverride);
 
     if (!orgId) {
-      throw new Error('Organisation inaccessible pour cette file.');
+      throw new Error(
+        'Organisation inaccessible pour cette file.'
+      );
+    }
+
+    if (!resolveUserId()) {
+      throw new Error(
+        'Utilisateur non authentifié.'
+      );
     }
 
     if (!Array.isArray(items)) {
-      throw new Error('Format de file de synchronisation invalide.');
+      throw new Error(
+        'Format de file de synchronisation invalide.'
+      );
     }
 
     if (items.length > MAX_QUEUE_PER_ORG) {
@@ -304,25 +388,38 @@
       );
     }
 
-    const validItems = items.filter(
-      (item) =>
-        item &&
-        typeof item === 'object' &&
-        item.organization_id === orgId
-    );
+    const ids = new Set();
 
-    if (validItems.length !== items.length) {
-      throw new Error(
-        'La file contient des opérations associées à une autre organisation.'
-      );
+    for (const item of items) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        Array.isArray(item) ||
+        clean(item.organization_id) !== orgId ||
+        !clean(item.id) ||
+        !item.payload ||
+        typeof item.payload !== 'object' ||
+        Array.isArray(item.payload) ||
+        !clean(item.payload.action)
+      ) {
+        throw new Error(
+          'La file contient une opération invalide ou associée à une autre organisation.'
+        );
+      }
+
+      if (ids.has(clean(item.id))) {
+        throw new Error(
+          'La file contient des identifiants d’opération en double.'
+        );
+      }
+
+      ids.add(clean(item.id));
     }
 
-    const ls = getStorage('local');
-
     return writeJson(
-      ls,
+      getStorage('local'),
       scopedKey(orgId, 'queue'),
-      validItems
+      items
     );
   }
 
@@ -335,6 +432,12 @@
       );
     }
 
+    if (!resolveUserId()) {
+      throw new Error(
+        'Utilisateur non authentifié.'
+      );
+    }
+
     const payload =
       entry?.payload &&
       typeof entry.payload === 'object' &&
@@ -343,7 +446,9 @@
         : null;
 
     if (!payload || !clean(payload.action)) {
-      throw new Error('Opération invalide : action manquante.');
+      throw new Error(
+        'Opération invalide : action manquante.'
+      );
     }
 
     const action = clean(payload.action);
@@ -382,8 +487,7 @@
     const now = new Date().toISOString();
 
     const record = {
-      id: clean(entry?.id) ||
-        `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: clean(entry?.id) || createId('q'),
       organization_id: orgId,
       label: clean(entry?.label) || action,
       payload,
@@ -394,6 +498,12 @@
       updated_at: now
     };
 
+    if (queue.some(item => item.id === record.id)) {
+      throw new Error(
+        'Cette opération existe déjà dans la file de synchronisation.'
+      );
+    }
+
     queue.unshift(record);
 
     setQueue(queue, orgId);
@@ -401,9 +511,9 @@
     return record;
   }
 
-  /* ----------------------------------------------------------
-     3. SYNCHRONISATION
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 3. SYNCHRONISATION
+  // ============================================================
 
   async function flushQueue(orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
@@ -416,10 +526,12 @@
       };
     }
 
+    const initialQueue = getQueue(orgId);
+
     if (state.flushing || !isOnline()) {
       return {
         flushed: 0,
-        remaining: getQueue(orgId).length,
+        remaining: initialQueue.length,
         skipped: true
       };
     }
@@ -427,7 +539,7 @@
     if (!isActiveOrganization(orgId)) {
       return {
         flushed: 0,
-        remaining: getQueue(orgId).length,
+        remaining: initialQueue.length,
         error: 'Cette organisation n’est plus active.'
       };
     }
@@ -437,14 +549,12 @@
     if (!um || typeof um.callSuperApi !== 'function') {
       return {
         flushed: 0,
-        remaining: getQueue(orgId).length,
+        remaining: initialQueue.length,
         error: 'Service API indisponible.'
       };
     }
 
-    const queue = getQueue(orgId);
-
-    if (queue.length === 0) {
+    if (initialQueue.length === 0) {
       return {
         flushed: 0,
         remaining: 0
@@ -456,76 +566,109 @@
     state.lastError = null;
 
     let flushed = 0;
-    let remaining = queue.slice();
+    let remaining = initialQueue.slice();
+    let stopped = false;
 
     try {
-      const failedItems = [];
+      for (let index = 0; index < initialQueue.length; index++) {
+        const item = initialQueue[index];
 
-      for (let index = 0; index < queue.length; index++) {
-        const item = queue[index];
-
-        if (!item || item.organization_id !== orgId) {
+        if (
+          !item ||
+          clean(item.organization_id) !== orgId
+        ) {
+          remaining = initialQueue.slice(index + 1);
           continue;
         }
 
         if (!isOnline() || !isActiveOrganization(orgId)) {
-          remaining = failedItems.concat(queue.slice(index));
+          stopped = true;
+          remaining = initialQueue.slice(index);
           break;
         }
 
         try {
-          await um.callSuperApi(
+          const result = await um.callSuperApi(
             item.payload,
             { requireOrg: true }
           );
 
+          // Certaines fonctions peuvent retourner une erreur
+          // dans leur résultat sans rejeter la promesse.
+          if (
+            result?.error ||
+            result?.success === false ||
+            result?.ok === false
+          ) {
+            throw new Error(
+              result?.error?.message ||
+              result?.message ||
+              'Le serveur a refusé cette opération.'
+            );
+          }
+
           flushed++;
+
+          // Retirer immédiatement l'opération confirmée.
+          // Cela réduit le risque de répétition après interruption.
+          remaining = initialQueue.slice(index + 1);
+
+          try {
+            setQueue(remaining, orgId);
+          } catch (storageError) {
+            state.lastError =
+              storageError?.message ||
+              'Impossible de mettre à jour la file locale.';
+
+            remaining = getQueue(orgId);
+            stopped = true;
+            break;
+          }
+
+          // Si l'organisation a changé pendant l'appel serveur,
+          // on conserve les opérations restantes dans son espace.
+          if (!isActiveOrganization(orgId)) {
+            stopped = true;
+            break;
+          }
+
         } catch (err) {
-          const msg = clean(err?.message) ||
+          const msg =
+            clean(err?.message) ||
             'Erreur de synchronisation.';
 
           state.lastError = msg;
 
-          failedItems.push(
-            Object.assign({}, item, {
-              status: 'failed',
-              attempts: Number(item.attempts || 0) + 1,
-              last_error: msg,
-              updated_at: new Date().toISOString()
-            })
-          );
+          const failedItem = Object.assign({}, item, {
+            status: 'failed',
+            attempts: Number(item.attempts || 0) + 1,
+            last_error: msg,
+            updated_at: new Date().toISOString()
+          });
 
-          remaining = failedItems.concat(queue.slice(index + 1));
+          remaining = [
+            failedItem,
+            ...initialQueue.slice(index + 1)
+          ];
+
+          try {
+            setQueue(remaining, orgId);
+          } catch (storageError) {
+            state.lastError =
+              `${msg} Mise à jour locale impossible : ${storageError?.message || 'erreur de stockage'}`;
+          }
+
+          stopped = true;
           break;
         }
-
-        remaining = queue.slice(index + 1);
       }
 
-      /*
-       * Si toutes les opérations ont été traitées,
-       * seules les opérations en échec restent dans la file.
-       */
-      if (
-        remaining.length === 0 &&
-        failedItems.length > 0
-      ) {
-        remaining = failedItems;
-      }
-
-      /*
-       * Ne jamais écrire dans une file devenue inaccessible
-       * après un changement d’organisation.
-       */
-      if (isActiveOrganization(orgId)) {
-        setQueue(remaining, orgId);
-      } else {
-        remaining = queue;
-      }
+      // Actualiser le nombre réel d'opérations restantes.
+      remaining = getQueue(orgId);
 
       state.lastFlushAt = new Date().toISOString();
 
-      if (flushed > 0 && typeof window !== 'undefined') {
+      if (flushed > 0) {
         window.dispatchEvent(
           new CustomEvent('um:syncFlushed', {
             detail: {
@@ -540,10 +683,13 @@
       return {
         flushed,
         remaining: remaining.length,
+        stopped,
         lastError: state.lastError
       };
+
     } catch (err) {
-      state.lastError = clean(err?.message) ||
+      state.lastError =
+        clean(err?.message) ||
         'Erreur inattendue pendant la synchronisation.';
 
       return {
@@ -551,26 +697,28 @@
         remaining: getQueue(orgId).length,
         error: state.lastError
       };
+
     } finally {
       state.flushing = false;
       state.flushingOrgId = null;
     }
   }
 
-  /* ----------------------------------------------------------
-     4. SNAPSHOTS DE SESSION
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 4. SNAPSHOTS DE SESSION
+  // ============================================================
 
   function saveSnapshot(key, data, orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
 
     if (!orgId) return false;
 
-    const ss = getStorage('session');
+    const snapshotKey =
+      `snap_${clean(key) || 'default'}`;
 
     return writeJson(
-      ss,
-      scopedKey(orgId, `snap_${clean(key) || 'default'}`),
+      getStorage('session'),
+      scopedKey(orgId, snapshotKey),
       {
         organization_id: orgId,
         saved_at: new Date().toISOString(),
@@ -584,15 +732,19 @@
 
     if (!orgId) return null;
 
-    const ss = getStorage('session');
-
     const snap = readJson(
-      ss,
-      scopedKey(orgId, `snap_${clean(key) || 'default'}`),
+      getStorage('session'),
+      scopedKey(
+        orgId,
+        `snap_${clean(key) || 'default'}`
+      ),
       null
     );
 
-    if (!snap || snap.organization_id !== orgId) {
+    if (
+      !snap ||
+      clean(snap.organization_id) !== orgId
+    ) {
       return null;
     }
 
@@ -600,14 +752,13 @@
   }
 
   function clearOrgCache(orgIdOverride) {
-    /*
-     * Le nettoyage d’un ancien cache de session ne nécessite
-     * pas que l’organisation soit encore active.
-     * L’identifiant doit toutefois être un UUID valide.
-     */
     const orgId = clean(orgIdOverride);
 
     if (!isValidUuid(orgId)) return false;
+
+    const userId = resolveUserId();
+
+    if (!userId) return false;
 
     const ss = getStorage('session');
 
@@ -615,7 +766,7 @@
 
     try {
       const prefix =
-        `umeal_v1_save_${orgId}_${resolveUserId()}_snap_`;
+        `umeal_v1_save_${orgId}_${userId}_snap_`;
 
       const keys = [];
 
@@ -627,28 +778,31 @@
         }
       }
 
-      keys.forEach((key) => ss.removeItem(key));
+      keys.forEach(key => ss.removeItem(key));
 
       return true;
+
     } catch (_) {
       return false;
     }
   }
 
-  /* ----------------------------------------------------------
-     5. ÉTAT DE SYNCHRONISATION
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 5. ÉTAT DE SYNCHRONISATION
+  // ============================================================
 
   function getSyncStatus(orgIdOverride) {
     const orgId = resolveOrgId(orgIdOverride);
     const queue = orgId ? getQueue(orgId) : [];
 
     const failed = queue.filter(
-      (item) => item.status === 'failed'
+      item => item.status === 'failed'
     ).length;
 
     const online = isOnline();
-    const flushing = state.flushing &&
+
+    const flushing =
+      state.flushing &&
       (!orgId || state.flushingOrgId === orgId);
 
     return {
@@ -675,42 +829,42 @@
     };
   }
 
-  /* ----------------------------------------------------------
-     6. ÉVÉNEMENTS AUTOMATIQUES
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 6. ÉVÉNEMENTS AUTOMATIQUES
+  // ============================================================
 
   if (
     typeof window !== 'undefined' &&
-    !window.__umSauvegardeBound
+    !window.__umSauvegardeBound221
   ) {
-    window.__umSauvegardeBound = true;
+    window.__umSauvegardeBound221 = true;
 
     window.addEventListener('online', () => {
-      flushQueue().catch((err) => {
-        state.lastError = clean(err?.message);
-      });
-    });
-
-    window.addEventListener('um:connectivityChanged', (ev) => {
-      if (ev?.detail?.online) {
-        flushQueue().catch((err) => {
+      if (isOnline()) {
+        flushQueue().catch(err => {
           state.lastError = clean(err?.message);
         });
       }
     });
 
-    window.addEventListener('um:organizationChanged', (ev) => {
-      const previousId = ev?.detail?.previousId;
-
-      if (previousId && isValidUuid(previousId)) {
-        clearOrgCache(previousId);
+    window.addEventListener(
+      'um:connectivityChanged',
+      event => {
+        if (event?.detail?.online) {
+          flushQueue().catch(err => {
+            state.lastError = clean(err?.message);
+          });
+        }
       }
-    });
+    );
+
+    // Les snapshots de l'ancienne organisation sont conservés.
+    // Aucun nettoyage automatique lors d'un changement d'organisation.
   }
 
-  /* ----------------------------------------------------------
-     7. EXPOSITION DU MODULE
-     ---------------------------------------------------------- */
+  // ============================================================
+  // 7. EXPOSITION DU MODULE
+  // ============================================================
 
   const um = getUM();
 
@@ -719,6 +873,7 @@
 
     um.modules.sauvegarde = {
       version: SAVE_VERSION,
+      state,
       saveDraft,
       listDrafts,
       removeDraft,
@@ -734,6 +889,12 @@
   }
 
   if (typeof window !== 'undefined') {
-    window.UMSauvegarde = um?.modules?.sauvegarde || null;
+    window.UMSauvegarde =
+      um?.modules?.sauvegarde || null;
   }
+
+  console.info(
+    `[U-MEAL PRO] Sauvegarde v${SAVE_VERSION} chargée.`
+  );
+
 })();
