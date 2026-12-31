@@ -1073,9 +1073,7 @@
     );
   }
 
-  console.info(
-    `[U-MEAL PRO] App v${APP_VERSION} chargé.`
-  );
+ const APP_VERSION = '3.4.6'; 
 
 })();
 
