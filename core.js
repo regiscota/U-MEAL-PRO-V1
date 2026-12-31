@@ -2,28 +2,28 @@
 
 /* ============================================================================
  * U-MEAL PRO V1
- * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & CONTRATS
+ * NOYAU APPLICATIF, AUTHENTIFICATION, MULTI-ORGANISATION & GESTION DES RÔLES
  * Fichier : core.js
- * VERSION : 7.3.7
+ * VERSION : 7.3.8
  *
  * Compatible : responsabilites.js v1.9.7 / super-api v1.9.4+
  *
- * CORRECTIONS V7.3.7 :
- * - Alias UM.getSupabase() et UM.supabase() vers UM.getClient().
- * - Nettoyage de l'ancien écouteur Auth lors du changement de client.
- * - Réinitialisation du profil lors d'un changement de compte.
- * - Protection contre la réutilisation d'un ancien profil.
- * - Réinitialisation du contexte après erreur de session.
- * - Conservation des fonctions publiques de la version 7.3.6.
+ * CORRECTIONS V7.3.8 :
+ * - Référentiel central des rôles et responsabilités.
+ * - Distinction entre rôle global et rôle organisationnel.
+ * - Récupération du rôle dans l'organisation active.
+ * - Exposition des rôles aux modules de l'application.
+ * - Fonctions UM.getRole(), UM.getRoles(), UM.hasRole().
+ * - Conservation des rôles personnalisés sans privilège automatique.
+ * - Actualisation du contexte de rôle au changement d'organisation.
+ * - Conservation des fonctions publiques de la version 7.3.7.
  *
- * Charte :
- * Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const CORE_VERSION = '7.3.7';
+  const CORE_VERSION = '7.3.8';
   const STORAGE_BUCKET = 'umeal-media';
   const ORG_STORAGE_KEY = 'umeal_v1_active_org';
 
@@ -34,6 +34,161 @@
 
   UM.pages = UM.pages || {};
   UM.modules = UM.modules || {};
+
+  // ============================================================
+  // RÉFÉRENTIEL CENTRAL DES RÔLES
+  // ============================================================
+
+  const ROLE_DEFINITIONS = Object.freeze({
+    super_admin: {
+      code: 'super_admin',
+      label: 'Super administrateur',
+      scope: 'global',
+      administrative: true
+    },
+    org_admin: {
+      code: 'org_admin',
+      label: 'Administrateur d’organisation',
+      scope: 'organization',
+      administrative: true
+    },
+    project_manager: {
+      code: 'project_manager',
+      label: 'Gestionnaire de projet',
+      scope: 'organization',
+      administrative: false
+    },
+    meal_manager: {
+      code: 'meal_manager',
+      label: 'Responsable MEAL',
+      scope: 'organization',
+      administrative: false
+    },
+    field_officer: {
+      code: 'field_officer',
+      label: 'Agent de terrain',
+      scope: 'organization',
+      administrative: false
+    },
+    collector: {
+      code: 'collector',
+      label: 'Agent de collecte',
+      scope: 'organization',
+      administrative: false
+    },
+    viewer: {
+      code: 'viewer',
+      label: 'Observateur',
+      scope: 'organization',
+      administrative: false
+    },
+    data_controller: {
+      code: 'data_controller',
+      label: 'Contrôleur des données',
+      scope: 'organization',
+      administrative: false
+    },
+    field_supervisor: {
+      code: 'field_supervisor',
+      label: 'Superviseur terrain',
+      scope: 'organization',
+      administrative: false
+    },
+    data_manager: {
+      code: 'data_manager',
+      label: 'Gestionnaire des données',
+      scope: 'organization',
+      administrative: false
+    },
+    project_coordinator: {
+      code: 'project_coordinator',
+      label: 'Coordonnateur de projet',
+      scope: 'organization',
+      administrative: false
+    },
+    workflow_manager: {
+      code: 'workflow_manager',
+      label: 'Gestionnaire du circuit de validation',
+      scope: 'organization',
+      administrative: false
+    }
+  });
+
+  const ROLE_ALIASES = Object.freeze({
+    superadmin: 'super_admin',
+    super_administrator: 'super_admin',
+    administrateur_general: 'super_admin',
+
+    organization_admin: 'org_admin',
+    organization_administrator: 'org_admin',
+    admin_organisation: 'org_admin',
+    administrateur_organisation: 'org_admin',
+    administrateur_organisationnel: 'org_admin',
+
+    project_administrator: 'project_manager',
+    gestionnaire_projet: 'project_manager',
+    chef_projet: 'project_manager',
+
+    responsable_meal: 'meal_manager',
+    meal_officer: 'meal_manager',
+    responsable_suivi_evaluation: 'meal_manager',
+
+    agent_terrain: 'field_officer',
+    field_agent: 'field_officer',
+    field_worker: 'field_officer',
+
+    agent_collecte: 'collector',
+    data_collector: 'collector',
+    collecteur: 'collector',
+
+    observateur: 'viewer',
+    read_only: 'viewer',
+
+    controleur_donnees: 'data_controller',
+    data_quality_controller: 'data_controller',
+
+    superviseur_terrain: 'field_supervisor',
+    superviseur: 'field_supervisor',
+
+    gestionnaire_donnees: 'data_manager',
+
+    coordonnateur_projet: 'project_coordinator',
+    project_coordinator: 'project_coordinator',
+
+    gestionnaire_workflow: 'workflow_manager'
+  });
+
+  function normalizeRole(value) {
+    const role = clean(value)
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\s-]+/g, '_');
+
+    if (!role) return '';
+
+    return ROLE_ALIASES[role] || role;
+  }
+
+  function getRoleDefinition(value) {
+    const role = normalizeRole(value);
+    return ROLE_DEFINITIONS[role] || null;
+  }
+
+  function getRoleLabel(value) {
+    const role = normalizeRole(value);
+    return ROLE_DEFINITIONS[role]?.label || role || 'Non défini';
+  }
+
+  function getAllRoleDefinitions() {
+    return Object.values(ROLE_DEFINITIONS).map(role =>
+      Object.assign({}, role)
+    );
+  }
+
+  // ============================================================
+  // CONFIGURATION ET ÉTAT
+  // ============================================================
 
   UM.config = Object.assign(
     {
@@ -164,6 +319,102 @@
   }
 
   // ============================================================
+  // CONTEXTE DES RÔLES
+  // ============================================================
+
+  function getGlobalRole() {
+    return normalizeRole(
+      UM.state.profile?.global_role ||
+      UM.state.user?.global_role ||
+      ''
+    );
+  }
+
+  function getOrganizationRole() {
+    const org = UM.state.organization;
+
+    if (!org) return '';
+
+    return normalizeRole(
+      org.membership_role ||
+      org.role ||
+      ''
+    );
+  }
+
+  function getRole() {
+    return getOrganizationRole() || getGlobalRole();
+  }
+
+  function getRoles() {
+    const roles = [];
+
+    const globalRole = getGlobalRole();
+    const organizationRole = getOrganizationRole();
+
+    if (globalRole) roles.push(globalRole);
+
+    if (
+      organizationRole &&
+      !roles.includes(organizationRole)
+    ) {
+      roles.push(organizationRole);
+    }
+
+    return roles;
+  }
+
+  function hasRole(...expectedRoles) {
+    const expected = expectedRoles
+      .flat()
+      .map(normalizeRole)
+      .filter(Boolean);
+
+    if (!expected.length) return false;
+
+    return getRoles().some(role =>
+      expected.includes(role)
+    );
+  }
+
+  function isSuperAdmin() {
+    return getGlobalRole() === 'super_admin';
+  }
+
+  function isOrganizationAdmin() {
+    return hasRole('org_admin', 'super_admin');
+  }
+
+  function getRoleContext() {
+    return {
+      global_role: getGlobalRole(),
+      organization_role: getOrganizationRole(),
+      current_role: getRole(),
+      roles: getRoles(),
+      role_label: getRoleLabel(getRole()),
+      global_role_label: getRoleLabel(getGlobalRole()),
+      organization_role_label: getRoleLabel(
+        getOrganizationRole()
+      ),
+      organization_id: UM.state.organization?.id || null
+    };
+  }
+
+  function refreshUserRoleContext() {
+    if (!UM.state.user) return null;
+
+    const context = getRoleContext();
+
+    UM.state.user.global_role = context.global_role;
+    UM.state.user.organization_role =
+      context.organization_role;
+    UM.state.user.role = context.current_role;
+    UM.state.user.roles = context.roles;
+
+    return context;
+  }
+
+  // ============================================================
   // CLIENT SUPABASE
   // ============================================================
 
@@ -221,7 +472,6 @@
       unsubscribeAuth();
 
       UM.state.initialized = false;
-
       UM.state.session = null;
       UM.state.user = null;
       UM.state.profile = null;
@@ -340,6 +590,7 @@
 
     const previous = organization();
     const previousId = previous?.id || null;
+    const previousRole = getOrganizationRole();
 
     let next = normalizeOrganization(org);
 
@@ -379,11 +630,23 @@
 
     const nextId = next?.id || null;
 
+    refreshUserRoleContext();
+
     if (!opts.silent && previousId !== nextId) {
       dispatchEvent('um:organizationChanged', {
         previousId,
         organizationId: nextId,
-        organization: next
+        organization: next,
+        role: getRoleContext()
+      });
+    }
+
+    if (
+      !opts.silent &&
+      previousRole !== getOrganizationRole()
+    ) {
+      dispatchEvent('um:roleChanged', {
+        role: getRoleContext()
       });
     }
 
@@ -403,7 +666,8 @@
 
     dispatchEvent('um:organizationSwitched', {
       organizationId: selected.id,
-      organization: selected
+      organization: selected,
+      role: getRoleContext()
     });
 
     return selected;
@@ -435,13 +699,11 @@
         return null;
       }
 
-      // Organisation provisoire : elle sera validée
-      // par la liste des appartenances de l'utilisateur.
       UM.state.organization = next;
 
       return next;
 
-    } catch (error) {
+    } catch (_) {
       try {
         storage.removeItem(ORG_STORAGE_KEY);
       } catch (_) {}
@@ -507,14 +769,8 @@
   function toast(message, type) {
     const text = clean(message);
 
-    if (!text) return;
-
-    if (
-      typeof document === 'undefined' ||
-      !document.body
-    ) {
-      return;
-    }
+    if (!text || typeof document === 'undefined' ||
+        !document.body) return;
 
     const colors = {
       success: {
@@ -552,7 +808,6 @@
       'font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.08);';
 
     item.textContent = text;
-
     container.appendChild(item);
 
     setTimeout(() => {
@@ -561,9 +816,7 @@
   }
 
   async function confirmDialog(message) {
-    if (typeof window.confirm !== 'function') {
-      return false;
-    }
+    if (typeof window.confirm !== 'function') return false;
 
     return window.confirm(
       String(message || 'Confirmer cette opération ?')
@@ -576,6 +829,7 @@
 
   function applySession(session) {
     const authUser = session?.user || null;
+
     const previousUserId =
       UM.state.user?.id ||
       UM.state.session?.user?.id ||
@@ -583,8 +837,6 @@
 
     const nextUserId = authUser?.id || null;
 
-    // Un profil ne doit jamais être réutilisé
-    // pour un autre utilisateur.
     if (previousUserId !== nextUserId) {
       UM.state.profile = null;
     }
@@ -606,8 +858,15 @@
         authUser.email ||
         'Utilisateur',
       global_role:
+        normalizeRole(UM.state.profile?.global_role || ''),
+      organization_role: '',
+      role: normalizeRole(
         UM.state.profile?.global_role || ''
+      ),
+      roles: []
     };
+
+    refreshUserRoleContext();
 
     return UM.state.user;
   }
@@ -622,7 +881,6 @@
     ) {
       UM.state.sessionError =
         'Client Supabase Auth indisponible.';
-
       return null;
     }
 
@@ -677,18 +935,12 @@
     if (
       !client?.auth ||
       typeof client.auth.onAuthStateChange !== 'function'
-    ) {
-      return;
-    }
+    ) return;
 
-    // Ne pas réutiliser un abonnement provenant
-    // d'un ancien client Supabase.
     if (
       UM.state._authSubscription &&
       UM.state._authClient === client
-    ) {
-      return;
-    }
+    ) return;
 
     if (UM.state._authSubscription) {
       unsubscribeAuth();
@@ -722,7 +974,8 @@
           dispatchEvent('um:authChanged', {
             event,
             user: UM.state.user,
-            session: UM.state.session
+            session: UM.state.session,
+            role: getRoleContext()
           });
 
           const mustReload =
@@ -735,8 +988,6 @@
             );
 
           if (mustReload) {
-            // Évite les opérations Supabase directement
-            // dans le callback synchrone onAuthStateChange.
             setTimeout(() => {
               loadUserOrganizations({
                 force: true
@@ -808,11 +1059,7 @@
         );
       }
 
-      applySession(data.session);
-
       UM.state.profile = null;
-
-      // Reconstituer l'objet utilisateur sans ancien profil.
       applySession(data.session);
 
       clearOrganizationContext({
@@ -826,7 +1073,8 @@
       dispatchEvent('um:authChanged', {
         event: 'SIGNED_IN',
         user: UM.state.user,
-        session: UM.state.session
+        session: UM.state.session,
+        role: getRoleContext()
       });
 
       if (UM.state.organizationLoadError) {
@@ -856,7 +1104,6 @@
       );
 
       toast(message, 'error');
-
       throw error;
     }
   }
@@ -884,10 +1131,7 @@
 
     if (error) {
       throw new Error(
-        getErrorMessage(
-          error,
-          'Échec de la déconnexion.'
-        )
+        getErrorMessage(error, 'Échec de la déconnexion.')
       );
     }
 
@@ -903,7 +1147,8 @@
     dispatchEvent('um:authChanged', {
       event: 'SIGNED_OUT',
       user: null,
-      session: null
+      session: null,
+      role: getRoleContext()
     });
 
     toast('Déconnexion réussie.', 'success');
@@ -923,7 +1168,6 @@
       clearOrganizationContext({
         silent: true
       });
-
       return [];
     }
 
@@ -946,7 +1190,6 @@
       ++UM.state._organizationLoadSequence;
 
     UM.state._organizationLoadUserId = currentUserId;
-
     UM.state.organizationLoading = true;
     UM.state.organizationReady = false;
     UM.state.organizationLoadError = null;
@@ -1008,7 +1251,7 @@
 
     try {
       // --------------------------------------------------------
-      // 1. RÉCUPÉRATION DU PROFIL
+      // 1. PROFIL UTILISATEUR
       // --------------------------------------------------------
 
       const {
@@ -1041,11 +1284,13 @@
         );
       }
 
-      UM.state.profile = profile;
+      UM.state.profile = Object.assign({}, profile, {
+        global_role: normalizeRole(profile.global_role)
+      });
 
       if (UM.state.user) {
         UM.state.user.global_role =
-          profile.global_role || '';
+          normalizeRole(profile.global_role);
 
         if (profile.full_name) {
           UM.state.user.name = profile.full_name;
@@ -1053,12 +1298,14 @@
       }
 
       // --------------------------------------------------------
-      // 2. RÉCUPÉRATION DES ORGANISATIONS ACCESSIBLES
+      // 2. ORGANISATIONS ACCESSIBLES
       // --------------------------------------------------------
 
       let loadedOrganizations = [];
 
-      if (profile.global_role === 'super_admin') {
+      if (
+        normalizeRole(profile.global_role) === 'super_admin'
+      ) {
         const {
           data,
           error
@@ -1132,9 +1379,12 @@
 
             if (!normalized) return null;
 
+            const membershipRole =
+              normalizeRole(item.role || '');
+
             return Object.assign({}, normalized, {
-              membership_role: item.role || '',
-              role: item.role || ''
+              membership_role: membershipRole,
+              role: membershipRole
             });
           })
           .filter(Boolean);
@@ -1143,7 +1393,7 @@
       if (!isRequestCurrent()) return [];
 
       // --------------------------------------------------------
-      // 3. NORMALISATION ET DÉDUPLICATION
+      // 3. DÉDUPLICATION
       // --------------------------------------------------------
 
       const uniqueOrganizations = new Map();
@@ -1178,14 +1428,10 @@
           )
         : null;
 
-      let selectedOrganization = null;
-
-      if (currentAccessible) {
-        selectedOrganization = currentAccessible;
-      } else {
-        selectedOrganization =
-          finalOrganizations[0] || null;
-      }
+      const selectedOrganization =
+        currentAccessible ||
+        finalOrganizations[0] ||
+        null;
 
       setOrganization(selectedOrganization, {
         silent: true
@@ -1194,8 +1440,10 @@
       UM.state.organizationLoadError = null;
       UM.state.organizationReady = true;
 
+      const roleContext = refreshUserRoleContext();
+
       // --------------------------------------------------------
-      // 5. ÉVÉNEMENTS DE SYNCHRONISATION
+      // 5. ÉVÉNEMENTS
       // --------------------------------------------------------
 
       dispatchEvent('um:organizationsLoaded', {
@@ -1207,7 +1455,12 @@
       dispatchEvent('um:organizationContextReady', {
         organization: UM.state.organization,
         organizations: UM.state.organizations,
-        userId: currentUserId
+        userId: currentUserId,
+        role: roleContext
+      });
+
+      dispatchEvent('um:roleChanged', {
+        role: roleContext
       });
 
       return UM.state.organizations;
@@ -1221,8 +1474,6 @@
       );
 
       UM.state.organizationLoadError = message;
-
-      // Ne jamais conserver une organisation non vérifiée.
       UM.state.organizations = [];
 
       setOrganization(null, {
@@ -1238,12 +1489,12 @@
         error: message
       });
 
-      toast(message, 'error');
-
       console.error(
         '[U-MEAL PRO] Chargement des organisations :',
         error
       );
+
+      toast(message, 'error');
 
       return [];
 
@@ -1323,9 +1574,7 @@
 
     const result = await client.functions.invoke(
       'super-api',
-      {
-        body
-      }
+      { body }
     );
 
     if (!result) {
@@ -1366,9 +1615,7 @@
     if (
       UM.state._networkBound ||
       typeof window === 'undefined'
-    ) {
-      return;
-    }
+    ) return;
 
     UM.state._networkBound = true;
 
@@ -1383,15 +1630,8 @@
       });
     };
 
-    window.addEventListener(
-      'online',
-      updateOnline
-    );
-
-    window.addEventListener(
-      'offline',
-      updateOnline
-    );
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
 
     updateOnline();
   }
@@ -1433,10 +1673,8 @@
       setClient(client);
     }
 
-    // Restauration provisoire de l'organisation.
     restorePersistedOrganization();
 
-    // Vérification réelle de la session.
     await refreshSession();
 
     if (user()) {
@@ -1465,7 +1703,8 @@
       organizations: UM.state.organizations,
       organizationReady: UM.state.organizationReady,
       organizationLoadError:
-        UM.state.organizationLoadError
+        UM.state.organizationLoadError,
+      role: getRoleContext()
     });
 
     return UM.state;
@@ -1485,25 +1724,37 @@
     // Client Supabase
     getClient,
     setClient,
-
-    // Compatibilité avec les modules existants
     getSupabase: getClient,
     supabase: getClient,
 
     // Utilisateur
     user,
 
-    // Organisation active
+    // Organisations
     organization,
     organizations,
     requireOrganization,
     setOrganization,
     switchOrganization,
-
-    // Compatibilité anciens modules
     switchOrg: switchOrganization,
 
-    // État de synchronisation
+    // Rôles
+    ROLE_DEFINITIONS,
+    ROLE_ALIASES,
+    normalizeRole,
+    getRoleDefinition,
+    getRoleLabel,
+    getAllRoleDefinitions,
+    getGlobalRole,
+    getOrganizationRole,
+    getRole,
+    getRoles,
+    getRoleContext,
+    hasRole,
+    isSuperAdmin,
+    isOrganizationAdmin,
+
+    // État organisationnel
     isOrganizationReady,
     getOrganizationLoadError,
 
@@ -1531,3 +1782,4 @@
   );
 
 })();
+
