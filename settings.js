@@ -1,28 +1,29 @@
 
+
 /* =========================================================
    U-MEAL PRO
    MODULE PARAMÈTRES
-   Version 1.0.1
+   Version 1.0.2
 
    Compatible avec :
-   - core.js 7.3.0+
-   - ui.js 3.0+
-   - app.js 5.9+
+   - core.js 7.3.8+
+   - ui.js 2.2.2+
+   - app.js 3.4.1+
 
    Stockage :
-   - IndexedDB : settings
+   - IndexedDB : UMEAL_PRO_DATABASE
+   - Object store : settings
    - Isolation stricte par organisation
-   - Sauvegarde via UM.save()
-   - Lecture via UM.all()
+   - Accès IndexedDB direct, sans UM.all() ni UM.save()
 
-   CORRECTIONS V1.0.1 :
-   - Vérification stricte de l'organisation active
+   CORRECTIONS V1.0.2 :
+   - Suppression des dépendances UM.all() / UM.save()
+   - Accès direct à la base IndexedDB existante
+   - Aucune modification du schéma de la base
+   - Vérification de l'existence du magasin settings
+   - Conservation des préférences et de l'isolation organisationnelle
    - Protection contre les chargements asynchrones obsolètes
-   - Protection contre les changements d'organisation
-   - Recherche des paramètres avec plusieurs clés d'organisation
-   - Validation des préférences avant sauvegarde
    - Prévention des doubles soumissions
-   - Conservation des autres paramètres du module
    ========================================================= */
 
 (function () {
@@ -31,13 +32,14 @@
   const UM = window.UM;
 
   if (!UM) {
-    console.error('[U-MEAL PRO] UM indisponible pour settings.js');
+    console.error('[U-MEAL PRO] UM indisponible pour parametres.js');
     return;
   }
 
   UM.pages = UM.pages || {};
 
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
+  const DATABASE_NAME = 'UMEAL_PRO_DATABASE';
   const STORE = 'settings';
   const SETTING_KEY = 'application_preferences';
 
@@ -51,6 +53,7 @@
   });
 
   let renderSequence = 0;
+  let databasePromise = null;
 
   /* =====================================================
      1. OUTILS GÉNÉRAUX
@@ -72,15 +75,11 @@
     const node = document.createElement(tag);
 
     Object.entries(attributes || {}).forEach(([key, value]) => {
-      if (value === null || value === undefined) {
-        return;
-      }
+      if (value === null || value === undefined) return;
 
       if (key === 'className') {
         node.className = value;
-      } else if (key === 'text') {
-        node.textContent = value;
-      } else if (key === 'html') {
+      } else if (key === 'text' || key === 'html') {
         node.textContent = value;
       } else if (
         key.startsWith('on') &&
@@ -137,18 +136,14 @@
 
   function isSameOrganization(organizationId) {
     try {
-      const active = getOrganization();
-
-      return active.id === normalizeId(organizationId);
+      return getOrganization().id === normalizeId(organizationId);
     } catch (error) {
       return false;
     }
   }
 
   function getRecordOrganizationId(record) {
-    if (!record || typeof record !== 'object') {
-      return null;
-    }
+    if (!record || typeof record !== 'object') return null;
 
     return normalizeId(
       record.organization_id ||
@@ -159,22 +154,17 @@
   }
 
   function belongsToOrganization(record, organizationId) {
-    const recordOrgId = getRecordOrganizationId(record);
-    const expectedOrgId = normalizeId(organizationId);
-
     return Boolean(
-      recordOrgId &&
-      expectedOrgId &&
-      recordOrgId === expectedOrgId
+      getRecordOrganizationId(record) &&
+      normalizeId(organizationId) &&
+      getRecordOrganizationId(record) === normalizeId(organizationId)
     );
   }
 
   function showMessage(container, message, type) {
     const status = container.querySelector('#settings-status');
 
-    if (!status) {
-      return;
-    }
+    if (!status) return;
 
     status.textContent = message;
     status.style.display = 'block';
@@ -203,7 +193,195 @@
   }
 
   /* =====================================================
-     2. NORMALISATION DES PARAMÈTRES
+     2. ACCÈS INDEXEDDB
+     ===================================================== */
+
+  function openDatabase() {
+    if (!window.indexedDB) {
+      return Promise.reject(
+        new Error('IndexedDB n’est pas disponible dans ce navigateur.')
+      );
+    }
+
+    if (databasePromise) {
+      return databasePromise;
+    }
+
+    databasePromise = new Promise((resolve, reject) => {
+      let request;
+
+      try {
+        /*
+         * Aucun numéro de version n'est imposé :
+         * la version existante de la base est conservée.
+         */
+        request = indexedDB.open(DATABASE_NAME);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+
+      request.onupgradeneeded = function (event) {
+        /*
+         * Ne pas créer une nouvelle base vide par erreur.
+         * Une base inexistante ne doit pas être initialisée
+         * ici avec un schéma incomplet.
+         */
+        if (event.oldVersion === 0) {
+          request.transaction.abort();
+        }
+      };
+
+      request.onsuccess = function () {
+        const db = request.result;
+
+        if (!db.objectStoreNames.contains(STORE)) {
+          db.close();
+
+          reject(
+            new Error(
+              'Le magasin IndexedDB "settings" est absent de la base ' +
+              DATABASE_NAME +
+              '. Le schéma existant doit être vérifié avant toute modification.'
+            )
+          );
+
+          return;
+        }
+
+        db.onversionchange = function () {
+          db.close();
+          databasePromise = null;
+        };
+
+        resolve(db);
+      };
+
+      request.onerror = function () {
+        databasePromise = null;
+
+        reject(
+          request.error ||
+          new Error('Impossible d’ouvrir la base IndexedDB.')
+        );
+      };
+
+      request.onblocked = function () {
+        databasePromise = null;
+
+        reject(
+          new Error(
+            'Ouverture IndexedDB bloquée par un autre onglet. Fermez les autres sessions de U-MEAL PRO.'
+          )
+        );
+      };
+    });
+
+    return databasePromise;
+  }
+
+  function getAllSettings() {
+    return openDatabase().then(db => {
+      return new Promise((resolve, reject) => {
+        let transaction;
+
+        try {
+          transaction = db.transaction(STORE, 'readonly');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        const objectStore = transaction.objectStore(STORE);
+        const request = objectStore.getAll();
+
+        request.onsuccess = function () {
+          resolve(
+            Array.isArray(request.result)
+              ? request.result
+              : []
+          );
+        };
+
+        request.onerror = function () {
+          reject(
+            request.error ||
+            new Error('Lecture des paramètres impossible.')
+          );
+        };
+
+        transaction.onabort = function () {
+          reject(
+            transaction.error ||
+            new Error('Lecture IndexedDB interrompue.')
+          );
+        };
+      });
+    });
+  }
+
+  function saveSettingRecord(record) {
+    return openDatabase().then(db => {
+      return new Promise((resolve, reject) => {
+        let transaction;
+
+        try {
+          transaction = db.transaction(STORE, 'readwrite');
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        const objectStore = transaction.objectStore(STORE);
+
+        let request;
+
+        try {
+          /*
+           * Respecte la clé primaire existante du magasin.
+           * Si le magasin utilise une clé externe, l'identifiant
+           * du paramètre est fourni explicitement.
+           */
+          if (objectStore.keyPath === null) {
+            request = objectStore.put(record, record.id);
+          } else {
+            request = objectStore.put(record);
+          }
+        } catch (error) {
+          reject(error);
+          return;
+        }
+
+        request.onerror = function () {
+          reject(
+            request.error ||
+            new Error('Enregistrement des paramètres impossible.')
+          );
+        };
+
+        transaction.oncomplete = function () {
+          resolve(record);
+        };
+
+        transaction.onerror = function () {
+          reject(
+            transaction.error ||
+            new Error('Transaction IndexedDB échouée.')
+          );
+        };
+
+        transaction.onabort = function () {
+          reject(
+            transaction.error ||
+            new Error('Enregistrement IndexedDB interrompu.')
+          );
+        };
+      });
+    });
+  }
+
+  /* =====================================================
+     3. NORMALISATION DES PARAMÈTRES
      ===================================================== */
 
   function normalizeSettings(value) {
@@ -257,16 +435,10 @@
   }
 
   /* =====================================================
-     3. CONSTRUCTION DES CHAMPS
+     4. CONSTRUCTION DES CHAMPS
      ===================================================== */
 
-  function createField(
-    labelText,
-    name,
-    type,
-    value,
-    options
-  ) {
+  function createField(labelText, name, type, value, options) {
     const wrapper = element('div', {
       className: 'um-setting-field'
     });
@@ -296,9 +468,7 @@
           text: option.label
         });
 
-        opt.selected =
-          String(option.value) === String(value);
-
+        opt.selected = String(option.value) === String(value);
         input.appendChild(opt);
       });
 
@@ -334,7 +504,6 @@
     }
 
     label.htmlFor = input.id;
-
     wrapper.append(label, input);
 
     return wrapper;
@@ -349,19 +518,14 @@
     section.style.padding = '20px';
     section.style.marginBottom = '20px';
 
-    const heading = element('h3', {
-      text: title
-    });
-
+    const heading = element('h3', { text: title });
     heading.style.color = '#356B35';
     heading.style.marginTop = '0';
 
     section.appendChild(heading);
 
     if (description) {
-      const paragraph = element('p', {
-        text: description
-      });
+      const paragraph = element('p', { text: description });
 
       paragraph.style.color = '#666';
       paragraph.style.fontSize = '13px';
@@ -373,22 +537,14 @@
   }
 
   /* =====================================================
-     4. CHARGEMENT DES PARAMÈTRES
+     5. CHARGEMENT DES PARAMÈTRES
      ===================================================== */
 
   async function loadSettings(organizationId) {
-    if (typeof UM.all !== 'function') {
-      throw new Error(
-        'La fonction UM.all() est indisponible.'
-      );
-    }
-
     const expectedOrgId = normalizeId(organizationId);
 
     if (!expectedOrgId) {
-      throw new Error(
-        'Identifiant de l’organisation invalide.'
-      );
+      throw new Error('Identifiant de l’organisation invalide.');
     }
 
     if (!isSameOrganization(expectedOrgId)) {
@@ -397,7 +553,7 @@
       );
     }
 
-    const records = await UM.all(STORE);
+    const records = await getAllSettings();
 
     if (!isSameOrganization(expectedOrgId)) {
       throw new Error(
@@ -405,9 +561,7 @@
       );
     }
 
-    const list = Array.isArray(records) ? records : [];
-
-    const currentRecord = list.find(record => {
+    const currentRecord = records.find(record => {
       return (
         record &&
         record.key === SETTING_KEY &&
@@ -415,30 +569,24 @@
       );
     }) || null;
 
-    const settings = normalizeSettings(
-      currentRecord ? currentRecord.value : null
-    );
-
     return {
       organizationId: expectedOrgId,
       record: currentRecord,
-      settings: settings
+      settings: normalizeSettings(
+        currentRecord ? currentRecord.value : null
+      )
     };
   }
 
   /* =====================================================
-     5. COLLECTE ET VALIDATION DU FORMULAIRE
+     6. COLLECTE ET VALIDATION DU FORMULAIRE
      ===================================================== */
 
   function collectSettings(container) {
-    const form = container.querySelector(
-      '#umeal-settings-form'
-    );
+    const form = container.querySelector('#umeal-settings-form');
 
     if (!form) {
-      throw new Error(
-        'Formulaire des paramètres introuvable.'
-      );
+      throw new Error('Formulaire des paramètres introuvable.');
     }
 
     const data = new FormData(form);
@@ -446,16 +594,10 @@
     const settings = {
       language: data.get('language') || 'fr',
       currency: data.get('currency') || 'XAF',
-      date_format:
-        data.get('date_format') || 'DD/MM/YYYY',
-
-      rows_per_page: Number(
-        data.get('rows_per_page') || 10
-      ),
-
+      date_format: data.get('date_format') || 'DD/MM/YYYY',
+      rows_per_page: Number(data.get('rows_per_page') || 10),
       notifications_enabled:
         data.get('notifications_enabled') === 'on',
-
       confirm_before_delete:
         data.get('confirm_before_delete') === 'on'
     };
@@ -477,26 +619,18 @@
       normalized.currency !== settings.currency ||
       normalized.date_format !== settings.date_format
     ) {
-      throw new Error(
-        'Une préférence sélectionnée est invalide.'
-      );
+      throw new Error('Une préférence sélectionnée est invalide.');
     }
 
     return normalized;
   }
 
   /* =====================================================
-     6. ENREGISTREMENT
+     7. ENREGISTREMENT
      ===================================================== */
 
-  async function saveSettings(
-    container,
-    button,
-    context
-  ) {
-    if (context.saving) {
-      return;
-    }
+  async function saveSettings(container, button, context) {
+    if (context.saving) return;
 
     context.saving = true;
 
@@ -517,12 +651,6 @@
       if (!isSameOrganization(context.organizationId)) {
         throw new Error(
           'L’organisation active a changé. Sauvegarde annulée.'
-        );
-      }
-
-      if (typeof UM.save !== 'function') {
-        throw new Error(
-          'La fonction UM.save() est indisponible.'
         );
       }
 
@@ -558,13 +686,8 @@
         updated_at: new Date().toISOString()
       };
 
-      await UM.save(STORE, record);
+      await saveSettingRecord(record);
 
-      /*
-       * Vérification après sauvegarde :
-       * évite d'afficher un succès dans un espace
-       * qui n'est plus celui de la sauvegarde.
-       */
       if (!isSameOrganization(context.organizationId)) {
         throw new Error(
           'L’organisation active a changé après la sauvegarde. Vérifiez les paramètres dans leur organisation d’origine.'
@@ -581,10 +704,7 @@
       );
 
     } catch (error) {
-      console.error(
-        '[U-MEAL PRO] Erreur paramètres :',
-        error
-      );
+      console.error('[U-MEAL PRO] Erreur paramètres :', error);
 
       showMessage(
         container,
@@ -605,7 +725,7 @@
   }
 
   /* =====================================================
-     7. AFFICHAGE DU MODULE
+     8. AFFICHAGE DU MODULE
      ===================================================== */
 
   async function render(container) {
@@ -625,15 +745,11 @@
 
     const header = element('div');
 
-    const title = element('h2', {
-      text: 'Paramètres'
-    });
-
+    const title = element('h2', { text: 'Paramètres' });
     title.style.color = '#356B35';
 
     const subtitle = element('p', {
-      text:
-        'Configuration et préférences de votre espace U-MEAL PRO.'
+      text: 'Configuration et préférences de votre espace U-MEAL PRO.'
     });
 
     subtitle.style.color = '#666';
@@ -652,12 +768,9 @@
 
     try {
       const organization = getOrganization();
-
       const loaded = await loadSettings(organization.id);
 
-      if (!isCurrentRender(renderToken, container)) {
-        return;
-      }
+      if (!isCurrentRender(renderToken, container)) return;
 
       if (!isSameOrganization(organization.id)) {
         throw new Error(
@@ -698,13 +811,9 @@
       form.addEventListener('submit', event => {
         event.preventDefault();
 
-        if (!isCurrentRender(renderToken, container)) {
-          return;
-        }
+        if (!isCurrentRender(renderToken, container)) return;
 
-        const button = form.querySelector(
-          '[type="submit"]'
-        );
+        const button = form.querySelector('[type="submit"]');
 
         if (button) {
           saveSettings(container, button, context);
@@ -735,26 +844,11 @@
         'select',
         context.settings.currency,
         [
-          {
-            value: 'XAF',
-            label: 'Franc CFA - BEAC (XAF)'
-          },
-          {
-            value: 'XOF',
-            label: 'Franc CFA - BCEAO (XOF)'
-          },
-          {
-            value: 'USD',
-            label: 'Dollar américain (USD)'
-          },
-          {
-            value: 'EUR',
-            label: 'Euro (EUR)'
-          },
-          {
-            value: 'GBP',
-            label: 'Livre sterling (GBP)'
-          }
+          { value: 'XAF', label: 'Franc CFA - BEAC (XAF)' },
+          { value: 'XOF', label: 'Franc CFA - BCEAO (XOF)' },
+          { value: 'USD', label: 'Dollar américain (USD)' },
+          { value: 'EUR', label: 'Euro (EUR)' },
+          { value: 'GBP', label: 'Livre sterling (GBP)' }
         ]
       ));
 
@@ -764,18 +858,9 @@
         'select',
         context.settings.date_format,
         [
-          {
-            value: 'DD/MM/YYYY',
-            label: 'JJ/MM/AAAA'
-          },
-          {
-            value: 'YYYY-MM-DD',
-            label: 'AAAA-MM-JJ'
-          },
-          {
-            value: 'MM/DD/YYYY',
-            label: 'MM/JJ/AAAA'
-          }
+          { value: 'DD/MM/YYYY', label: 'JJ/MM/AAAA' },
+          { value: 'YYYY-MM-DD', label: 'AAAA-MM-JJ' },
+          { value: 'MM/DD/YYYY', label: 'MM/JJ/AAAA' }
         ]
       ));
 
@@ -872,9 +957,7 @@
         error
       );
 
-      if (!isCurrentRender(renderToken, container)) {
-        return;
-      }
+      if (!isCurrentRender(renderToken, container)) return;
 
       showMessage(
         container,
@@ -887,7 +970,7 @@
   }
 
   /* =====================================================
-     8. ENREGISTREMENT DANS LE REGISTRE DES MODULES
+     9. ENREGISTREMENT DANS LE REGISTRE DES MODULES
      ===================================================== */
 
   UM.pages.parametres = {
@@ -897,9 +980,7 @@
   };
 
   console.info(
-    '[U-MEAL PRO] Module Paramètres v' +
-    VERSION +
-    ' chargé.'
+    '[U-MEAL PRO] Module Paramètres v' + VERSION + ' chargé.'
   );
 
 })();
