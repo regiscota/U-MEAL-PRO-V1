@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+  <meta name="theme-color" content="#356B35">
+  <meta name="description" content="U-MEAL PRO - Plateforme universelle de gestion des organisations, programmes, projets, suivi-évaluation, redevabilité et apprentissage.">
+  <meta name="author" content="ONG AP2MD-DOUKÉ">
+  <meta name="copyright" content="© 2026 AP2MD-DOUKÉ - Tous droits réservés.">
+  <meta name="application-name" content="U-MEAL PRO">
+
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="U-MEAL PRO">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="msapplication-TileColor" content="#356B35">
+  <meta name="msapplication-TileImage" content="./icon-pnd.192.png">
+
+  <title>U-MEAL PRO | Système MEAL universel</title>
+
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-pnd.192.png">
+  <link rel="apple-touch-icon" href="./icon-pnd.192.png">
+  <link rel="stylesheet" href="./style.css">
+
+  <style>
+    .umeal-institutional-footer {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 22px 16px;
+      margin: 0;
+      text-align: center;
+      background: #FFFFFF;
+      border-top: 3px solid #356B35;
+      color: #79502F;
+      font-family: Arial, sans-serif;
+    }
+
+    .umeal-footer-logo {
+      display: block;
+      width: auto;
+      max-width: 180px;
+      max-height: 75px;
+      object-fit: contain;
+      margin: 0 auto 14px;
+    }
+
+    .umeal-footer-brand {
+      margin: 0 0 6px;
+      color: #356B35;
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+    }
+
+    .umeal-footer-slogan {
+      margin: 7px 0 12px;
+      color: #713C45;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 1px;
+    }
+
+    .umeal-footer-credit {
+      margin: 5px auto;
+      max-width: 850px;
+      font-size: 12px;
+      line-height: 1.7;
+    }
+
+    .umeal-footer-copyright {
+      margin: 10px 0 0;
+      color: #79502F;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .umeal-about {
+      max-width: 850px;
+      margin: 14px auto 0;
+      padding: 10px 14px;
+      border: 1px solid #E5E5E5;
+      border-radius: 9px;
+      text-align: left;
+      background: #FAFCFA;
+    }
+
+    .umeal-about summary {
+      color: #356B35;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .umeal-about-content {
+      padding: 14px 5px 5px;
+      color: #444444;
+      font-size: 12px;
+      line-height: 1.8;
+    }
+
+    .umeal-about-content h3 {
+      margin: 0 0 8px;
+      color: #356B35;
+      font-size: 15px;
+    }
+
+    .umeal-about-content p {
+      margin: 6px 0;
+    }
+
+    .umeal-about-slogan {
+      color: #713C45;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+    }
+
+    #umeal-diagnostic {
+      position: fixed;
+      z-index: 999999;
+      bottom: 10px;
+      left: 10px;
+      right: 10px;
+      max-height: 45vh;
+      overflow: auto;
+      padding: 15px;
+      border: 2px solid #356B35;
+      border-radius: 8px;
+      background: #FFFFFF;
+      color: #222222;
+      font: 12px/1.6 monospace;
+      white-space: pre-wrap;
+      display: none;
+    }
+
+    #umeal-diagnostic.has-errors {
+      border-color: #B00020;
+    }
+
+    #umeal-diagnostic button {
+      margin-top: 10px;
+      margin-right: 8px;
+      padding: 7px 12px;
+      border: 0;
+      border-radius: 5px;
+      background: #356B35;
+      color: white;
+      cursor: pointer;
+    }
+
+    @media (max-width: 600px) {
+      .umeal-institutional-footer {
+        padding: 18px 12px;
+      }
+
+      .umeal-footer-logo {
+        max-width: 145px;
+        max-height: 65px;
+      }
+
+      .umeal-footer-brand {
+        font-size: 15px;
+      }
+
+      .umeal-footer-credit {
+        font-size: 11px;
+      }
+
+      .umeal-about {
+        padding: 10px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <div id="app" role="main" aria-live="polite" aria-busy="true">
+    <div id="um-shell-root"></div>
+
+    <div id="app-root">
+      <div class="initial-loading">
+        <h2>U-MEAL PRO</h2>
+        <p>Initialisation de la plateforme...</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="umeal-institutional-footer">
+
+    <img
+      src="./ap2md-logo.png"
+      alt="Logo officiel de l'ONG AP2MD-DOUKÉ"
+      class="umeal-footer-logo"
+      width="180"
+      loading="lazy"
+    >
+
+    <h2 class="umeal-footer-brand">
+      U-MEAL PRO – SYSTÈME MEAL UNIVERSEL
+    </h2>
+
+    <p class="umeal-footer-slogan">
+      UN POUR TOUS – TOUS POUR UN
+    </p>
+
+    <p class="umeal-footer-credit">
+      Plateforme conçue et développée par le Département
+      informatique de l’ONG AP2MD-DOUKÉ, sous la coordination
+      de Réginald Koyakela (« Le Miséricordieux »).
+    </p>
+
+    <p class="umeal-footer-copyright">
+      © 2026 AP2MD-DOUKÉ – Tous droits réservés.
+    </p>
+
+    <details class="umeal-about">
+      <summary>À propos de U-MEAL PRO</summary>
+
+      <div class="umeal-about-content">
+        <h3>Présentation de la plateforme</h3>
+
+        <p>
+          <strong>U-MEAL PRO</strong> est une plateforme
+          universelle de gestion des organisations,
+          programmes et projets, de suivi-évaluation,
+          de redevabilité et d’apprentissage.
+        </p>
+
+        <p>
+          Elle facilite la planification, la collecte des données,
+          le suivi des indicateurs, l’analyse des résultats,
+          la gestion des bénéficiaires et la production des rapports.
+        </p>
+
+        <p><strong>Organisme concepteur et développeur :</strong> ONG AP2MD-DOUKÉ.</p>
+        <p><strong>Département :</strong> Département informatique.</p>
+        <p><strong>Coordination :</strong> Réginald Koyakela (« Le Miséricordieux »).</p>
+
+        <p class="umeal-about-slogan">
+          UN POUR TOUS – TOUS POUR UN
+        </p>
+
+        <p>© 2026 AP2MD-DOUKÉ – Tous droits réservés.</p>
+      </div>
+    </details>
+
+  </footer>
+
+  <noscript>
+    <div style="max-width:600px;margin:40px auto;padding:20px;text-align:center;font-family:Arial,sans-serif;background:#FFFFFF;border-radius:12px;">
+      <h2 style="color:#356B35;">U-MEAL PRO</h2>
+      <p>JavaScript doit être activé dans votre navigateur pour utiliser cette plateforme.</p>
+    </div>
+  </noscript>
+
+  <!-- =========================================================
+       1. DIAGNOSTIC JAVASCRIPT
+  ========================================================== -->
+
+  <script>
+    window.__UMEAL_ERRORS = [];
+    window.__UMEAL_SCRIPT_STATUS = {};
+    window.__UMEAL_APP_INIT = false;
+
+    window.__UMEAL_TRACK_SCRIPT = function (name) {
+      window.__UMEAL_SCRIPT_STATUS[name] = "chargé";
+    };
+
+    window.__UMEAL_SCRIPT_ERROR = function (name) {
+      window.__UMEAL_SCRIPT_STATUS[name] = "échec de chargement";
+
+      window.__UMEAL_ERRORS.push({
+        type: "Script",
+        message: "Échec de chargement : " + name
+      });
+    };
+
+    window.addEventListener("error", function (event) {
+      window.__UMEAL_ERRORS.push({
+        type: "JavaScript ou ressource",
+        message: event.message || "Erreur de chargement",
+        fichier: event.filename || event.target?.src || event.target?.href || "",
+        ligne: event.lineno || 0,
+        colonne: event.colno || 0
+      });
+    }, true);
+
+    window.addEventListener("unhandledrejection", function (event) {
+      window.__UMEAL_ERRORS.push({
+        type: "Promise",
+        message: String(event.reason?.stack || event.reason)
+      });
+    });
+  </script>
+
+  <!-- =========================================================
+       2. BIBLIOTHEQUE SUPABASE
+  ========================================================== -->
+
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
+    onload="window.__UMEAL_TRACK_SCRIPT('supabase.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('supabase.js')"
+  ></script>
+
+  <!-- =========================================================
+       3. REFERENTIELS ET CONFIGURATION
+  ========================================================== -->
+
+  <script
+    defer
+    src="./seed.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('seed.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('seed.js')"
+  ></script>
+
+  <script
+    defer
+    src="./config.js?v=2.3.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('config.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('config.js')"
+  ></script>
+
+  <!-- =========================================================
+       4. NOYAU ET SERVICES
+  ========================================================== -->
+
+  <script
+    defer
+    src="./core.js?v=7.3.8"
+    onload="window.__UMEAL_TRACK_SCRIPT('core.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('core.js')"
+  ></script>
+
+  <script
+    defer
+    src="./sauvegarde.js?v=2.2.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('sauvegarde.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('sauvegarde.js')"
+  ></script>
+
+  <script
+    defer
+    src="./synchro.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('synchro.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('synchro.js')"
+  ></script>
+
+  <script
+    defer
+    src="./ui.js?v=2.2.4"
+    onload="window.__UMEAL_TRACK_SCRIPT('ui.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('ui.js')"
+  ></script>
+
+  <script
+    defer
+    src="./pages.js?v=2.2.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('pages.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('pages.js')"
+  ></script>
+
+  <!-- =========================================================
+       5. MODULES METIERS
+  ========================================================== -->
+
+  <script
+    defer
+    src="./projets.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('projets.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('projets.js')"
+  ></script>
+
+  <script
+    defer
+    src="./dashboard.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('dashboard.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('dashboard.js')"
+  ></script>
+
+  <script
+    defer
+    src="./cartography.js?v=2.3.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('cartography.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('cartography.js')"
+  ></script>
+
+  <script
+    defer
+    src="./importation.js?v=1.4.2"
+    onload="window.__UMEAL_TRACK_SCRIPT('importation.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('importation.js')"
+  ></script>
+
+  <script
+    defer
+    src="./qualite.js?v=2.1.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('qualite.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('qualite.js')"
+  ></script>
+
+  <script
+    defer
+    src="./controle.qualite.js?v=1.2.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('controle.qualite.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('controle.qualite.js')"
+  ></script>
+
+  <script
+    defer
+    src="./administration.js?v=1.4.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('administration.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('administration.js')"
+  ></script>
+
+  <!-- MODULE PARAMÈTRES -->
+
+  <script
+    defer
+    src="./settings.js?v=1.0.3"
+    onload="window.__UMEAL_TRACK_SCRIPT('settings.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('settings.js')"
+  ></script>
+
+  <script
+    defer
+    src="./mediatheque.js?v=2.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('mediatheque.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('mediatheque.js')"
+  ></script>
+
+  <script
+    defer
+    src="./publications.js?v=1.0.0"
+    onload="window.__UMEAL_TRACK_SCRIPT('publications.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('publications.js')"
+  ></script>
+
+  <script
+    defer
+    src="./validation.kobo.js?v=1.0.1"
+    onload="window.__UMEAL_TRACK_SCRIPT('validation.kobo.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('validation.kobo.js')"
+  ></script>
+
+  <!-- =========================================================
+       6. ESPACE PERSONNEL
+  ========================================================== -->
+
+  <script
+    defer
+    src="./responsabilites.js?v=1.9.7"
+    onload="window.__UMEAL_TRACK_SCRIPT('responsabilites.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('responsabilites.js')"
+  ></script>
+
+  <!-- =========================================================
+       7. APPLICATION PRINCIPALE
+  ========================================================== -->
+
+  <script
+    defer
+    src="./app.js?v=3.4.6"
+    onload="window.__UMEAL_TRACK_SCRIPT('app.js')"
+    onerror="window.__UMEAL_SCRIPT_ERROR('app.js')"
+  ></script>
+
+  <!-- =========================================================
+       8. CONFIGURATION SUPABASE ET INITIALISATION
+  ========================================================== -->
+
+  <script>
+    window.addEventListener("DOMContentLoaded", async function () {
+
+      try {
+        const cfg = window.UMEAL_CONFIG || window.UM_CONFIG || null;
+
+        if (!cfg) {
+          throw new Error("Configuration Supabase introuvable : config.js.");
+        }
+
+        const supabaseUrl =
+          cfg.supabaseUrl ||
+          cfg.SUPABASE_URL ||
+          cfg.url ||
+          "";
+
+        const supabaseAnonKey =
+          cfg.supabaseAnonKey ||
+          cfg.SUPABASE_ANON_KEY ||
+          cfg.SUPABASE_PUBLISHABLE_KEY ||
+          cfg.anonKey ||
+          "";
+
+        if (!supabaseUrl || !supabaseAnonKey) {
+          throw new Error(
+            "URL Supabase ou clé publique absente dans config.js."
+          );
+        }
+
+        if (!window.supabaseClient) {
+
+          if (!window.supabase?.createClient) {
+            throw new Error("Bibliothèque Supabase non chargée.");
+          }
+
+          window.supabaseClient = window.supabase.createClient(
+            supabaseUrl,
+            supabaseAnonKey,
+            {
+              auth: {
+                persistSession: true,
+                autoRefreshToken: true,
+                detectSessionInUrl: true,
+                storage: window.localStorage,
+                storageKey: "sb-zuaalgnjwdimftdeudws-auth-token"
+              }
+            }
+          );
+        }
+
+        if (!window.UM?.setClient) {
+          throw new Error(
+            "UM.setClient est indisponible. Vérifier core.js."
+          );
+        }
+
+        window.UM.setClient(window.supabaseClient);
+
+        if (!window.UMApp || typeof window.UMApp.init !== "function") {
+          throw new Error(
+            "UMApp.init est introuvable. Vérifier app.js."
+          );
+        }
+
+        await window.UMApp.init({
+          containerId: "app-root",
+          supabaseClient: window.supabaseClient
+        });
+
+        window.__UMEAL_APP_INIT = true;
+
+        console.info("[U-MEAL PRO] Initialisation terminée.");
+
+      } catch (err) {
+
+        const errorMessage = String(err?.message || err);
+
+        window.__UMEAL_ERRORS.push({
+          type: "AppInit",
+          message: String(err?.stack || err)
+        });
+
+        console.error(
+          "[U-MEAL PRO] Erreur d'initialisation :",
+          err
+        );
+
+        const root = document.getElementById("app-root");
+
+        if (root) {
+          root.replaceChildren();
+
+          const container = document.createElement("div");
+          container.style.cssText =
+            "max-width:650px;margin:35px auto;padding:22px;" +
+            "background:#fff;border:1px solid #fca5a5;" +
+            "border-radius:10px;font-family:Arial,sans-serif;";
+
+          const heading = document.createElement("h2");
+          heading.textContent = "Initialisation impossible";
+          heading.style.color = "#713C45";
+
+          const paragraph = document.createElement("p");
+          paragraph.textContent =
+            "U-MEAL PRO n'a pas pu démarrer correctement.";
+
+          const error = document.createElement("pre");
+          error.textContent = errorMessage;
+          error.style.cssText =
+            "white-space:pre-wrap;color:#991b1b;font-size:12px;";
+
+          const retry = document.createElement("button");
+          retry.textContent = "Réessayer";
+          retry.style.cssText =
+            "padding:10px 16px;background:#356B35;color:white;" +
+            "border:0;border-radius:6px;cursor:pointer;";
+
+          retry.addEventListener("click", function () {
+            location.reload();
+          });
+
+          container.append(heading, paragraph, error, retry);
+          root.appendChild(container);
+        }
+      }
+    });
+  </script>
+
+  <!-- =========================================================
+       9. DIAGNOSTIC FINAL
+  ========================================================== -->
+
+  <script>
+    window.addEventListener("load", function () {
+
+      setTimeout(async function () {
+
+        const pages = window.UM?.pages || {};
+        const pageNames = Object.keys(pages);
+
+        let authSession = null;
+        let authError = null;
+
+        try {
+          const client = window.UM?.getClient?.();
+
+          if (client?.auth) {
+            const result = await client.auth.getSession();
+            authSession = !!result.data?.session;
+            authError = result.error?.message || null;
+          }
+        } catch (error) {
+          authError = error?.message || String(error);
+        }
+
+        const diagnostic = {
+          application: "U-MEAL PRO V1",
+
+          UM_charge: !!window.UM,
+          core_version: window.UM?.version || null,
+          app_version: window.UMApp?.version || null,
+
+          config_version:
+            window.UMEAL_CONFIG?.version ||
+            window.UM_CONFIG?.version ||
+            null,
+
+          authentification: {
+            login: typeof window.UM?.login,
+            logout: typeof window.UM?.logout,
+            session_active: authSession,
+            utilisateur_connecte: !!window.UM?.state?.user,
+            erreur_auth: authError
+          },
+
+          supabase_client: !!window.supabaseClient,
+
+          sauvegarde_charge: !!window.UM?.modules?.sauvegarde,
+          synchro_charge: !!window.UM?.modules?.synchro,
+          ui_charge: !!window.UM?.modules?.ui,
+
+          nombre_pages_enregistrees: pageNames.length,
+          pages_enregistrees: pageNames,
+
+          module_parametres: !!pages.parametres,
+          version_module_parametres:
+            pages.parametres?.version || null,
+
+          module_responsabilites: !!pages.responsabilites,
+
+          fonction_render_responsabilites:
+            typeof pages.responsabilites?.render,
+
+          version_module_responsabilites:
+            pages.responsabilites?.version || null,
+
+          organisation_active:
+            window.UM?.state?.organization?.name || null,
+
+          scripts: window.__UMEAL_SCRIPT_STATUS,
+
+          initialisation_application:
+            window.__UMEAL_APP_INIT,
+
+          icone_connexion:
+            "./icon-pnd.192.png",
+
+          erreurs_javascript:
+            window.__UMEAL_ERRORS
+        };
+
+        const hasErrors =
+          !window.UM ||
+          !window.UMApp ||
+          !window.UMApp.init ||
+          !window.__UMEAL_APP_INIT ||
+          window.__UMEAL_ERRORS.length > 0 ||
+          Object.values(window.__UMEAL_SCRIPT_STATUS)
+            .includes("échec de chargement");
+
+        let panel = document.getElementById("umeal-diagnostic");
+
+        if (!panel) {
+          panel = document.createElement("pre");
+          panel.id = "umeal-diagnostic";
+          document.body.appendChild(panel);
+        }
+
+        panel.classList.toggle("has-errors", hasErrors);
+        panel.replaceChildren();
+
+        const diagnosticText = document.createTextNode(
+          "DIAGNOSTIC U-MEAL PRO\n\n" +
+          JSON.stringify(diagnostic, null, 2)
+        );
+
+        panel.appendChild(diagnosticText);
+
+        const closeButton = document.createElement("button");
+        closeButton.textContent = "Fermer le diagnostic";
+
+        closeButton.onclick = function () {
+          panel.style.display = "none";
+        };
+
+        panel.appendChild(document.createTextNode("\n"));
+        panel.appendChild(closeButton);
+
+        if (hasErrors) {
+          panel.style.display = "block";
+        }
+
+        const app = document.getElementById("app");
+
+        if (app) {
+          app.setAttribute("aria-busy", "false");
+        }
+
+        console.table({
+          core: window.UM?.version,
+          app: window.UMApp?.version,
+          config: diagnostic.config_version,
+          login: typeof window.UM?.login,
+          logout: typeof window.UM?.logout,
+          client: !!window.supabaseClient,
+          session: authSession,
+          initialisation: window.__UMEAL_APP_INIT,
+          erreurs: window.__UMEAL_ERRORS.length
+        });
+
+      }, 1000);
+
+    });
+  </script>
+
+</body>
+</html>
