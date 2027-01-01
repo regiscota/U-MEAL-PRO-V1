@@ -3,8 +3,8 @@
  * U-MEAL PRO V1
  * ESPACE DE TRAVAIL PERSONNEL, RESPONSABILITES ET MISSIONS DE TERRAIN
  * Fichier : modules/responsabilites.js
- * VERSION : 1.9.7
- * Compatible : core.js v7.3.5 / super-api v1.9.4
+ * VERSION : 1.9.8
+ * Compatible : core.js v7.3.8 / super-api v1.9.5
  * Storage : umeal-media (bucket privé)
  * Charte : Vert #356B35 | Marron #79502F | Bordeaux #713C45
  * ============================================================================ */
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  const MODULE_VERSION = '1.9.7';
+  const MODULE_VERSION = '1.9.8';
   const STORAGE_BUCKET = 'umeal-media';
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -298,8 +298,7 @@
     const id = org.id || org.organization_id || org.org_id || null;
     return id ? Object.assign({}, org, { id }) : null;
   }
-
-  function resolveOrgId() {
+    function resolveOrgId() {
     const org = resolveOrganization();
     if (org?.id) return org.id;
 
@@ -598,7 +597,7 @@
     }
 
     if (!resolveUser()?.id) {
-      throw new Error('Session utilisateur absente. Veuillez vous reconnecter.');
+            throw new Error('Session utilisateur absente. Veuillez vous reconnecter.');
     }
 
     if (!isOnline()) {
@@ -844,13 +843,31 @@
       const { data, error } = await query.limit(200);
 
       if (error) {
-        console.warn(`[U-MEAL] Lecture ${table} :`, error.message);
+        console.error(`[U-MEAL PRO] Échec lecture ${table}`, {
+          message: error.message,
+          code: error.code || null,
+          details: error.details || null,
+          hint: error.hint || null,
+          organization_id: orgId || null
+        });
         return [];
       }
 
-      return Array.isArray(data) ? data : [];
+      const rows = Array.isArray(data) ? data : [];
+
+      if (table === 'mission_assignments' || table === 'organization_members') {
+        console.info(`[U-MEAL PRO] Lecture ${table}`, {
+          organization_id: orgId || null,
+          nombre: rows.length
+        });
+      }
+
+      return rows;
     } catch (error) {
-      console.warn(`[U-MEAL] Lecture ${table} impossible :`, error);
+      console.error(`[U-MEAL PRO] Exception lecture ${table}`, {
+        message: error?.message || String(error),
+        organization_id: orgId || null
+      });
       return [];
     }
   }
@@ -880,8 +897,7 @@
     loadWorkspacePrefs(orgId);
 
     if (!silent) state.loading = true;
-
-    state.error = null;
+        state.error = null;
     rerender();
 
     const renderToken = ++currentRenderToken;
@@ -1180,7 +1196,7 @@
       ).length,
       completed: myTasks.filter((task) =>
         task.status === 'completed' || task.status === 'approved'
-      ).length,
+               ).length,
       missionsOngoing: missions.filter((mission) =>
         mission.status === 'ongoing'
       ).length,
@@ -1480,7 +1496,7 @@
 
     if (!isValidUuid(missionId) || !isValidUuid(userId)) {
       return notify('Mission ou membre invalide.', 'error');
-    }
+          }
 
     if (!await confirmDialog('Supprimer définitivement cette affectation ?')) {
       return;
@@ -1780,8 +1796,7 @@
     if (!isOrganizationAdmin() && !state.data.user?.id) {
       return notify('Session utilisateur invalide.', 'error');
     }
-
-    if (!client?.storage) {
+        if (!client?.storage) {
       return notify('Stockage indisponible.', 'error');
     }
 
@@ -2080,7 +2095,7 @@
         item.title,
         item.typeLabel,
         item.moduleOrigin,
-        item.sender,
+                item.sender,
         item.assignee,
         item.dueDate || '',
         item.priority,
@@ -2380,7 +2395,7 @@
 
               return `
                 <tr>
-                  <td>
+                                  <td>
                     ${star ? '★ ' : ''}
                     <strong>${escapeHtml(item.title)}</strong>
                     <div class="um-ws-muted">${escapeHtml(item.comment || '')}</div>
@@ -2680,7 +2695,7 @@
                 <select name="priority">${optionList(ACTIVITY_PRIORITIES, 'normal')}</select>
                 <input type="date" name="due_date" />
               </div>
-              <button class="um-ws-btn" type="submit">Ajouter une activité</button>
+                            <button class="um-ws-btn" type="submit">Ajouter une activité</button>
             </form>
           ` : ''}
           <table class="um-ws-table">
@@ -2980,7 +2995,7 @@
             ${rows.map((notification) => {
               const isRead =
                 Boolean(notification.read_at) ||
-                state.readNotificationIds.includes(notification.id);
+                                state.readNotificationIds.includes(notification.id);
 
               return `
                 <tr>
@@ -3280,7 +3295,7 @@
       const starButton = target.closest('[data-toggle-star]');
 
       if (starButton) {
-        const id = starButton.dataset.toggleStar;
+                const id = starButton.dataset.toggleStar;
 
         state.importantIds = state.importantIds.includes(id)
           ? state.importantIds.filter((itemId) => itemId !== id)
@@ -3361,6 +3376,7 @@
         state.selectedMissionId = missionId;
         state.scopeAllMissions = false;
         notify('Mission sélectionnée.', 'info');
+        rerender();
         return;
       }
 
@@ -3509,10 +3525,6 @@
       if (!target?.matches) return;
 
       if (target.matches('[data-scope-all]')) {
-       if (!state.data.user?.id) {
-  return notify('Session utilisateur invalide.', 'error');
-}
-
         state.scopeAllMissions = target.checked;
         rerender();
         return;
@@ -3583,8 +3595,7 @@
         case 'document_upload':
           handleDocumentUpload(form);
           break;
-
-        case 'workflow_create':
+                  case 'workflow_create':
           handleWorkflowCreate(form);
           break;
 
