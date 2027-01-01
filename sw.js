@@ -6,23 +6,17 @@
 /* =====================================================
    U-MEAL PRO
    SERVICE WORKER
-   VERSION 15.0
+   VERSION 16.0
 
    CACHE INTELLIGENT ET VERSIONNEMENT
    MODE HORS CONNEXION
    COMPATIBLE GITHUB PAGES ET SOUS-DOSSIERS
 
-   CORRECTIONS V15 :
-   - Préchargement de tous les modules essentiels
-   - Publications et Médiathèque incluses
-   - Respect des paramètres de version URL
-   - Pas de fallback vers une ancienne version JS/CSS
-   - Conservation des ressources hors connexion
-   - Nettoyage limité aux caches U-MEAL PRO
-   - Protection des API Supabase
-   - Protection des requêtes non GET
-   - Compatibilité avec les sous-dossiers
-   - Aucun effacement des données locales
+   CORRECTIONS V16 :
+   - Icônes officielles déplacées dans assets/
+   - Préchargement des icônes PWA 192 et 512
+   - Mise à jour du cache pour forcer le renouvellement
+   - Conservation des protections et fonctions V15
    ===================================================== */
 
 
@@ -30,9 +24,9 @@
    1. CONFIGURATION
    ===================================================== */
 
-const SW_VERSION = '15.0';
+const SW_VERSION = '16.0';
 
-const CACHE_NAME = 'umeal-pro-v15';
+const CACHE_NAME = 'umeal-pro-v16';
 
 const CACHE_PREFIX = 'umeal-pro-';
 
@@ -71,24 +65,21 @@ const APP_FILES = [
 
 
 /* =====================================================
-   3. RESSOURCES FACULTATIVES
+   3. ICÔNES PWA
    ===================================================== */
 
 const OPTIONAL_FILES = [
-  './icon-192.png',
-  './icon-512.png'
+  './assets/icon-pnd.192.png',
+  './assets/icon-pnd.512.png'
 ];
 
 
 /* =====================================================
-   4. OUTILS GENERAUX
+   4. OUTILS GÉNÉRAUX
    ===================================================== */
 
 function getAppUrl(file) {
-  return new URL(
-    file,
-    APP_BASE_URL
-  ).href;
+  return new URL(file, APP_BASE_URL).href;
 }
 
 
@@ -115,9 +106,7 @@ function isApplicationResource(url) {
 
 
 function getResourceType(request, url) {
-
   const pathname = url.pathname.toLowerCase();
-
   const destination = request.destination || '';
 
   if (
@@ -154,11 +143,10 @@ function getResourceType(request, url) {
 
 
 /* =====================================================
-   5. RESSOURCES A NE JAMAIS METTRE EN CACHE
+   5. RESSOURCES À NE JAMAIS METTRE EN CACHE
    ===================================================== */
 
 function isProtectedApi(url) {
-
   const protectedPaths = [
     '/rest/',
     '/auth/',
@@ -174,17 +162,7 @@ function isProtectedApi(url) {
 
 
 function isExternalService(url) {
-
-  if (url.origin === self.location.origin) {
-    return false;
-  }
-
-  /*
-   * Les services externes restent gérés
-   * directement par leurs propres clients.
-   */
-
-  return true;
+  return url.origin !== self.location.origin;
 }
 
 
@@ -192,16 +170,7 @@ function isExternalService(url) {
    6. CACHE EXACT
    ===================================================== */
 
-async function getExactCachedResource(
-  cache,
-  request
-) {
-
-  /*
-   * Respect strict de l'URL demandée.
-   * Les paramètres ?v=... sont conservés.
-   */
-
+async function getExactCachedResource(cache, request) {
   return await cache.match(request);
 }
 
@@ -211,11 +180,9 @@ async function getExactCachedResource(
    ===================================================== */
 
 async function cacheResource(cache, file) {
-
   const resourceUrl = getAppUrl(file);
 
   try {
-
     const response = await fetch(
       resourceUrl,
       {
@@ -225,7 +192,6 @@ async function cacheResource(cache, file) {
     );
 
     if (!isCacheable(response)) {
-
       console.warn(
         'U-MEAL PRO : ressource non mise en cache :',
         resourceUrl,
@@ -243,7 +209,6 @@ async function cacheResource(cache, file) {
     return true;
 
   } catch (error) {
-
     console.warn(
       'U-MEAL PRO : ressource indisponible :',
       resourceUrl,
@@ -259,128 +224,87 @@ async function cacheResource(cache, file) {
    8. INSTALLATION
    ===================================================== */
 
-self.addEventListener(
-  'install',
-  event => {
+self.addEventListener('install', event => {
+  event.waitUntil(
+    (async () => {
+      console.info(
+        'U-MEAL PRO : installation Service Worker V' +
+        SW_VERSION
+      );
 
-    event.waitUntil(
+      const cache = await caches.open(CACHE_NAME);
 
-      (async () => {
+      const results = await Promise.all(
+        APP_FILES.map(file =>
+          cacheResource(cache, file)
+        )
+      );
 
-        console.info(
-          'U-MEAL PRO : installation Service Worker V' +
-          SW_VERSION
+      const failedFiles = APP_FILES.filter(
+        (file, index) => !results[index]
+      );
+
+      if (failedFiles.length > 0) {
+        console.warn(
+          'U-MEAL PRO : ressources non disponibles :',
+          failedFiles
         );
+      }
 
-        const cache = await caches.open(
-          CACHE_NAME
-        );
+      /*
+       * Préchargement des icônes PWA.
+       * Leur absence ne bloque pas l'installation
+       * du Service Worker.
+       */
 
-        /*
-         * Chargement indépendant des ressources.
-         * Une ressource absente ne bloque pas
-         * l'ensemble de l'installation.
-         */
+      await Promise.all(
+        OPTIONAL_FILES.map(file =>
+          cacheResource(cache, file)
+        )
+      );
 
-        const results = await Promise.all(
-          APP_FILES.map(file =>
-            cacheResource(cache, file)
-          )
-        );
-
-        const failedFiles = APP_FILES.filter(
-          (file, index) => !results[index]
-        );
-
-        if (failedFiles.length > 0) {
-
-          console.warn(
-            'U-MEAL PRO : ressources non disponibles :',
-            failedFiles
-          );
-        }
-
-        /*
-         * Chargement des icônes facultatives.
-         */
-
-        await Promise.all(
-          OPTIONAL_FILES.map(file =>
-            cacheResource(cache, file)
-          )
-        );
-
-        /*
-         * Activation immédiate.
-         */
-
-        await self.skipWaiting();
-
-      })()
-
-    );
-
-  }
-);
+      await self.skipWaiting();
+    })()
+  );
+});
 
 
 /* =====================================================
    9. ACTIVATION ET NETTOYAGE
    ===================================================== */
 
-self.addEventListener(
-  'activate',
-  event => {
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    (async () => {
+      const cacheNames = await caches.keys();
 
-    event.waitUntil(
+      const oldCaches = cacheNames.filter(
+        name =>
+          name.startsWith(CACHE_PREFIX) &&
+          name !== CACHE_NAME
+      );
 
-      (async () => {
+      await Promise.all(
+        oldCaches.map(name =>
+          caches.delete(name)
+        )
+      );
 
-        const cacheNames = await caches.keys();
+      await self.clients.claim();
 
-        /*
-         * Supprime uniquement les caches U-MEAL PRO
-         * qui appartiennent à cette application,
-         * dans son périmètre GitHub Pages.
-         *
-         * Aucun autre cache d'application n'est touché.
-         */
+      console.info(
+        'U-MEAL PRO : Service Worker V' +
+        SW_VERSION +
+        ' activé.'
+      );
 
-        const oldCaches = cacheNames.filter(
-          name =>
-            name.startsWith(CACHE_PREFIX) &&
-            name !== CACHE_NAME
-        );
-
-        await Promise.all(
-          oldCaches.map(name =>
-            caches.delete(name)
-          )
-        );
-
-        /*
-         * Prise de contrôle des pages ouvertes.
-         */
-
-        await self.clients.claim();
-
-        console.info(
-          'U-MEAL PRO : Service Worker V' +
-          SW_VERSION +
-          ' activé.'
-        );
-
-        console.info(
-          'U-MEAL PRO : cache actif :',
-          CACHE_NAME
-        );
-
-      })()
-
-    );
-
-  }
-);
+      console.info(
+        'U-MEAL PRO : cache actif :',
+        CACHE_NAME
+      );
+    })()
+  );
+});
 
 
 /* =====================================================
@@ -388,34 +312,17 @@ self.addEventListener(
    ===================================================== */
 
 function offlinePage() {
-
   return new Response(
-
     `<!DOCTYPE html>
     <html lang="fr">
-
     <head>
-
       <meta charset="UTF-8">
-
-      <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1"
-      >
-
-      <meta
-        name="theme-color"
-        content="#356B35"
-      >
-
+      <meta name="viewport"
+        content="width=device-width, initial-scale=1">
+      <meta name="theme-color" content="#356B35">
       <title>U-MEAL PRO - Hors connexion</title>
-
       <style>
-
-        * {
-          box-sizing: border-box;
-        }
-
+        * { box-sizing: border-box; }
         body {
           font-family: Arial, sans-serif;
           background: #F3F6F5;
@@ -423,7 +330,6 @@ function offlinePage() {
           padding: 20px;
           text-align: center;
         }
-
         main {
           max-width: 500px;
           margin: 60px auto;
@@ -432,11 +338,7 @@ function offlinePage() {
           border-radius: 12px;
           box-shadow: 0 4px 20px rgba(0,0,0,.08);
         }
-
-        h1 {
-          color: #356B35;
-        }
-
+        h1 { color: #356B35; }
         button {
           padding: 12px 20px;
           border: 0;
@@ -446,146 +348,97 @@ function offlinePage() {
           cursor: pointer;
           font-size: 15px;
         }
-
       </style>
-
     </head>
-
     <body>
-
       <main>
-
         <h1>U-MEAL PRO</h1>
-
         <h2>Connexion indisponible</h2>
-
         <p>
           La page de l'application n'est pas disponible
           actuellement.
         </p>
-
         <p>
           Vérifiez votre connexion Internet puis réessayez.
         </p>
-
         <button onclick="location.reload()">
           Réessayer
         </button>
-
       </main>
-
     </body>
-
     </html>`,
-
     {
       status: 503,
-
       headers: {
         'Content-Type': 'text/html; charset=utf-8'
       }
     }
-
   );
-
 }
 
 
 /* =====================================================
-   11. NAVIGATION : RESEAU PUIS CACHE
+   11. NAVIGATION : RÉSEAU PUIS CACHE
    ===================================================== */
 
 async function handleNavigation(request) {
-
   try {
-
     const response = await fetch(
       request,
-      {
-        cache: 'reload'
-      }
+      { cache: 'reload' }
     );
 
     if (isCacheable(response)) {
-
-      const cache = await caches.open(
-        CACHE_NAME
-      );
+      const cache = await caches.open(CACHE_NAME);
 
       await cache.put(
         INDEX_URL,
         response.clone()
       );
-
     }
 
     return response;
 
   } catch (error) {
+    const cache = await caches.open(CACHE_NAME);
 
-    const cache = await caches.open(
-      CACHE_NAME
-    );
-
-    const cachedPage = await cache.match(
-      INDEX_URL
-    );
+    const cachedPage = await cache.match(INDEX_URL);
 
     if (cachedPage) {
       return cachedPage;
     }
 
     return offlinePage();
-
   }
-
 }
 
 
 /* =====================================================
    12. JAVASCRIPT ET CSS
-   RESEAU PRIORITAIRE
+   RÉSEAU PRIORITAIRE
    ===================================================== */
 
 async function handleNetworkFirst(request) {
-
-  const cache = await caches.open(
-    CACHE_NAME
-  );
+  const cache = await caches.open(CACHE_NAME);
 
   try {
-
     const response = await fetch(
       request,
-      {
-        cache: 'reload'
-      }
+      { cache: 'reload' }
     );
 
     if (isCacheable(response)) {
-
       await cache.put(
         request,
         response.clone()
       );
-
     }
 
     return response;
 
   } catch (error) {
-
-    /*
-     * Recherche uniquement la version exacte.
-     * Pas de recherche ignoreSearch pour éviter
-     * de charger un ancien JavaScript.
-     */
-
     const cachedResponse =
-      await getExactCachedResource(
-        cache,
-        request
-      );
+      await getExactCachedResource(cache, request);
 
     if (cachedResponse) {
       return cachedResponse;
@@ -606,9 +459,7 @@ async function handleNetworkFirst(request) {
         }
       }
     );
-
   }
-
 }
 
 
@@ -617,38 +468,28 @@ async function handleNetworkFirst(request) {
    ===================================================== */
 
 async function handleCacheFirst(request) {
-
-  const cache = await caches.open(
-    CACHE_NAME
-  );
+  const cache = await caches.open(CACHE_NAME);
 
   const cachedResponse =
-    await getExactCachedResource(
-      cache,
-      request
-    );
+    await getExactCachedResource(cache, request);
 
   if (cachedResponse) {
     return cachedResponse;
   }
 
   try {
-
     const response = await fetch(request);
 
     if (isCacheable(response)) {
-
       await cache.put(
         request,
         response.clone()
       );
-
     }
 
     return response;
 
   } catch (error) {
-
     return new Response(
       'Image indisponible hors connexion.',
       {
@@ -658,9 +499,7 @@ async function handleCacheFirst(request) {
         }
       }
     );
-
   }
-
 }
 
 
@@ -669,119 +508,73 @@ async function handleCacheFirst(request) {
    ===================================================== */
 
 async function handleStaticResource(request) {
-
   return handleNetworkFirst(request);
-
 }
 
 
 /* =====================================================
-   15. INTERCEPTION DES REQUETES
+   15. INTERCEPTION DES REQUÊTES
    ===================================================== */
 
-self.addEventListener(
-  'fetch',
-  event => {
+self.addEventListener('fetch', event => {
+  const request = event.request;
 
-    const request = event.request;
-
-    /*
-     * Les requêtes autres que GET ne sont jamais
-     * interceptées.
-     */
-
-    if (request.method !== 'GET') {
-      return;
-    }
-
-    const url = new URL(request.url);
-
-    /*
-     * Protection des services externes.
-     */
-
-    if (isExternalService(url)) {
-      return;
-    }
-
-    /*
-     * Protection des API.
-     */
-
-    if (isProtectedApi(url)) {
-      return;
-    }
-
-    /*
-     * Vérification du périmètre de l'application.
-     */
-
-    if (!isApplicationResource(url)) {
-      return;
-    }
-
-    /*
-     * Navigation vers l'application.
-     */
-
-    if (request.mode === 'navigate') {
-
-      event.respondWith(
-        handleNavigation(request)
-      );
-
-      return;
-    }
-
-    const resourceType = getResourceType(
-      request,
-      url
-    );
-
-    /*
-     * JavaScript et CSS.
-     */
-
-    if (
-      resourceType === 'script' ||
-      resourceType === 'style'
-    ) {
-
-      event.respondWith(
-        handleNetworkFirst(request)
-      );
-
-      return;
-    }
-
-    /*
-     * Images et icônes.
-     */
-
-    if (resourceType === 'image') {
-
-      event.respondWith(
-        handleCacheFirst(request)
-      );
-
-      return;
-    }
-
-    /*
-     * Polices et manifeste.
-     */
-
-    if (resourceType === 'static') {
-
-      event.respondWith(
-        handleStaticResource(request)
-      );
-
-    }
-
+  if (request.method !== 'GET') {
+    return;
   }
 
-);
+  const url = new URL(request.url);
+
+  if (isExternalService(url)) {
+    return;
+  }
+
+  if (isProtectedApi(url)) {
+    return;
+  }
+
+  if (!isApplicationResource(url)) {
+    return;
+  }
+
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      handleNavigation(request)
+    );
+
+    return;
+  }
+
+  const resourceType = getResourceType(
+    request,
+    url
+  );
+
+  if (
+    resourceType === 'script' ||
+    resourceType === 'style'
+  ) {
+    event.respondWith(
+      handleNetworkFirst(request)
+    );
+
+    return;
+  }
+
+  if (resourceType === 'image') {
+    event.respondWith(
+      handleCacheFirst(request)
+    );
+
+    return;
+  }
+
+  if (resourceType === 'static') {
+    event.respondWith(
+      handleStaticResource(request)
+    );
+  }
+});
 
 
 /* =====================================================
