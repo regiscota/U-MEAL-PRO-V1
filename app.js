@@ -1,28 +1,28 @@
+
 /* ============================================================================
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION, ROUTAGE & DIAGNOSTIC
  * Fichier : app.js
- * VERSION : 3.4.7
- * Compatible : core.js v7.3.8+ / ui.js v2.2.3+
+ * VERSION : 3.4.8
+ * Compatible : core.js v7.3.8+ / ui.js v2.2.4+
  *
- * CORRECTIONS V3.4.7 :
- * - Correction du chemin de l'icône officielle à la racine.
- * - Conservation de toutes les fonctionnalités de la V3.4.6.
- * - Ajout d'un panneau de diagnostic visuel pour téléphone.
- * - Surveillance de l'authentification et de la session.
- * - Surveillance du chargement des organisations.
- * - Surveillance de l'initialisation applicative.
- * - Affichage des erreurs directement à l'écran.
- * - Actualisation automatique du diagnostic.
+ * CORRECTIONS V3.4.8 :
+ * - Correction de la synchronisation du chargement des organisations.
+ * - Attente de la fin effective de la Promise de chargement.
+ * - Correction de la course entre organizationsLoaded et navigate.
+ * - Vérification de la session avant le montage des pages.
+ * - Protection contre les montages concurrents.
+ * - Diagnostic amélioré de la version du noyau.
+ * - Conservation des fonctionnalités de la V3.4.7.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.7';
+  const APP_VERSION = '3.4.8';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound347';
-  const DIAGNOSTIC_KEY = '__umDiagnostic347';
+  const EVENT_BIND_KEY = '__umAppBound348';
+  const DIAGNOSTIC_KEY = '__umDiagnostic348';
   const LOGIN_LOGO_PATH = './icon-pnd.192.png';
 
   const state = {
@@ -33,7 +33,8 @@
     activeRoute: 'accueil',
     containerId: 'app-root',
     lastError: null,
-    authRenderPromise: null
+    authRenderPromise: null,
+    organizationRenderTimer: null
   };
 
   // ============================================================
@@ -78,6 +79,10 @@
     root.style.setProperty('--umeal-burgundy', '#713C45');
   }
 
+  function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
   // ============================================================
   // CONTENEURS
   // ============================================================
@@ -110,10 +115,7 @@
     const ui = window.UMUI || getUM()?.modules?.ui;
     const shell = resolveShellContainer();
 
-    if (
-      shell &&
-      typeof ui?.renderShell === 'function'
-    ) {
+    if (shell && typeof ui?.renderShell === 'function') {
       ui.renderShell(shell, state.activeRoute);
     }
   }
@@ -417,7 +419,6 @@
       </section>
     `;
 
-    // Gestion du logo et de son affichage de secours.
     const logo = container.querySelector('#um-login-logo');
     const logoFallback = container.querySelector(
       '#um-login-logo-fallback'
@@ -580,15 +581,8 @@
 
     if (!um?.user()) return false;
 
-    if (
-      um.state?.organizationReady === true &&
-      um.state?.organizationLoadError
-    ) {
-      return false;
-    }
-
-    if (getActiveOrganization()) return true;
-
+    // IMPORTANT : attendre d'abord la fin du chargement,
+    // même si une ancienne organisation est déjà présente.
     if (um.state?.organizationLoading) {
       const pending = um.state?._organizationLoadPromise;
 
@@ -597,17 +591,50 @@
           await pending;
         } catch (_) {}
       }
-    } else if (
-      typeof um.loadUserOrganizations === 'function'
+
+      // Sécurité si le noyau n'a pas encore libéré son indicateur.
+      let attempts = 0;
+
+      while (
+        um.state?.organizationLoading &&
+        attempts < 100
+      ) {
+        await delay(50);
+        attempts++;
+      }
+    }
+
+    if (!um.user()) return false;
+
+    if (um.state?.organizationLoadError) {
+      return false;
+    }
+
+    if (
+      um.state?.organizationReady === true &&
+      getActiveOrganization()
+    ) {
+      return true;
+    }
+
+    if (
+      typeof um.loadUserOrganizations === 'function' &&
+      !um.state?.organizationLoading
     ) {
       try {
         await um.loadUserOrganizations();
-      } catch (_) {}
+      } catch (error) {
+        console.error(
+          '[U-MEAL PRO] Chargement des organisations :',
+          error
+        );
+      }
     }
 
     return Boolean(
       um.user() &&
       um.state?.organizationReady === true &&
+      !um.state?.organizationLoading &&
       !um.state?.organizationLoadError &&
       getActiveOrganization()
     );
@@ -770,6 +797,61 @@
   }
 
   // ============================================================
+  // SYNCHRONISATION APRÈS CHARGEMENT DES ORGANISATIONS
+  // ============================================================
+
+  function scheduleOrganizationNavigation() {
+    if (state.organizationRenderTimer) {
+      clearTimeout(state.organizationRenderTimer);
+    }
+
+    // Le délai laisse au core.js le temps d'exécuter son finally
+    // et de libérer organizationLoading et _organizationLoadPromise.
+    state.organizationRenderTimer = setTimeout(async () => {
+      state.organizationRenderTimer = null;
+
+      const um = getUM();
+
+      if (!um?.user()) return;
+
+      const container = resolveContainer();
+
+      if (!container) return;
+
+      try {
+        const ready = await ensureOrganizationContext();
+
+        if (!um.user()) return;
+
+        if (
+          ready &&
+          um.state?.organizationLoading === false &&
+          um.state?.organizationReady === true &&
+          getActiveOrganization()
+        ) {
+          await navigate(
+            state.activeRoute || resolveInitialRoute(),
+            container
+          );
+        } else {
+          renderOrganizationState(container);
+        }
+
+      } catch (error) {
+        state.lastError =
+          error?.message || 'Erreur de synchronisation des organisations.';
+
+        renderOrganizationState(container);
+
+        console.error(
+          '[U-MEAL PRO] Synchronisation organisations :',
+          error
+        );
+      }
+    }, 0);
+  }
+
+  // ============================================================
   // ÉVÉNEMENTS
   // ============================================================
 
@@ -812,28 +894,7 @@
 
       if (!um?.user()) return;
 
-      const container = resolveContainer();
-
-      if (!container) return;
-
-      renderShell();
-
-      if (
-        um.state?.organizationLoading ||
-        um.state?.organizationReady !== true
-      ) {
-        renderOrganizationState(container);
-        return;
-      }
-
-      if (getActiveOrganization()) {
-        navigate(
-          state.activeRoute || resolveInitialRoute(),
-          container
-        ).catch(() => {});
-      } else {
-        renderOrganizationState(container);
-      }
+      scheduleOrganizationNavigation();
     });
 
     window.addEventListener('um:organizationChanged', () => {
@@ -844,9 +905,7 @@
       state.mountToken++;
       state.mounting = false;
 
-      navigate(
-        state.activeRoute || resolveInitialRoute()
-      ).catch(() => {});
+      scheduleOrganizationNavigation();
     });
 
     window.addEventListener('um:connectivityChanged', event => {
@@ -914,7 +973,7 @@
   }
 
   // ============================================================
-  // DIAGNOSTIC VISUEL TEMPORAIRE
+  // DIAGNOSTIC VISUEL
   // ============================================================
 
   function getDiagnosticData() {
@@ -1034,6 +1093,13 @@
       </div>
     `;
 
+    const coreVersion =
+      core.version ||
+      getUM()?.version ||
+      getUM()?.CORE_VERSION ||
+      window.CORE_VERSION ||
+      'Non disponible';
+
     panel.innerHTML = `
       <div style="
         display:flex;
@@ -1071,7 +1137,7 @@
         ${escapeHtml(APP_VERSION)}
         <br>
         <strong>Version noyau :</strong>
-        ${escapeHtml(core.version || 'Non disponible')}
+        ${escapeHtml(coreVersion)}
       </div>
 
       <strong style="color:#356B35">1. AUTHENTIFICATION</strong>
