@@ -1,5 +1,6 @@
 
 
+
 {
   "id": "/U-MEAL-PRO-V1/",
   "name": "U-MEAL PRO",
@@ -24,13 +25,13 @@
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/U-MEAL-PRO-V1/icon/icon-pnd.192.png",
+      "src": "/U-MEAL-PRO-V1/assets/icon-pnd.192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/U-MEAL-PRO-V1/icon/icon-pnd.192.png",
+      "src": "/U-MEAL-PRO-V1/assets/icon-pnd.192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
