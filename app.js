@@ -4,26 +4,27 @@
  * U-MEAL PRO V1
  * ORCHESTRATION APPLICATIVE, AUTHENTIFICATION, ROUTAGE & DIAGNOSTIC
  * Fichier : app.js
- * VERSION : 3.4.8
+ * VERSION : 3.4.9
  * Compatible : core.js v7.3.8+ / ui.js v2.2.4+
  *
- * CORRECTIONS V3.4.8 :
- * - Correction de la synchronisation du chargement des organisations.
- * - Attente de la fin effective de la Promise de chargement.
- * - Correction de la course entre organizationsLoaded et navigate.
- * - Vérification de la session avant le montage des pages.
- * - Protection contre les montages concurrents.
- * - Diagnostic amélioré de la version du noyau.
- * - Conservation des fonctionnalités de la V3.4.7.
+ * CORRECTIONS V3.4.9 :
+ * - Suppression des navigations concurrentes pendant UM.init().
+ * - L'événement organizationsLoaded ne déclenche plus de navigation
+ *   pendant l'initialisation initiale.
+ * - L'événement authChanged ne déclenche plus de rendu concurrent
+ *   pendant UM.init().
+ * - Annulation des anciens timers de navigation au démarrage.
+ * - Diagnostic des montages interrompus et des changements de contexte.
+ * - Conservation des fonctionnalités de la V3.4.8.
  * ============================================================================ */
 
 (function () {
   'use strict';
 
-  const APP_VERSION = '3.4.8';
+  const APP_VERSION = '3.4.9';
   const ROUTE_STORAGE_KEY = 'umeal_v1_active_route';
-  const EVENT_BIND_KEY = '__umAppBound348';
-  const DIAGNOSTIC_KEY = '__umDiagnostic348';
+  const EVENT_BIND_KEY = '__umAppBound349';
+  const DIAGNOSTIC_KEY = '__umDiagnostic349';
   const LOGIN_LOGO_PATH = './icon-pnd.192.png';
 
   const state = {
@@ -35,7 +36,8 @@
     containerId: 'app-root',
     lastError: null,
     authRenderPromise: null,
-    organizationRenderTimer: null
+    organizationRenderTimer: null,
+    lastMountStatus: 'Aucun montage effectué.'
   };
 
   // ============================================================
@@ -582,8 +584,6 @@
 
     if (!um?.user()) return false;
 
-    // IMPORTANT : attendre d'abord la fin du chargement,
-    // même si une ancienne organisation est déjà présente.
     if (um.state?.organizationLoading) {
       const pending = um.state?._organizationLoadPromise;
 
@@ -593,7 +593,6 @@
         } catch (_) {}
       }
 
-      // Sécurité si le noyau n'a pas encore libéré son indicateur.
       let attempts = 0;
 
       while (
@@ -650,6 +649,7 @@
 
     if (!container) {
       state.lastError = 'Conteneur applicatif introuvable.';
+      state.lastMountStatus = state.lastError;
       return false;
     }
 
@@ -658,6 +658,7 @@
     if (!um?.user()) {
       state.mountToken++;
       state.mounting = false;
+      state.lastMountStatus = 'Affichage de la connexion.';
       renderLogin(container);
       return true;
     }
@@ -668,6 +669,8 @@
       !um.state?.organizationReady ||
       !getActiveOrganization()
     ) {
+      state.lastMountStatus =
+        'Navigation suspendue : contexte organisationnel indisponible.';
       renderOrganizationState(container);
       return true;
     }
@@ -681,6 +684,7 @@
 
     if (!resolved) {
       state.lastError = 'Aucun module applicatif enregistré.';
+      state.lastMountStatus = state.lastError;
 
       renderShell();
 
@@ -699,6 +703,7 @@
 
     state.mounting = true;
     state.lastError = null;
+    state.lastMountStatus = `Montage de la page : ${resolved.key}`;
 
     try {
       const result =
@@ -710,13 +715,19 @@
         await result;
       }
 
-      if (token !== state.mountToken) return false;
+      if (token !== state.mountToken) {
+        state.lastMountStatus =
+          `Montage de ${resolved.key} interrompu : un autre montage a pris la priorité.`;
+        return false;
+      }
 
       if (
         !um.user() ||
         um.user()?.id !== initialUserId ||
         getActiveOrganization()?.id !== initialOrgId
       ) {
+        state.lastMountStatus =
+          `Montage de ${resolved.key} interrompu : utilisateur ou organisation modifié.`;
         return false;
       }
 
@@ -725,16 +736,24 @@
 
       renderShell();
 
+      state.lastMountStatus =
+        `Page ${resolved.key} chargée avec succès.`;
+
       return true;
 
     } catch (error) {
-      if (token !== state.mountToken) return false;
+      if (token !== state.mountToken) {
+        state.lastMountStatus =
+          `Erreur de montage de ${resolved.key}, remplacé par un autre montage.`;
+        return false;
+      }
 
       const message =
         error?.message ||
         'Erreur inconnue pendant le chargement du module.';
 
       state.lastError = message;
+      state.lastMountStatus = `Échec du montage : ${message}`;
 
       renderShell();
       notify(message, 'error');
@@ -743,6 +762,11 @@
         container,
         'Erreur de chargement',
         message
+      );
+
+      console.error(
+        `[U-MEAL PRO] Erreur pendant le montage de ${resolved.key} :`,
+        error
       );
 
       return false;
@@ -759,6 +783,10 @@
   // ============================================================
 
   async function renderAuthenticatedApplication() {
+    if (state.initializing && !state.initialized) {
+      return false;
+    }
+
     if (state.authRenderPromise) {
       return state.authRenderPromise;
     }
@@ -802,18 +830,28 @@
   // ============================================================
 
   function scheduleOrganizationNavigation() {
-    if (state.organizationRenderTimer) {
-      clearTimeout(state.organizationRenderTimer);
+    // IMPORTANT :
+    // UM.init() est responsable du premier montage.
+    // Les événements du core reçus pendant cette phase ne doivent
+    // pas lancer une deuxième navigation.
+    if (state.initializing && !state.initialized) {
+      return;
     }
 
-    // Le délai laisse au core.js le temps d'exécuter son finally
-    // et de libérer organizationLoading et _organizationLoadPromise.
+    if (state.organizationRenderTimer) {
+      clearTimeout(state.organizationRenderTimer);
+      state.organizationRenderTimer = null;
+    }
+
     state.organizationRenderTimer = setTimeout(async () => {
       state.organizationRenderTimer = null;
 
       const um = getUM();
 
       if (!um?.user()) return;
+
+      // Une nouvelle initialisation a pu commencer entre-temps.
+      if (state.initializing && !state.initialized) return;
 
       const container = resolveContainer();
 
@@ -823,6 +861,8 @@
         const ready = await ensureOrganizationContext();
 
         if (!um.user()) return;
+
+        if (state.initializing && !state.initialized) return;
 
         if (
           ready &&
@@ -841,6 +881,8 @@
       } catch (error) {
         state.lastError =
           error?.message || 'Erreur de synchronisation des organisations.';
+
+        state.lastMountStatus = state.lastError;
 
         renderOrganizationState(container);
 
@@ -872,8 +914,14 @@
         state.mounting = false;
         state.activeRoute = 'accueil';
         state.authRenderPromise = null;
+        state.lastMountStatus = 'Session fermée.';
 
         renderLogin(resolveContainer());
+        return;
+      }
+
+      // Le premier rendu est géré exclusivement par init().
+      if (state.initializing && !state.initialized) {
         return;
       }
 
@@ -895,6 +943,9 @@
 
       if (!um?.user()) return;
 
+      // Ne pas concurrencer le montage initial de init().
+      if (state.initializing && !state.initialized) return;
+
       scheduleOrganizationNavigation();
     });
 
@@ -903,8 +954,14 @@
 
       if (!um?.user()) return;
 
+      // Le changement d'organisation pendant UM.init() sera pris
+      // en compte par le rendu initial, après la fin du chargement.
+      if (state.initializing && !state.initialized) return;
+
       state.mountToken++;
       state.mounting = false;
+      state.lastMountStatus =
+        'Changement d’organisation : ancien montage invalidé.';
 
       scheduleOrganizationNavigation();
     });
@@ -1227,6 +1284,16 @@
       )}
 
       ${statusLine(
+        'Dernier état du montage',
+        escapeHtml(app?.lastMountStatus || 'Non disponible')
+      )}
+
+      ${statusLine(
+        'Route active',
+        escapeHtml(app?.activeRoute || 'Aucune')
+      )}
+
+      ${statusLine(
         'Nombre de pages enregistrées',
         escapeHtml(Object.keys(getUM()?.pages || {}).length)
       )}
@@ -1320,6 +1387,13 @@
 
     state.initializing = true;
     state.initialized = false;
+    state.lastError = null;
+    state.lastMountStatus = 'Initialisation en cours.';
+
+    if (state.organizationRenderTimer) {
+      clearTimeout(state.organizationRenderTimer);
+      state.organizationRenderTimer = null;
+    }
 
     try {
       applyThemeTokens();
@@ -1348,6 +1422,7 @@
         );
       }
 
+      // Le premier rendu est piloté uniquement par cette initialisation.
       if (typeof um.init === 'function') {
         await um.init(opts.supabaseClient || null);
       }
@@ -1356,6 +1431,7 @@
         renderLogin(container);
 
         state.initialized = true;
+        state.lastMountStatus = 'Écran de connexion affiché.';
 
         return {
           version: APP_VERSION,
@@ -1372,6 +1448,8 @@
         renderOrganizationState(container);
 
         state.initialized = true;
+        state.lastMountStatus =
+          'Utilisateur connecté ; contexte organisationnel non disponible.';
 
         return {
           version: APP_VERSION,
@@ -1392,11 +1470,13 @@
       if (!rendered) {
         throw new Error(
           state.lastError ||
+          state.lastMountStatus ||
           'Impossible de charger la page initiale.'
         );
       }
 
       state.initialized = true;
+      state.lastError = null;
 
       return {
         version: APP_VERSION,
@@ -1411,6 +1491,9 @@
       state.lastError =
         error?.message || 'Erreur d’initialisation.';
 
+      state.lastMountStatus =
+        `Initialisation échouée : ${state.lastError}`;
+
       const container = resolveContainer();
 
       clearShell();
@@ -1422,6 +1505,11 @@
       );
 
       notify(state.lastError, 'error');
+
+      console.error(
+        '[U-MEAL PRO] Erreur d’initialisation :',
+        error
+      );
 
       return {
         version: APP_VERSION,
@@ -1493,3 +1581,4 @@
   );
 
 })();
+
